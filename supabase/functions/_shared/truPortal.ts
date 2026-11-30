@@ -253,8 +253,11 @@ export async function listInvoiceFiles(session: PortalSession, invoiceKey: numbe
   const files: PortalInvoiceFile[] = [];
   for (const row of data as Record<string, unknown>[]) {
     const fileName = String(row.FileName ?? '').trim();
-    // The portal serves these over http; the same address works over https.
-    const url = String(row.TmpPath ?? '').trim().replace(/^http:\/\//i, 'https://');
+    // The portal serves these over http; the same address works over https. The file name in it is raw
+    // and may hold characters such as "%3A" literally, so encode it, as the portal's own page does.
+    const raw = String(row.TmpPath ?? '').trim().replace(/^http:\/\//i, 'https://');
+    const nameStart = raw.lastIndexOf('/') + 1;
+    const url = raw.slice(0, nameStart) + encodeURIComponent(raw.slice(nameStart));
     let parsed: URL;
     try {
       parsed = new URL(url);
