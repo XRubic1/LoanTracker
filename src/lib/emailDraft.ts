@@ -25,6 +25,9 @@ export function paperworkRecipients(brokerEmails: string): string {
   return [...new Set([...splitEmails(brokerEmails).valid, ARCHIVE_EMAIL])].join('; ');
 }
 
+/** Whether anyone besides the archive would get the email. */
+export const hasBrokerAddress = (addresses: string[]) => addresses.some((a) => a.toLowerCase() !== ARCHIVE_EMAIL);
+
 /** Subject and text of the paperwork email; the load number is left out when the invoice has none. */
 export function paperworkEmail(invoiceNo: string, loadNo: string): { subject: string; body: string } {
   const load = loadNo.trim() ? ` Load# ${loadNo.trim()}` : '';

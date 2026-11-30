@@ -4,13 +4,12 @@ import { BatchDownloadPanel } from '@/components/BatchDownloadPanel';
 import { NoaDownloadPanel } from '@/components/NoaDownloadPanel';
 import { BrokerEmailPanel } from '@/components/BrokerEmailPanel';
 import { StampModal } from '@/components/StampModal';
-import { loadStampPlacement, saveStampPlacement, stampFirstPage, stampImage, type StampPlacement } from '@/lib/stamp';
+import { loadStampPlacement, saveStampPlacement, type StampPlacement } from '@/lib/stamp';
 import { RecentUploads } from '@/pages/UploadPage';
-import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
+import { BatchSendPanel } from '@/components/BatchSendPanel';
+import { buildPaperworkPacket, fetchNewestNoa } from '@/lib/packet';
 import {
   fetchInvoicePackage,
-  fetchNoaFile,
-  listNoaDocuments,
   logCombinedDownload,
   saveBlob,
   fetchPortalUploads,
@@ -117,49 +116,16 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
    */
   const buildPacket = async (placement = stampPlacement) => {
     if (accountId === '' || !selected) throw new Error('Find the invoice first.');
-    const inputs = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
+    const documents = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
       files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
     );
-    if (inputs.length === 0) throw new Error('This invoice has no documents attached.');
-    const invoiceDocuments = inputs.length;
-    let noaName: string | null = null;
-    if (includeNoa) {
-      // Stop rather than hand over a PDF that silently lacks the NOA that was asked for.
-      const noa = await listNoaDocuments(accountId)
-        .then(({ documents }) => {
-          if (!documents[0]) throw new Error('No NOA found for this client.');
-          return fetchNoaFile(accountId, documents[0].doc_key);
-        })
-        .catch((err) => {
-          throw new Error(
-            `Could not get the NOA: ${err instanceof Error ? err.message : 'download failed'} Untick "Include NOA" to continue without it.`
-          );
-        });
-      noaName = noa.fileName;
-      inputs.push(noa);
-    }
-    const merged = await mergeIntoOnePdf(inputs);
-    if (noaName && merged.skipped.includes(noaName)) {
-      throw new Error('The NOA could not be added to the PDF. Untick "Include NOA" to continue without it.');
-    }
-    const added = invoiceDocuments - merged.skipped.length;
-    if (added === 0) throw new Error('None of the documents could be combined into a PDF.');
-    const customer = selected.debtorName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-    let blob = merged.blob;
-    if (placement) {
-      const bytes = await stampFirstPage(new Uint8Array(await blob.arrayBuffer()), stampImage().dataUrl, placement);
-      blob = new Blob([bytes], { type: 'application/pdf' });
-    }
-    return {
-      blob,
-      stamped: placement != null,
-      fileName: `Invoice_${selected.invoiceNo}${customer ? `_${customer}` : ''}.pdf`,
-      sourceNames: inputs.map((i) => i.fileName),
-      includesNoa: noaName != null,
-      skipped: merged.skipped,
-      added,
-      pages: merged.pages,
-    };
+    return buildPaperworkPacket({
+      invoiceNo: selected.invoiceNo,
+      customer: selected.debtorName,
+      documents,
+      noa: includeNoa && documents.length > 0 ? await fetchNewestNoa(accountId) : null,
+      stamp: placement,
+    });
   };
 
   const downloadMerged = async () => {
@@ -431,7 +397,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
 export function DownloadPage() {
   const [overview, setOverview] = useState<PortalUploadOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'invoice' | 'batch' | 'noa'>('invoice');
+  const [tab, setTab] = useState<'invoice' | 'batch' | 'send' | 'noa'>('invoice');
 
   const load = useCallback(async () => {
     try {
@@ -467,6 +433,7 @@ export function DownloadPage() {
           [
             ['invoice', 'Invoice documents'],
             ['batch', 'Batch download'],
+            ['send', 'Batch stamp & email'],
             ['noa', 'NOA'],
           ] as const
         ).map(([id, label]) => (
@@ -488,6 +455,10 @@ export function DownloadPage() {
       {tab === 'invoice' ? (
         <Section title="Download invoice documents" noPadding>
           <InvoiceDownloadPanel accounts={accounts} onDownloaded={() => void load()} />
+        </Section>
+      ) : tab === 'send' ? (
+        <Section title="Stamp and email a batch" noPadding>
+          <BatchSendPanel accounts={accounts} onDownloaded={() => void load()} />
         </Section>
       ) : tab === 'noa' ? (
         <Section title="Download Notice of Assignment" noPadding>
