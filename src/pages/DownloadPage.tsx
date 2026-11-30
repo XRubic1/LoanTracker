@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Section } from '@/components/Section';
 import { BatchDownloadPanel } from '@/components/BatchDownloadPanel';
 import { NoaDownloadPanel } from '@/components/NoaDownloadPanel';
+import { BrokerEmailPanel } from '@/components/BrokerEmailPanel';
 import { RecentUploads } from '@/pages/UploadPage';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
 import {
@@ -39,7 +40,8 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
   const [docsOpen, setDocsOpen] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
-  const [downloading, setDownloading] = useState<number | 'all' | 'merged' | null>(null);
+  const [downloading, setDownloading] = useState<number | 'all' | 'merged' | 'email' | null>(null);
+  const [emailOpen, setEmailOpen] = useState(false);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   /** Also put the client's newest Notice of Assignment at the end of the combined PDF. */
@@ -100,46 +102,60 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     }
   };
 
-  /** Fetch every document and save them as a single PDF. */
+  /** Every document of the invoice (and the NOA when ticked) as a single PDF, for download or email. */
+  const buildPacket = async () => {
+    if (accountId === '' || !selected) throw new Error('Find the invoice first.');
+    const inputs = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
+      files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
+    );
+    if (inputs.length === 0) throw new Error('This invoice has no documents attached.');
+    const invoiceDocuments = inputs.length;
+    let noaName: string | null = null;
+    if (includeNoa) {
+      // Stop rather than hand over a PDF that silently lacks the NOA that was asked for.
+      const noa = await listNoaDocuments(accountId)
+        .then(({ documents }) => {
+          if (!documents[0]) throw new Error('No NOA found for this client.');
+          return fetchNoaFile(accountId, documents[0].doc_key);
+        })
+        .catch((err) => {
+          throw new Error(
+            `Could not get the NOA: ${err instanceof Error ? err.message : 'download failed'} Untick "Include NOA" to continue without it.`
+          );
+        });
+      noaName = noa.fileName;
+      inputs.push(noa);
+    }
+    const merged = await mergeIntoOnePdf(inputs);
+    if (noaName && merged.skipped.includes(noaName)) {
+      throw new Error('The NOA could not be added to the PDF. Untick "Include NOA" to continue without it.');
+    }
+    const added = invoiceDocuments - merged.skipped.length;
+    if (added === 0) throw new Error('None of the documents could be combined into a PDF.');
+    const customer = selected.debtorName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return {
+      blob: merged.blob,
+      fileName: `Invoice_${selected.invoiceNo}${customer ? `_${customer}` : ''}.pdf`,
+      sourceNames: inputs.map((i) => i.fileName),
+      includesNoa: noaName != null,
+      skipped: merged.skipped,
+      added,
+      pages: merged.pages,
+    };
+  };
+
   const downloadMerged = async () => {
     if (accountId === '' || !selected) return;
     setDownloading('merged');
     setDownloadError(null);
     setMergeNote(null);
     try {
-      const inputs = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
-        files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
-      );
-      if (inputs.length === 0) throw new Error('This invoice has no documents attached.');
-      const invoiceDocuments = inputs.length;
-      let noaName: string | null = null;
-      if (includeNoa) {
-        // Stop rather than hand over a PDF that silently lacks the NOA that was asked for.
-        const noa = await listNoaDocuments(accountId)
-          .then(({ documents }) => {
-            if (!documents[0]) throw new Error('No NOA found for this client.');
-            return fetchNoaFile(accountId, documents[0].doc_key);
-          })
-          .catch((err) => {
-            throw new Error(
-              `Could not get the NOA: ${err instanceof Error ? err.message : 'download failed'} Untick "Include NOA" to download without it.`
-            );
-          });
-        noaName = noa.fileName;
-        inputs.push(noa);
-      }
-      const merged = await mergeIntoOnePdf(inputs);
-      if (noaName && merged.skipped.includes(noaName)) {
-        throw new Error('The NOA could not be added to the PDF. Untick "Include NOA" to download without it.');
-      }
-      const added = invoiceDocuments - merged.skipped.length;
-      if (added === 0) throw new Error('None of the documents could be combined into a PDF.');
-      await logCombinedDownload({ accountId, invoice: selected, fileNames: inputs.map((i) => i.fileName) }).catch(() => {});
-      const customer = selected.debtorName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-      saveBlob(merged.blob, `Invoice_${selected.invoiceNo}${customer ? `_${customer}` : ''}.pdf`);
+      const packet = await buildPacket();
+      await logCombinedDownload({ accountId, invoice: selected, fileNames: packet.sourceNames }).catch(() => {});
+      saveBlob(packet.blob, packet.fileName);
       setMergeNote(
-        `Combined ${added} document${added === 1 ? '' : 's'}${noaName ? ' and the NOA' : ''} into one PDF (${merged.pages} page${merged.pages === 1 ? '' : 's'}).` +
-          (merged.skipped.length ? ` Could not add: ${merged.skipped.join(', ')}.` : '')
+        `Combined ${packet.added} document${packet.added === 1 ? '' : 's'}${packet.includesNoa ? ' and the NOA' : ''} into one PDF (${packet.pages} page${packet.pages === 1 ? '' : 's'}).` +
+          (packet.skipped.length ? ` Could not add: ${packet.skipped.join(', ')}.` : '')
       );
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'The download failed');
@@ -283,6 +299,15 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
             </label>
             <button
               type="button"
+              onClick={() => setEmailOpen((v) => !v)}
+              disabled={downloading != null}
+              aria-expanded={emailOpen}
+              className="rounded-lg border border-border px-4 py-2 text-sm text-accent hover:border-accent disabled:opacity-60"
+            >
+              Email to broker
+            </button>
+            <button
+              type="button"
               onClick={toggleDocs}
               aria-expanded={docsOpen}
               className="text-xs text-muted2 hover:text-ink"
@@ -291,6 +316,19 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
               Individual documents{files ? ` (${files.length})` : ''}
             </button>
           </div>
+
+          {emailOpen && accountId !== '' && (
+            <BrokerEmailPanel
+              key={`${accountId}:${selected.invoiceKey}`}
+              accountId={accountId}
+              invoice={selected}
+              includeNoa={includeNoa}
+              busy={downloading != null}
+              onBusy={(busy) => setDownloading(busy ? 'email' : null)}
+              buildPacket={buildPacket}
+              onDone={onDownloaded}
+            />
+          )}
 
           {docsOpen && (
             <div className="space-y-2">

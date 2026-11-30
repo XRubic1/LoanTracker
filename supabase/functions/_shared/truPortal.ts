@@ -194,6 +194,38 @@ export async function searchInvoices(
   }));
 }
 
+export interface PortalBroker {
+  debtorKey: number;
+  name: string;
+  mc: string;
+  city: string;
+  state: string;
+  /** As kept in the portal; may be empty or hold several addresses. */
+  email: string;
+}
+
+/** The portal's broker search ("MC Check") by company name. */
+export async function searchBrokers(session: PortalSession, company: string): Promise<PortalBroker[]> {
+  const data = (await postJson(session.base, '/api/brokersearch_trufunding?source=brokersearch&data=', {
+    mc: '',
+    company: company.trim(),
+    name: '',
+    phone: '',
+    username: session.username,
+    token: session.token,
+  })) as unknown;
+  if (!Array.isArray(data)) return [];
+  const text = (value: unknown) => String(value ?? '').trim();
+  return (data as Record<string, unknown>[]).slice(0, 50).map((row) => ({
+    debtorKey: Number(row.DebtorKey ?? 0),
+    name: text(row.company),
+    mc: text(row.MC),
+    city: text(row.city),
+    state: text(row.st),
+    email: text(row.email),
+  }));
+}
+
 export function base64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

@@ -27,6 +27,7 @@ import {
   normalizePortalUrl,
   portalLogin,
   processBatch,
+  searchBrokers,
   searchInvoices,
   uploadInvoiceImage,
   uploadToBatch,
@@ -286,6 +287,7 @@ Deno.serve(async (req) => {
       action === 'batches' ||
       action === 'noa_list' ||
       action === 'noa_file' ||
+      action === 'broker_lookup' ||
       action === 'upload' ||
       action === 'invoice_search' ||
       action === 'invoice_upload' ||
@@ -348,6 +350,24 @@ Deno.serve(async (req) => {
           return json({ error: 'The portal did not send the NOA file.' }, 502);
         }
         return json({ extension, data: base64(bytes) });
+      }
+
+      if (action === 'broker_lookup') {
+        const invoiceKey = Number(body.invoiceKey);
+        const invoiceNo = String(body.invoiceNo ?? '').trim();
+        if (!invoiceKey || !invoiceNo) return json({ error: 'Find the invoice first.' }, 400);
+        // The customer is taken from the invoice in the portal, not from the browser.
+        const found = (await searchInvoices(session, { invoice: invoiceNo })).find((i) => i.invoiceKey === invoiceKey);
+        if (!found) return json({ error: `Invoice ${invoiceNo} was not found for ${acct.label}.` }, 404);
+
+        const brokers = await searchBrokers(session, found.debtorName);
+        // Matched on the customer's key only, so a similarly named broker is never picked by itself.
+        const match = found.debtorKey ? brokers.find((b) => b.debtorKey === found.debtorKey) : undefined;
+        return json({
+          customer: found.debtorName,
+          broker: match ?? null,
+          candidates: match ? [] : brokers.filter((b) => b.email).slice(0, 10),
+        });
       }
 
       if (action === 'invoice_search') {

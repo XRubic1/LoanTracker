@@ -214,13 +214,38 @@ export async function downloadPortalInvoiceFile(input: {
 }
 
 /** Record a combined-PDF download in the history as one entry. */
-export const logCombinedDownload = (input: { accountId: number; invoice: PortalInvoice; fileNames: string[] }) =>
+export const logCombinedDownload = (input: {
+  accountId: number;
+  invoice: PortalInvoice;
+  fileNames: string[];
+  /** Replaces the standard history text. */
+  message?: string;
+}) =>
   call<{ ok: true }>({
     action: 'invoice_download_log',
     accountId: input.accountId,
     invoiceKey: input.invoice.invoiceKey,
     invoiceNo: input.invoice.invoiceNo,
     fileNames: input.fileNames,
+    message: input.message,
+  });
+
+export interface PortalBroker {
+  debtorKey: number;
+  name: string;
+  mc: string;
+  city: string;
+  state: string;
+  email: string;
+}
+
+/** The invoice's customer in the portal's broker search; `candidates` is filled when there is no exact match. */
+export const lookupBroker = (input: { accountId: number; invoice: PortalInvoice }) =>
+  call<{ customer: string; broker: PortalBroker | null; candidates: PortalBroker[] }>({
+    action: 'broker_lookup',
+    accountId: input.accountId,
+    invoiceKey: input.invoice.invoiceKey,
+    invoiceNo: input.invoice.invoiceNo,
   });
 
 export const findPortalBatch = (input: { accountId: number; batchNo: string }) =>
