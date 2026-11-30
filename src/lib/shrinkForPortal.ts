@@ -100,7 +100,8 @@ async function compressPdf(sourceBytes: Uint8Array): Promise<Uint8Array | null> 
   const count = source.getPageCount();
   const sizes = await standaloneSizes(source);
   let heavy = sizes.map((_, i) => i).filter((i) => sizes[i] > HEAVY_PAGE_BYTES);
-  if (heavy.length === 0) heavy = sizes.map((_, i) => i);
+  // Pages copied from an encrypted PDF come out blank, so every one of those is redrawn.
+  if (heavy.length === 0 || source.isEncrypted) heavy = sizes.map((_, i) => i);
 
   const renderer = await openRenderer(sourceBytes);
   try {

@@ -1,5 +1,6 @@
 import { PDFDocument, PDFName } from 'pdf-lib';
 import UTIF from 'utif';
+import { rasterizePdf } from '@/lib/rasterizePdf';
 import { decodeTiffLzw } from '@/lib/tiffLzw';
 
 // UTIF's own LZW decoder corrupts large, mostly-white scans.
@@ -95,12 +96,22 @@ export async function mergeIntoOnePdf(inputs: MergeInput[]): Promise<MergeResult
     try {
       if (isPdf(fileName)) {
         const source = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        // Links point at other pages; copying a page would drag those pages along.
-        for (const page of source.getPages()) {
-          for (const key of ['Annots', 'Thumb', 'B', 'StructParents', 'PieceInfo']) page.node.delete(PDFName.of(key));
+        if (source.isEncrypted) {
+          // pdf-lib cannot decrypt: copied pages would be blank. Add them as pictures instead, or
+          // report the file as left out where that is not possible.
+          if (!canDraw()) throw new Error('Encrypted PDF');
+          for (const { jpeg, width, height } of await rasterizePdf(bytes)) {
+            const image = await out.embedJpg(jpeg);
+            out.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height });
+          }
+        } else {
+          // Links point at other pages; copying a page would drag those pages along.
+          for (const page of source.getPages()) {
+            for (const key of ['Annots', 'Thumb', 'B', 'StructParents', 'PieceInfo']) page.node.delete(PDFName.of(key));
+          }
+          const pages = await out.copyPages(source, source.getPageIndices());
+          for (const page of pages) out.addPage(page);
         }
-        const pages = await out.copyPages(source, source.getPageIndices());
-        for (const page of pages) out.addPage(page);
       } else if (isJpg(fileName)) {
         await addPicture(out, await out.embedJpg(bytes));
       } else if (isPng(fileName)) {
