@@ -23,7 +23,10 @@ describe('paperworkEmail', () => {
   it('names the invoice and load', () => {
     const email = paperworkEmail('18384', '125109');
     expect(email.subject).toBe('Inv# 18384 Load# 125109 Paperwork Packet');
-    expect(email.body).toContain('Please find attached paperwork for Load# 125109.');
+    expect(email.body).toBe(
+      'Hi,\n\nPlease find attached paperwork for Load# 125109.\n' +
+        'Please let us know if everything is in order and the paperwork is received.\n\nThank you!'
+    );
   });
 
   it('leaves the load out when there is none', () => {

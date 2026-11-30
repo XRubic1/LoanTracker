@@ -167,7 +167,7 @@ export function BrokerEmailPanel({
       </div>
       <div>
         <label className={labelClass}>Message</label>
-        <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={4} className={inputClass} />
+        <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={7} className={inputClass} />
       </div>
       <SignatureEditor initialHtml={initialSignature} logo={logo} onHtml={setSignature} onLogo={setLogo} />
       <div className="flex flex-wrap items-center gap-3">
