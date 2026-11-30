@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Modal } from '@/components/Modal';
 import { ARCHIVE_EMAIL, buildEmailDraft, paperworkEmail, paperworkRecipients, splitEmails } from '@/lib/emailDraft';
 import { loadLogo, loadSignatureHtml, signatureForEmail } from '@/lib/signature';
 import { SignatureEditor } from '@/components/SignatureEditor';
@@ -53,9 +54,10 @@ export function BrokerEmailPanel({
   const [to, setTo] = useState(() => paperworkRecipients(''));
   const [subject, setSubject] = useState(template.subject);
   const [body, setBody] = useState(template.body);
-  const [initialSignature] = useState(loadSignatureHtml);
-  const [signature, setSignature] = useState(initialSignature);
+  const [signature, setSignature] = useState(loadSignatureHtml);
   const [logo, setLogo] = useState(loadLogo);
+  const [signatureOpen, setSignatureOpen] = useState(false);
+  const hasSignature = useMemo(() => signatureForEmail(signature, logo) !== '', [signature, logo]);
   const [creating, setCreating] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -169,7 +171,32 @@ export function BrokerEmailPanel({
         <label className={labelClass}>Message</label>
         <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={7} className={inputClass} />
       </div>
-      <SignatureEditor initialHtml={initialSignature} logo={logo} onHtml={setSignature} onLogo={setLogo} />
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <span className={hasSignature ? 'text-green' : 'text-muted'}>
+          {hasSignature ? '✓ Signature will be added' : 'No signature yet'}
+        </span>
+        <button
+          type="button"
+          onClick={() => setSignatureOpen(true)}
+          className="rounded-lg border border-border px-3 py-1 text-xs text-accent hover:border-accent"
+        >
+          {hasSignature ? 'Edit signature' : 'Add signature'}
+        </button>
+      </div>
+      <Modal
+        open={signatureOpen}
+        // Changes are saved as they are made, so closing loses nothing.
+        onClose={() => setSignatureOpen(false)}
+        title="Email signature"
+        panelClassName="panel-surface rounded-xl p-5 w-[720px] max-w-[95vw] max-h-[95vh] overflow-y-auto"
+      >
+        <SignatureEditor initialHtml={signature} logo={logo} onHtml={setSignature} onLogo={setLogo} />
+        <div className="mt-3 flex justify-end">
+          <button type="button" onClick={() => setSignatureOpen(false)} className="rounded-lg btn-primary px-5 py-2 text-sm">
+            Confirm signature
+          </button>
+        </div>
+      </Modal>
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"

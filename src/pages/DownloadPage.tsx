@@ -3,6 +3,8 @@ import { Section } from '@/components/Section';
 import { BatchDownloadPanel } from '@/components/BatchDownloadPanel';
 import { NoaDownloadPanel } from '@/components/NoaDownloadPanel';
 import { BrokerEmailPanel } from '@/components/BrokerEmailPanel';
+import { StampModal } from '@/components/StampModal';
+import { loadStampPlacement, saveStampPlacement, stampFirstPage, stampImage, type StampPlacement } from '@/lib/stamp';
 import { RecentUploads } from '@/pages/UploadPage';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
 import {
@@ -46,6 +48,11 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
   const [downloadError, setDownloadError] = useState<string | null>(null);
   /** Also put the client's newest Notice of Assignment at the end of the combined PDF. */
   const [includeNoa, setIncludeNoa] = useState(false);
+  /** The confirmed stamp for page one of one invoice's combined PDF (download and email). */
+  const [confirmedStamp, setConfirmedStamp] = useState<{ invoice: string; placement: StampPlacement } | null>(null);
+  const [stampOpen, setStampOpen] = useState(false);
+  const stampKey = selected ? `${accountId}:${selected.invoiceKey}` : '';
+  const stampPlacement = confirmedStamp?.invoice === stampKey ? confirmedStamp.placement : null;
 
   useEffect(() => {
     if (accountId === '' && accounts[0]) setAccountId(accounts[0].id);
@@ -67,6 +74,8 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
   }, []);
 
   const select = (invoice: PortalInvoice) => {
+    setConfirmedStamp(null);
+    setStampOpen(false);
     setSelected(invoice);
     setFiles(null);
     setFilesError(null);
@@ -102,8 +111,11 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     }
   };
 
-  /** Every document of the invoice (and the NOA when ticked) as a single PDF, for download or email. */
-  const buildPacket = async () => {
+  /**
+   * Every document of the invoice (and the NOA when ticked) as a single PDF, for download or email,
+   * stamped on page one when asked. The stamp preview asks for it unstamped.
+   */
+  const buildPacket = async (placement = stampPlacement) => {
     if (accountId === '' || !selected) throw new Error('Find the invoice first.');
     const inputs = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
       files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
@@ -133,8 +145,14 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     const added = invoiceDocuments - merged.skipped.length;
     if (added === 0) throw new Error('None of the documents could be combined into a PDF.');
     const customer = selected.debtorName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    let blob = merged.blob;
+    if (placement) {
+      const bytes = await stampFirstPage(new Uint8Array(await blob.arrayBuffer()), stampImage().dataUrl, placement);
+      blob = new Blob([bytes], { type: 'application/pdf' });
+    }
     return {
-      blob: merged.blob,
+      blob,
+      stamped: placement != null,
       fileName: `Invoice_${selected.invoiceNo}${customer ? `_${customer}` : ''}.pdf`,
       sourceNames: inputs.map((i) => i.fileName),
       includesNoa: noaName != null,
@@ -155,6 +173,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
       saveBlob(packet.blob, packet.fileName);
       setMergeNote(
         `Combined ${packet.added} document${packet.added === 1 ? '' : 's'}${packet.includesNoa ? ' and the NOA' : ''} into one PDF (${packet.pages} page${packet.pages === 1 ? '' : 's'}).` +
+          (packet.stamped ? ' Page 1 is stamped.' : '') +
           (packet.skipped.length ? ` Could not add: ${packet.skipped.join(', ')}.` : '')
       );
     } catch (err) {
@@ -299,6 +318,27 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
             </label>
             <button
               type="button"
+              onClick={() => setStampOpen(true)}
+              disabled={downloading != null}
+              className="rounded-lg border border-border px-4 py-2 text-sm text-accent hover:border-accent disabled:opacity-60"
+            >
+              {stampPlacement ? 'Edit stamp' : 'Stamp invoice'}
+            </button>
+            {stampPlacement && (
+              <span className="flex items-center gap-2 text-xs text-green">
+                ✓ Stamp on page 1
+                <button
+                  type="button"
+                  onClick={() => setConfirmedStamp(null)}
+                  disabled={downloading != null}
+                  className="text-muted underline hover:text-red disabled:opacity-60"
+                >
+                  Remove
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
               onClick={() => setEmailOpen((v) => !v)}
               disabled={downloading != null}
               aria-expanded={emailOpen}
@@ -316,6 +356,22 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
               Individual documents{files ? ` (${files.length})` : ''}
             </button>
           </div>
+
+          {stampOpen && (
+            <StampModal
+              key={stampKey}
+              title={`Stamp invoice #${selected.invoiceNo}`}
+              // Starts where this invoice's stamp is, or where the last one was left.
+              initialPlacement={stampPlacement ?? loadStampPlacement()}
+              loadPacket={async () => (await buildPacket(null)).blob}
+              onConfirm={(placement) => {
+                saveStampPlacement(placement);
+                setConfirmedStamp({ invoice: stampKey, placement });
+                setStampOpen(false);
+              }}
+              onCancel={() => setStampOpen(false)}
+            />
+          )}
 
           {emailOpen && accountId !== '' && (
             <BrokerEmailPanel

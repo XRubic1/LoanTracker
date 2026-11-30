@@ -13,13 +13,13 @@ export interface RasterPage {
  * Every page of a PDF drawn as a JPEG with pdf.js (loaded only when needed). Used for encrypted PDFs:
  * pdf-lib cannot decrypt, so pages it copies from them come out blank, while pdf.js reads them.
  */
-export async function rasterizePdf(bytes: Uint8Array): Promise<RasterPage[]> {
+export async function rasterizePdf(bytes: Uint8Array, maxPages = Infinity): Promise<RasterPage[]> {
   const pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
   const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
   try {
     const pages: RasterPage[] = [];
-    for (let number = 1; number <= doc.numPages; number += 1) {
+    for (let number = 1; number <= Math.min(doc.numPages, maxPages); number += 1) {
       const page = await doc.getPage(number);
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: LONG_SIDE / Math.max(base.width, base.height) });
