@@ -22,6 +22,7 @@ import {
   listBatchInvoices,
   listBatches,
   listInvoiceFiles,
+  listNoaDocuments,
   MAX_INVOICE_IMAGE_BYTES,
   normalizePortalUrl,
   portalLogin,
@@ -283,6 +284,8 @@ Deno.serve(async (req) => {
 
     if (
       action === 'batches' ||
+      action === 'noa_list' ||
+      action === 'noa_file' ||
       action === 'upload' ||
       action === 'invoice_search' ||
       action === 'invoice_upload' ||
@@ -321,6 +324,30 @@ Deno.serve(async (req) => {
         return json({
           batches: batches.map((b) => ({ id: b.BatchUploadId, batch_no: b.BatchNo, note: b.Note ?? '' })),
         });
+      }
+
+      if (action === 'noa_list') {
+        const documents = await listNoaDocuments(session);
+        return json({
+          documents: documents.map((d) => ({
+            doc_key: d.docKey,
+            description: d.description,
+            date: d.droppedAt ? new Date(d.droppedAt).toISOString() : null,
+          })),
+        });
+      }
+
+      if (action === 'noa_file') {
+        // Listed again so the address comes from the portal, never from the browser.
+        const doc = (await listNoaDocuments(session)).find((d) => d.docKey === Number(body.docKey));
+        if (!doc) return json({ error: 'That NOA is no longer in the portal.' }, 404);
+        const bytes = await fetchInvoiceFile({ imageKey: doc.docKey, fileName: doc.fileName, url: doc.url });
+        const extension = (new URL(doc.url).pathname.split('.').pop() ?? 'pdf').toLowerCase();
+        // An expired session can answer with a web page; make sure a PDF really is a PDF.
+        if (extension === 'pdf' && String.fromCharCode(...bytes.subarray(0, 4)) !== '%PDF') {
+          return json({ error: 'The portal did not send the NOA file.' }, 502);
+        }
+        return json({ extension, data: base64(bytes) });
       }
 
       if (action === 'invoice_search') {

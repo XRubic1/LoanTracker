@@ -279,6 +279,52 @@ export async function fetchInvoiceFile(file: PortalInvoiceFile): Promise<Uint8Ar
   return bytes;
 }
 
+export interface PortalNoaDocument {
+  docKey: number;
+  description: string;
+  fileName: string;
+  url: string;
+  /** When the portal received it (milliseconds), 0 if unknown. */
+  droppedAt: number;
+}
+
+/** The client's Notice of Assignment documents from the portal's Documents page, newest first. */
+export async function listNoaDocuments(session: PortalSession): Promise<PortalNoaDocument[]> {
+  const query = JSON.stringify({ username: session.username, token: session.token, ClientNo: session.clientNo });
+  const response = await request(
+    `${session.base}/api/documents_trufunding?source=getcliendocs&data=${encodeURIComponent(query)}`,
+    { headers: { Accept: 'application/json' } }
+  );
+  if (!response.ok) throw new Error(`Could not list the portal documents (${response.status}).`);
+  const data = (await response.json().catch(() => null)) as unknown;
+  if (!Array.isArray(data)) throw new Error('The portal did not return its document list.');
+
+  const isNoa = (text: string) => /(^|[^a-z])noa([^a-z]|$)|notice of assignment/i.test(text);
+  const found: PortalNoaDocument[] = [];
+  for (const row of data as Record<string, unknown>[]) {
+    const description = String(row.Descr ?? '').trim();
+    const fileName = String(row.FileName ?? '').trim();
+    if (row.DeleteDate || !(isNoa(description) || isNoa(fileName))) continue;
+    const url = String(row.url ?? '').trim().replace(/^http:\/\//i, 'https://');
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      continue;
+    }
+    // Only fetch files from the portal's own TMP_Images folder.
+    if (parsed.origin !== session.base || !parsed.pathname.startsWith('/TMP_Images/')) continue;
+    found.push({
+      docKey: Number(row.DocHdrKey),
+      description: description || fileName,
+      fileName: fileName || 'NOA.pdf',
+      url,
+      droppedAt: Number(/\d+/.exec(String(row.DropDate ?? ''))?.[0] ?? 0),
+    });
+  }
+  return found.sort((a, b) => b.droppedAt - a.droppedAt || b.docKey - a.docKey);
+}
+
 export interface PortalBatchSummary {
   transKey: number;
   batchNo: number;

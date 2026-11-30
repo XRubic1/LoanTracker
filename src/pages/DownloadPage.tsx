@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Section } from '@/components/Section';
 import { BatchDownloadPanel } from '@/components/BatchDownloadPanel';
+import { NoaDownloadPanel } from '@/components/NoaDownloadPanel';
 import { RecentUploads } from '@/pages/UploadPage';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
 import {
@@ -303,7 +304,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
 export function DownloadPage() {
   const [overview, setOverview] = useState<PortalUploadOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'invoice' | 'batch'>('invoice');
+  const [tab, setTab] = useState<'invoice' | 'batch' | 'noa'>('invoice');
 
   const load = useCallback(async () => {
     try {
@@ -339,6 +340,7 @@ export function DownloadPage() {
           [
             ['invoice', 'Invoice documents'],
             ['batch', 'Batch download'],
+            ['noa', 'NOA'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -359,6 +361,10 @@ export function DownloadPage() {
       {tab === 'invoice' ? (
         <Section title="Download invoice documents" noPadding>
           <InvoiceDownloadPanel accounts={accounts} onDownloaded={() => void load()} />
+        </Section>
+      ) : tab === 'noa' ? (
+        <Section title="Download Notice of Assignment" noPadding>
+          <NoaDownloadPanel accounts={accounts} />
         </Section>
       ) : (
         <Section title="Download a whole batch" noPadding>

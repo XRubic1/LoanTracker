@@ -245,6 +245,21 @@ function blobFromBase64(data: string): Blob {
   return new Blob([bytes]);
 }
 
+export interface PortalNoa {
+  doc_key: number;
+  description: string;
+  date: string | null;
+}
+
+export const listNoaDocuments = (accountId: number) =>
+  call<{ documents: PortalNoa[] }>({ action: 'noa_list', accountId });
+
+/** The chosen Notice of Assignment as its own file. */
+export async function fetchNoaFile(accountId: number, docKey: number): Promise<{ fileName: string; blob: Blob }> {
+  const result = await call<{ extension: string; data: string }>({ action: 'noa_file', accountId, docKey });
+  return { fileName: `Notice_of_Assignment.${result.extension}`, blob: blobFromBase64(result.data) };
+}
+
 /** All requested documents of one invoice in a single request (much faster than one request per file). */
 export async function fetchInvoicePackage(input: {
   accountId: number;
