@@ -13,6 +13,7 @@ export const ASSIGNABLE_PAGE_IDS: PageId[] = [
   'motus',
   'upload',
   'download',
+  'batches',
   'api',
 ];
 
@@ -29,6 +30,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   motus: 'MOTUS',
   upload: 'Upload',
   download: 'Download',
+  batches: 'Batches',
   api: 'API',
   userActivity: 'User Activity',
   users: 'Users',

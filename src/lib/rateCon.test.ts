@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import { itemsToLines } from '@/lib/pdfText';
+import { companyMentioned, extractRateCon, rateConPages, sameCompany, valuePages, type PdfPage } from '@/lib/rateCon';
+
+// Made-up companies and figures, laid out the way real rate confirmations are.
+const page = (n: number, text: string, file = 'doc.pdf'): PdfPage => ({ file, page: n, lines: text.split('\n') });
+
+/** The first page of an invoice's documents is always the invoice. */
+const invoice = page(1, 'Invoice #77\nBill To: Acme Brokerage LLC\nTotal $9,999.00\nRate confirmation attached', '0_invoice.pdf');
+const read = (...pages: PdfPage[]) => extractRateCon([invoice, ...pages], 'Blue Road Transport LLC')!;
+
+const rateCon = page(
+  2,
+  `Acme Brokerage LLC
+P.O. Box 9, Springfield, IL 62701
+Carrier Rate Confirmation
+Carrier: 12345 Blue Road Transport LLC | Contact: Sam
+Cargo Value | $100,000.00
+Total Weight: | 20,000 Lb
+Shipper
+Warehouse One
+Dayton, OH 45402
+Consignee
+500 Dock Road
+Reno, NV 89501
+Rate Details
+LineHaul | $1,200.00
+Total | $1,250.00
+Send paperwork to pay@acmebrokerage.com, copy driver@gmail.com`
+);
+
+describe('rate confirmation', () => {
+  it('skips the invoice and reads the fields', () => {
+    const result = read(rateCon);
+    expect(result.pages).toEqual([{ file: 'doc.pdf', page: 2, position: 1, number: 2 }]);
+    expect(result.amount).toBe(1250);
+    expect(result.carrier).toBe('Blue Road Transport LLC');
+    expect(result.broker).toBe('Acme Brokerage LLC');
+    expect(result.stops).toEqual([
+      { type: 'pickup', place: 'Dayton, OH', zip: '45402' },
+      { type: 'delivery', place: 'Reno, NV', zip: '89501' },
+    ]);
+    expect(result.domains).toEqual([
+      { domain: 'acmebrokerage.com', free: false, carrier: false },
+      { domain: 'gmail.com', free: true, carrier: false },
+    ]);
+  });
+
+  it('counts every readable page after the first, whatever it is headed', () => {
+    const plain = page(3, 'Stop notes without any title');
+    const picture = page(4, '');
+    expect(rateConPages([invoice, rateCon, plain, picture])).toEqual([rateCon, plain]);
+  });
+
+  it('is null when nothing after the first page has text', () => {
+    expect(extractRateCon([invoice], 'X')).toBeNull();
+    expect(extractRateCon([invoice, page(2, '')], 'X')).toBeNull();
+  });
+
+  it('counts receipts and delivery papers as rate con, but reads them last', () => {
+    const receipt = page(1, 'Lumper Receipt\nTotal Cost $90.00', 'r.pdf');
+    const untitled = page(1, 'Agreed terms\nTotal: $700.00', 'u.pdf');
+    expect(valuePages([invoice, receipt, untitled])).toEqual([untitled, receipt]);
+    // The receipt's wording ranks higher, yet the other page is read first.
+    expect(read(receipt, untitled).amount).toBe(700);
+    expect(read(receipt).amount).toBe(90);
+  });
+
+  it('keeps a second page whose terms mention receipt of the invoice', () => {
+    const terms = page(
+      3,
+      'Facility Notes:\nCost Type | Total Cost\nLinehaul | $1,250.00\nAcme pays the agreed rate five days a week upon receipt of invoice and POD.\nSend invoices to ap@acmebrokerage.com'
+    );
+    expect(valuePages([invoice, rateCon, terms])).toEqual([rateCon, terms]);
+  });
+
+  it('reads a titled page before others', () => {
+    const other = page(1, 'Total Cost: $5.00', 'a.pdf');
+    expect(read(other, rateCon).amount).toBe(1250);
+  });
+
+  it('never takes cargo value, penalties or amounts paid as the rate', () => {
+    const terms = page(
+      2,
+      'Load Confirmation\nCarrier must call\nCargo Value | $100,000.00\nTotal penalty $300.00 per violation\nTotal Payments | $90.00'
+    );
+    expect(read(terms).amount).toBeNull();
+  });
+
+  it.each([
+    ['Total USD | $1,800.00', 1800],
+    ['Total Rate: $1,400.00 USD', 1400],
+    ['Total Cost | USD 820.00', 820],
+    ['Total Agreed to Charges | $2,000.00', 2000],
+    ['Amount to invoice Acme: $4,000.00', 4000],
+    ['Total: | $2,640.25', 2640.25],
+  ])('reads "%s"', (line, amount) => {
+    expect(read(page(2, `Rate Confirmation\nCarrier: A\nStop fee $5\n${line}`)).amount).toBe(amount);
+  });
+
+  it('takes the lone figure under a charges table as the total, not a row', () => {
+    const table = page(
+      2,
+      'Rate Confirmation\nCarrier: A\nRate Details\nDescription | Type | Units | Method | Rate | Total\nLine Haul | Flat | 1.00 | Flat | $2,000.00 | $2,000.00\nFuel Surcharge | PerMile | 900.00 | PerMile | $0.50 | $450.00\n$2,450.00'
+    );
+    expect(read(table).amount).toBe(2450);
+  });
+
+  it.each([
+    ['LOAD #: 5551234 | Email: a@b.com', '5551234'],
+    ['Acme Load #: T00123456', 'T00123456'],
+    ['Acme Order | 20000001 | Carrier', '20000001'],
+    ['Acme PO # 4000123', '4000123'],
+    ['Route # 9000000017 | Equipment: Van', '9000000017'],
+  ])('reads the load number in "%s"', (line, load) => {
+    expect(read(page(2, `Rate Confirmation\nCarrier: A\nDate: 11/23/2026\n${line}`)).load).toBe(load);
+  });
+
+  it('reads a document split into one file per page in order', () => {
+    const first = page(1, 'Invoice #5\nBill To: Acme', 'load_9_1.pdf');
+    const second = page(1, 'Total Rate: $750.00', 'load_9_2.pdf');
+    const tenth = page(1, 'Terms', 'load_9_10.pdf');
+    const result = extractRateCon([tenth, second, first], 'X')!;
+    expect(result.pages.map((p) => [p.file, p.number])).toEqual([
+      ['load_9_2.pdf', 2],
+      ['load_9_10.pdf', 3],
+    ]);
+    expect(result.amount).toBe(750);
+  });
+});
+
+describe('company names', () => {
+  it('matches different spellings of one company only', () => {
+    expect(sameCompany('BLUE ROAD TRANSPORT LLC', 'Blue Road Transport, Inc.')).toBe(true);
+    expect(sameCompany('QX Trans LLC dba Acme Logistics', 'ACME LOGISTICS')).toBe(true);
+    expect(sameCompany('Blue Road Transport', 'Red Hill Transport')).toBe(false);
+  });
+
+  it('finds a company in the text or in a business email domain', () => {
+    expect(companyMentioned('ACME BROKERAGE LLC', [rateCon], [])).toBe(true);
+    expect(companyMentioned('Zephyr Freight', [page(1, 'x')], [{ domain: 'zephyrfreight.com', free: false, carrier: false }])).toBe(true);
+    expect(companyMentioned('Zephyr Freight', [rateCon], [])).toBe(false);
+  });
+});
+
+describe('itemsToLines', () => {
+  it('orders pieces into lines and marks wide gaps', () => {
+    const at = (str: string, x: number, y: number, width = str.length * 5) => ({ str, width, transform: [1, 0, 0, 1, x, y] });
+    expect(itemsToLines([at('World', 40, 700), at('Hello', 10, 701), at('$5', 200, 700), at('Top', 10, 750)])).toEqual([
+      'Top',
+      'Hello World | $5',
+    ]);
+  });
+});

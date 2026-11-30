@@ -1,0 +1,400 @@
+/**
+ * Reading broker rate confirmations out of PDF text. Every broker lays theirs out differently, so these are
+ * rules of thumb: a field that is not clearly labelled is reported as not found rather than guessed.
+ */
+
+export interface PdfPage {
+  file: string;
+  page: number;
+  lines: string[];
+}
+
+export interface Stop {
+  type: 'pickup' | 'delivery';
+  /** "City, ST" */
+  place: string;
+  zip: string;
+}
+
+export interface EmailDomain {
+  domain: string;
+  /** A free mail service such as gmail. */
+  free: boolean;
+  /** Looks like the carrier's own domain. */
+  carrier: boolean;
+}
+
+export interface RateCon {
+  /** `position` counts through its document, `number` through all the invoice's pages. */
+  pages: { file: string; page: number; position: number; number: number }[];
+  amount: number | null;
+  /** The line the amount was read from. */
+  amountLine: string | null;
+  carrier: string | null;
+  /** The broker's load (or order) number. */
+  load: string | null;
+  /** The company named in the letterhead. */
+  broker: string | null;
+  stops: Stop[];
+  domains: EmailDomain[];
+}
+
+const TITLE =
+  /rate\s*(con\b|confirmation|agreement)|load\s*(confirmation|tender)|carrier\s*(rate\s*|load\s*)?confirmation|confirmation\s*(and|&)\s*rate|rate\s*(and|&)\s*load|carrier\s*dispatch\b|dispatch\s*(sheet|confirmation)/i;
+/** Uploaded files are often named for what they are, e.g. "LoadConfirmation123_signed". */
+const NAMED = /(load|rate)[\s_-]*conf|rate[\s_-]*con(?![a-z])/i;
+const MONEY = /\$\s?\d|\d\.\d{2}\s*USD/i;
+const COMPANY =
+  /\b(llc|l\.l\.c|inc|incorporated|corp|corporation|co|ltd|transport|transportation|trans|trucking|logistics|express|carriers?|freight|lines?|brokerage|worldwide)\b/i;
+
+/** The carrier's own invoice to the broker, which often mentions the rate confirmation too. */
+const isInvoicePage = (text: string) =>
+  /bill(ed)?\s*to\b/i.test(text) && /invoice\s*(#|no\b|number|date)|\binvoice\b.*#/i.test(text);
+/** An invoice page, unless it is headed as a rate confirmation (which may explain how to bill). */
+const isInvoiceCopy = (page: PdfPage) =>
+  isInvoicePage(page.lines.join('\n')) && !TITLE.test(page.lines.slice(0, 6).join(' '));
+
+/**
+ * A receipt or delivery paper says so in a heading: a short line near the top. Payment terms that merely
+ * mention "upon receipt of invoice" or ask for the proof of delivery do not count.
+ */
+const isDeliveryPaper = (lines: string[]) =>
+  lines
+    .slice(0, 8)
+    .some(
+      (line) =>
+        line.length <= 45 &&
+        /\b(bill of lading|proof of delivery|delivery receipt|packing (list|slip)|receipt)\b/i.test(line) &&
+        !/\b(upon|of invoice|submit|send|require|must|within|and)\b/i.test(line)
+    );
+
+/**
+ * The pages in reading order, each with its document and place in it. The portal often splits one document
+ * into a file per page ("name_1.pdf", "name_2.pdf"), so those are read as one document again.
+ */
+export function inReadingOrder(pages: PdfPage[]): { page: PdfPage; document: string; position: number }[] {
+  const placed = pages.map((page) => {
+    const part = /^(.*)_(\d{1,3})\.pdf$/i.exec(page.file);
+    return { page, document: part ? part[1] : page.file, part: part ? Number(part[2]) : 0 };
+  });
+  // Documents stay in the order they came in; only the parts of each are sorted.
+  const documents = [...new Set(placed.map((p) => p.document))];
+  placed.sort(
+    (a, b) => documents.indexOf(a.document) - documents.indexOf(b.document) || a.part - b.part || a.page.page - b.page.page
+  );
+  let position = 0;
+  return placed.map(({ page, document }, index) => {
+    position = index > 0 && placed[index - 1].document === document ? position + 1 : 1;
+    return { page, document, position };
+  });
+}
+
+/**
+ * The rate confirmation: every page with text after the first. The first page of an invoice's documents is
+ * always the invoice itself.
+ */
+export function rateConPages(pages: PdfPage[]): PdfPage[] {
+  return inReadingOrder(pages)
+    .slice(1)
+    .map((p) => p.page)
+    .filter((p) => p.lines.some((line) => line.trim() !== ''));
+}
+
+/**
+ * The rate confirmation pages in the order figures are looked for: titled ones, then the rest, and last any
+ * that look like a receipt, delivery paper or copy of the invoice. A figure is taken from a later group only
+ * when the earlier ones have none, so a lumper receipt's total does not replace the agreed rate.
+ */
+function valueGroups(pages: PdfPage[]): [titled: PdfPage[], plain: PdfPage[], other: PdfPage[]] {
+  const all = rateConPages(pages);
+  const titled = new Set(titledPages(pages));
+  const other = (p: PdfPage) => isInvoiceCopy(p) || isDeliveryPaper(p.lines);
+  return [
+    all.filter((p) => titled.has(p)),
+    all.filter((p) => !titled.has(p) && !other(p)),
+    all.filter((p) => !titled.has(p) && other(p)),
+  ];
+}
+
+/** Every rate confirmation page, the most telling first. */
+export const valuePages = (pages: PdfPage[]): PdfPage[] => valueGroups(pages).flat();
+
+/** Pages headed as a rate confirmation, and the pages that carry on after them. */
+function titledPages(pages: PdfPage[]): PdfPage[] {
+  const chosen: PdfPage[] = [];
+  let following: { document: string; position: number; left: number } | null = null;
+  for (const { page, document, position } of inReadingOrder(pages)) {
+    const text = page.lines.join('\n');
+    const usable = text.trim() !== '' && !isInvoiceCopy(page) && !isDeliveryPaper(page.lines);
+    // A page headed as a rate confirmation, or from a file named as one, counts even when its figures come
+    // on a later page.
+    const headed = TITLE.test(page.lines.slice(0, 6).join(' ')) || NAMED.test(page.file);
+    if (usable && /carrier/i.test(text) && (headed || (TITLE.test(text) && MONEY.test(text)))) {
+      chosen.push(page);
+      following = { document, position, left: 4 };
+    } else if (usable && following && document === following.document && position === following.position + 1 && following.left > 0) {
+      chosen.push(page);
+      following = { document, position, left: following.left - 1 };
+    } else {
+      following = null;
+    }
+  }
+  return chosen;
+}
+
+// ---- amount ----
+
+/** Most telling label first. A bare "Total" counts only when it starts its line or follows a divider. */
+const AMOUNT_LABELS = [
+  // "Total Payments" alone is left out: receipts in the packet use it for what was paid, such as a lumper fee.
+  /total\s+(carrier\s+)?(rate|pay|cost|charges?|amount|compensation|price)\b|total\s+carrier\s+payments?\b|total\s+agreed(\s+to)?(\s+charges)?|amount\s+to\s+invoice\b[^:|]*[:|]/i,
+  /total\s*\(?\s*usd\s*\)?/i,
+  /\b(agreed\s+(rate|amount)|carrier\s+(pay|rate|freight\s+pay)|grand\s+total|net\s+freight\s+charges|total\s+to\s+(be\s+)?paid)\b/i,
+  /(^|\|)\s*total\s*(:|\||(?=\$))/i,
+];
+const NOT_AN_AMOUNT = /miles|weight|pieces|pallets?|cargo|insur|\bvalue\b|penalt|violation|\bfine\b/i;
+/** "$1,050.00", "$5952.42", "USD 820.00" or "1,800.00 USD". */
+const AMOUNT =
+  /(?:(?:\$|\bUSD)\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?)|(?:\b(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})\s*USD\b)/i;
+
+function toAmount(match: RegExpExecArray): number {
+  const whole = match[1] ?? match[3];
+  const cents = match[2] ?? match[4] ?? '';
+  return Math.round(Number(`${whole.replace(/,/g, '')}${cents}`) * 100) / 100;
+}
+
+function findAmount(pages: PdfPage[]): { amount: number; line: string } | null {
+  for (const label of AMOUNT_LABELS) {
+    for (const page of pages) {
+      for (let i = 0; i < page.lines.length; i += 1) {
+        const line = page.lines[i];
+        const at = label.exec(line);
+        if (!at || NOT_AN_AMOUNT.test(line)) continue;
+        // The figure follows its label, or sits alone on the next line.
+        let match = AMOUNT.exec(line.slice(at.index));
+        const next = page.lines[i + 1] ?? '';
+        if (!match && /^\W*(\$|USD)?\s?[\d,]+(\.\d{2})?\s*(USD)?\W*$/i.test(next)) match = AMOUNT.exec(next);
+        if (match && toAmount(match) > 0) return { amount: toAmount(match), line };
+      }
+    }
+  }
+  // A charges table headed "... | Total" often puts the total alone on the row under its charges.
+  for (const page of pages) {
+    const head = page.lines.findIndex((l) => /\|\s*total$/i.test(l));
+    if (head < 0) continue;
+    for (let i = head + 1; i < Math.min(page.lines.length, head + 15); i += 1) {
+      const alone = /^(\$|USD)\s?[\d,]+\.\d{2}$/i.test(page.lines[i]) ? AMOUNT.exec(page.lines[i]) : null;
+      // Only after at least one row of charges, so a stray figure under the heading is not taken.
+      const rows = page.lines.slice(head + 1, i).filter((l) => /\|.*\$\s?[\d,]+\.\d{2}$/.test(l));
+      if (alone && rows.length) return { amount: toAmount(alone), line: `${page.lines[i]} (total of the charges table)` };
+    }
+  }
+  // Some tables leave the total unlabelled: it stands alone under an "Amount | Description | Total" table.
+  for (const page of pages) {
+    if (!page.lines.some((l) => /amount \| description \| total/i.test(l))) continue;
+    for (let i = 0; i < page.lines.length - 1; i += 1) {
+      const match = /^\$[\d,]+\.\d{2}$/.test(page.lines[i]) && page.lines[i + 1] === 'USD' ? AMOUNT.exec(page.lines[i]) : null;
+      if (match) return { amount: toAmount(match), line: `${page.lines[i]} USD (under the charges table)` };
+    }
+  }
+  return null;
+}
+
+// ---- load number ----
+
+/** An identifier with at least four digits in it, such as "5551234" or "T00123456". */
+const ID = String.raw`([A-Z]{0,4}-?\d{4,}[A-Z0-9-]*|[A-Z]{1,4}-\d{3,}[A-Z0-9-]*)(?![\d/])`;
+/** Most telling wording first: a "Load #" beats an order or PO number. */
+const LOAD_LABELS = [
+  String.raw`\bload\s*(?:#|number|no\.?)\s*[:|]?\s*#?\s*`,
+  String.raw`\b(?:order|pro|route|trip|shipment)\s*(?:#|number|no\.?)\s*[:|]?\s*#?\s*`,
+  String.raw`\border\b\s*[:|]?\s*#?\s*`,
+  String.raw`\b(?:load\s*confirmation|confirmation)\b[^\d#]{0,20}#\s*`,
+  String.raw`\bp\.?o\.?\s*(?:#|number|no\.?)\s*[:|]?\s*#?\s*`,
+].map((label) => new RegExp(label + ID, 'i'));
+
+function findLoad(pages: PdfPage[]): string | null {
+  for (const label of LOAD_LABELS) {
+    for (const page of pages) {
+      for (const line of page.lines) {
+        const match = label.exec(line);
+        if (match) return match[1];
+      }
+    }
+  }
+  return null;
+}
+
+/** Whether the portal's load number appears on these pages, ignoring spaces and punctuation. */
+export function numberMentioned(number: string, pages: PdfPage[]): boolean {
+  const wanted = number.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (wanted.length < 4) return false;
+  return pages.some((p) => p.lines.some((line) => line.toLowerCase().replace(/[^a-z0-9]/g, '').includes(wanted)));
+}
+
+// ---- names ----
+
+const FILLER = new Set('llc inc incorporated corp corporation co ltd company dba the of and group services solutions usa'.split(' '));
+const GENERIC = new Set('logistics transport transportation trans trucking freight express carrier carriers systems lines worldwide integrated global national american'.split(' '));
+
+const words = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[.']/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !FILLER.has(w));
+const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** What to look for to recognise a company: its first two words together, or one distinctive word. */
+function marks(name: string): string[] {
+  const all = words(name);
+  const out: string[] = [];
+  if (all.length >= 2) out.push(all[0] + all[1]);
+  const distinct = all.find((w) => w.length >= 5 && !GENERIC.has(w));
+  if (distinct) out.push(distinct);
+  if (all.length === 1) out.push(all[0]);
+  return out;
+}
+
+/** Whether two spellings mean the same company. */
+export function sameCompany(a: string, b: string): boolean {
+  const [left, right] = [words(a).join(''), words(b).join('')];
+  if (!left || !right) return false;
+  if (left === right || (Math.min(left.length, right.length) >= 6 && (left.includes(right) || right.includes(left)))) return true;
+  return marks(a).some((m) => m.length >= 5 && squash(b).includes(m));
+}
+
+/** Whether the company is named anywhere on the pages, or owns one of the email domains. */
+export function companyMentioned(name: string, pages: PdfPage[], domains: EmailDomain[]): boolean {
+  const text = squash(pages.map((p) => p.lines.join(' ')).join(' ').replace(/[.']/g, ''));
+  const wanted = marks(name).filter((m) => m.length >= 4);
+  return wanted.some((m) => text.includes(m) || domains.some((d) => !d.free && squash(d.domain).includes(m)));
+}
+
+function findCarrier(pages: PdfPage[]): string | null {
+  // "Carrier: 12345 Blue Road LLC", "Carrier | Blue Road LLC | Equipment", "Carrier Name: ..."
+  const label = /\bcarrier(?:\s+name)?\s*(?::|\|)\s*(?:\|\s*)?(?:#?\d{3,}\s*[-–]?\s*)?([^|:]{3,60})/gi;
+  for (const page of pages) {
+    for (const line of page.lines) {
+      for (const match of line.matchAll(label)) {
+        const name = match[1].replace(/\b(phone|contact|mc|dot|equipment|attn|fax)\b.*$/i, '').trim();
+        if (COMPANY.test(name) && !/\b(information|signature|confirmation|must|shall|will|agrees?)\b/i.test(name)) return name;
+      }
+    }
+  }
+  return null;
+}
+
+function findBroker(first: PdfPage, carrierName: string | null): string | null {
+  for (const line of first.lines.slice(0, 8)) {
+    for (const part of line.split('|').map((p) => p.trim())) {
+      if (part.length < 4 || part.length > 70 || !COMPANY.test(part)) continue;
+      // Titles, labels and sentences are not letterheads.
+      if (/:|@|www\.|confirmation|agreement|carrier|contact|please|must|page \d|\bpo\b|\bload\b|\border\b/i.test(part)) continue;
+      if (carrierName && sameCompany(part, carrierName)) continue;
+      return part;
+    }
+  }
+  return null;
+}
+
+// ---- email domains ----
+
+const FREE = /^(gmail|yahoo|outlook|hotmail|aol|icloud|live|msn|protonmail|comcast)\./i;
+
+function findDomains(pages: PdfPage[], carrierName: string): EmailDomain[] {
+  const found = new Set<string>();
+  for (const page of pages) {
+    for (const match of page.lines.join('\n').matchAll(/[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g)) {
+      found.add(match[1].toLowerCase());
+    }
+  }
+  const own = marks(carrierName).filter((m) => m.length >= 4);
+  return [...found].sort().map((domain) => ({
+    domain,
+    free: FREE.test(domain),
+    carrier: own.some((m) => squash(domain).includes(m)),
+  }));
+}
+
+// ---- stops ----
+
+const STATES =
+  'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
+const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,\\s*(${STATES})\\b\\.?(?:\\s+(\\d{5}))?`, 'g');
+const PICKUP = /\b(shipper|pick\s*-?\s*up|origin|load\s+at)\b|^\s*\d+\s+pick\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b/i;
+const DELIVERY = /\b(consignee|receiver|delivery|deliver to|destination|drop\s*off|consignment)\b|^\s*\d+\s+drop\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b/i;
+/** Headings after which an address no longer belongs to a stop. */
+const OTHER = /\b(bill(ing)?\s*to|remit|payment|invoic|rate details|carrier information|terms and conditions)\b/i;
+/** Office addresses (the broker's own, or where to send bills), not stops. */
+const NOT_A_STOP = /p\.?\s*o\.?\s*box|\battn\b|\bbldg\b|\bsuite\b|\bste\b/i;
+
+function findStops(pages: PdfPage[]): Stop[] {
+  const stops: Stop[] = [];
+  // Addresses in the letterhead are the broker's office, wherever else they are repeated.
+  const offices = pages[0].lines.slice(0, 4).flatMap((line) => [...line.matchAll(PLACE)].map((m) => ({ state: m[2], zip: m[3] })));
+  for (const page of pages) {
+    let type: Stop['type'] | null = null;
+    let since = 0;
+    for (const line of page.lines) {
+      // Only short lines are headings; long ones are instructions that merely mention a delivery.
+      if (line.length < 90) {
+        const pickup = PICKUP.exec(line);
+        const delivery = DELIVERY.exec(line);
+        if (OTHER.test(line)) type = null;
+        else if (pickup || delivery) {
+          type = !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery';
+          since = 0;
+        }
+      }
+      since += 1;
+      // An address far below its heading probably belongs to something else.
+      if (!type || since > 10 || NOT_A_STOP.test(line)) continue;
+      for (const match of line.matchAll(PLACE)) {
+        // Drop labels and street names that run into the city.
+        const city = match[1]
+          .replace(/^.*\b(address|city|location|lane|origin|destination|shipper|consignee|receiver)\b\s*/i, '')
+          .replace(/^.*\s(rd|road|ave|avenue|blvd|dr|drive|hwy|pkwy|street|ln)\.?\s+/i, '')
+          .replace(/^to\s+/i, '')
+          .trim();
+        if (city.length < 2 || /\b(miles?|before|after|from|between|via|near)\b/i.test(city)) continue;
+        if (match[3] && offices.some((o) => o.zip === match[3] && o.state === match[2])) continue;
+        const place = `${city.replace(/\b([A-Za-z])([A-Za-z']*)/g, (_w, a: string, b: string) => a.toUpperCase() + b.toLowerCase())}, ${match[2]}`;
+        const zip = match[3] ?? '';
+        const known = stops.find((s) => s.type === type && s.place === place);
+        if (!known) stops.push({ type, place, zip });
+        else if (!known.zip) known.zip = zip;
+      }
+    }
+  }
+  return stops;
+}
+
+/** Everything read from the rate confirmation among these pages, or null when no page after the first has text. */
+export function extractRateCon(pages: PdfPage[], carrierName: string): RateCon | null {
+  const all = rateConPages(pages);
+  if (all.length === 0) return null;
+  const groups = valueGroups(pages);
+  const read = groups.flat();
+  /** The first group of pages that has the value. */
+  const first = <T,>(find: (group: PdfPage[]) => T | null): T | null =>
+    groups.reduce<T | null>((found, group) => found ?? (group.length ? find(group) : null), null);
+  const amount = first(findAmount);
+  const carrier = first(findCarrier);
+  const rateConOnly = [...groups[0], ...groups[1]];
+  const order = inReadingOrder(pages);
+  return {
+    pages: all.map((page) => {
+      const index = order.findIndex((p) => p.page === page);
+      return { file: page.file, page: page.page, position: order[index].position, number: index + 1 };
+    }),
+    amount: amount?.amount ?? null,
+    amountLine: amount?.line ?? null,
+    carrier,
+    load: first(findLoad),
+    broker: findBroker(read[0], carrier ?? carrierName),
+    // Delivery papers list addresses of their own, so they give stops only when nothing else is there.
+    stops: findStops(rateConOnly.length ? rateConOnly : read),
+    domains: findDomains(read, carrierName),
+  };
+}
