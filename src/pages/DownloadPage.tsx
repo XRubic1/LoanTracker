@@ -6,6 +6,8 @@ import { RecentUploads } from '@/pages/UploadPage';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
 import {
   fetchInvoicePackage,
+  fetchNoaFile,
+  listNoaDocuments,
   logCombinedDownload,
   saveBlob,
   fetchPortalUploads,
@@ -40,6 +42,8 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
   const [downloading, setDownloading] = useState<number | 'all' | 'merged' | null>(null);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Also put the client's newest Notice of Assignment at the end of the combined PDF. */
+  const [includeNoa, setIncludeNoa] = useState(false);
 
   useEffect(() => {
     if (accountId === '' && accounts[0]) setAccountId(accounts[0].id);
@@ -107,14 +111,34 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
         files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
       );
       if (inputs.length === 0) throw new Error('This invoice has no documents attached.');
+      const invoiceDocuments = inputs.length;
+      let noaName: string | null = null;
+      if (includeNoa) {
+        // Stop rather than hand over a PDF that silently lacks the NOA that was asked for.
+        const noa = await listNoaDocuments(accountId)
+          .then(({ documents }) => {
+            if (!documents[0]) throw new Error('No NOA found for this client.');
+            return fetchNoaFile(accountId, documents[0].doc_key);
+          })
+          .catch((err) => {
+            throw new Error(
+              `Could not get the NOA: ${err instanceof Error ? err.message : 'download failed'} Untick "Include NOA" to download without it.`
+            );
+          });
+        noaName = noa.fileName;
+        inputs.push(noa);
+      }
       const merged = await mergeIntoOnePdf(inputs);
-      if (merged.pages === 0) throw new Error('None of the documents could be combined into a PDF.');
+      if (noaName && merged.skipped.includes(noaName)) {
+        throw new Error('The NOA could not be added to the PDF. Untick "Include NOA" to download without it.');
+      }
+      const added = invoiceDocuments - merged.skipped.length;
+      if (added === 0) throw new Error('None of the documents could be combined into a PDF.');
       await logCombinedDownload({ accountId, invoice: selected, fileNames: inputs.map((i) => i.fileName) }).catch(() => {});
       const customer = selected.debtorName.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
       saveBlob(merged.blob, `Invoice_${selected.invoiceNo}${customer ? `_${customer}` : ''}.pdf`);
-      const added = inputs.length - merged.skipped.length;
       setMergeNote(
-        `Combined ${added} document${added === 1 ? '' : 's'} into one PDF (${merged.pages} page${merged.pages === 1 ? '' : 's'}).` +
+        `Combined ${added} document${added === 1 ? '' : 's'}${noaName ? ' and the NOA' : ''} into one PDF (${merged.pages} page${merged.pages === 1 ? '' : 's'}).` +
           (merged.skipped.length ? ` Could not add: ${merged.skipped.join(', ')}.` : '')
       );
     } catch (err) {
@@ -248,6 +272,15 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
             >
               {downloading === 'merged' ? 'Preparing PDF…' : `Download invoice #${selected.invoiceNo} as one PDF`}
             </button>
+            <label className="flex items-center gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                checked={includeNoa}
+                disabled={downloading != null}
+                onChange={(e) => setIncludeNoa(e.target.checked)}
+              />
+              Include NOA
+            </label>
             <button
               type="button"
               onClick={toggleDocs}
