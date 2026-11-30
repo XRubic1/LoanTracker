@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '@/lib/revisedInvoices';
+import { findFamily, nextRevisionNumber, revisionDifference, revisionSuffix, stripRevision } from '@/lib/revisedInvoices';
+
+describe('revisionDifference', () => {
+  it('is the new total less what is already billed, exact to the cent', () => {
+    expect(revisionDifference('1850', 1600)).toBe(250);
+    expect(revisionDifference('1600.30', 1600.1)).toBe(0.2);
+  });
+
+  it('is not positive when the total is not higher, and empty without a total', () => {
+    expect(revisionDifference('1600', 1600)).toBe(0);
+    expect(revisionDifference('1500', 1600)).toBe(-100);
+    expect(revisionDifference(' ', 1600)).toBeNaN();
+  });
+});
 
 const inv = (invoiceNo: string, debtorKey = 1) => ({ invoiceNo, debtorKey });
 

@@ -10,7 +10,7 @@ import {
   type PortalInvoice,
   type RevisedInvoice,
 } from '@/lib/portalUpload';
-import { findFamily, nextRevisionNumber, revisionSuffix } from '@/lib/revisedInvoices';
+import { findFamily, nextRevisionNumber, revisionDifference, revisionSuffix } from '@/lib/revisedInvoices';
 
 const inputClass =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -221,7 +221,7 @@ function WaitingRow({
   );
 }
 
-/** Find an invoice, enter the difference, add documents, create. Then process what you created. */
+/** Find an invoice, enter its new total, add documents, create. Then process what you created. */
 export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalAccount[]; onChanged: () => void }) {
   const [accountId, setAccountId] = useState<number | ''>(accounts[0]?.id ?? '');
   const [query, setQuery] = useState('');
@@ -230,8 +230,11 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
   const [selected, setSelected] = useState<PortalInvoice | null>(null);
   /** The original invoice and all its revisions, loaded when an invoice is picked. */
   const [family, setFamily] = useState<ReturnType<typeof findFamily<PortalInvoice>> | null>(null);
-  const [difference, setDifference] = useState('');
+  /** The whole amount the invoice should come to; the revised invoice bills the difference. */
+  const [newTotal, setNewTotal] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  /** The invoice picked last, so a slower look-up of an earlier one is ignored. */
+  const latestChoice = useRef(0);
   const [creating, setCreating] = useState(false);
   const [status, setStatus] = useState<Status>(null);
 
@@ -277,15 +280,23 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
       setSelected(invoice);
       setFamily(null);
       setStatus(null);
+      setNewTotal('');
       if (accountId === '') return;
+      const choice = (latestChoice.current += 1);
       try {
         const { invoices } = await searchPortalInvoices({
           accountId,
           invoice: invoice.invoiceNo.replace(/R\d*$/i, '') || invoice.invoiceNo,
         });
-        setFamily(findFamily(invoices, invoice));
-      } catch {
-        setFamily(findFamily([invoice], invoice));
+        if (choice === latestChoice.current) setFamily(findFamily(invoices, invoice));
+      } catch (err) {
+        // The difference depends on every earlier revision, so without them nothing is offered.
+        if (choice !== latestChoice.current) return;
+        setStatus({
+          ok: false,
+          text: `Could not load the amounts already billed (${err instanceof Error ? err.message : 'search failed'}). Find the invoice again.`,
+        });
+        setSelected(null);
       }
     },
     [accountId]
@@ -316,8 +327,8 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
   const basePo = ((family?.original ?? selected)?.poId ?? '').replace(/R\d*$/i, '');
   const newInvoiceNo = `${baseNo}${suffix}`;
   const familyTotal = members.reduce((sum, m) => sum + m.amount, 0);
-  const differenceNum = difference.trim() ? Math.round(parseFloat(difference) * 100) / 100 : NaN;
-  const differenceOk = Number.isFinite(differenceNum) && differenceNum > 0;
+  const difference = family ? revisionDifference(newTotal, familyTotal) : NaN;
+  const differenceOk = difference > 0;
   const filesOk = files.every((f) => f.size <= MAX_FILE_BYTES);
 
   const create = async () => {
@@ -325,7 +336,7 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
     setCreating(true);
     setStatus(null);
     try {
-      const { revised } = await createRevisedInvoice({ accountId, invoice: selected, amount: differenceNum });
+      const { revised } = await createRevisedInvoice({ accountId, invoice: selected, amount: difference });
       let text = `Created #${revised.new_invoice_no} for ${money(revised.amount)}`;
       let ok = true;
       if (files.length > 0) {
@@ -338,7 +349,7 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
         }
       }
       setStatus({ ok, text: `${text}${ok ? '.' : ''}` });
-      setDifference('');
+      setNewTotal('');
       setFiles([]);
       setSelected(null);
       setFamily(null);
@@ -489,17 +500,21 @@ export function RevisedInvoicePanel({ accounts, onChanged }: { accounts: PortalA
                 type="number"
                 min="0"
                 step="0.01"
-                value={difference}
-                onChange={(e) => setDifference(e.target.value)}
-                placeholder="Difference"
+                value={newTotal}
+                onChange={(e) => setNewTotal(e.target.value)}
+                placeholder="New total"
                 className={`${inputClass} pl-6 tabular-nums`}
-                aria-label="Difference amount"
+                aria-label="New total amount"
               />
             </div>
-            {differenceOk && family && (
+            {differenceOk && (
               <span className="text-sm text-muted">
-                Total <span className="font-semibold text-ink">{money(familyTotal + differenceNum)}</span>
+                Revised invoice will be <span className="font-semibold text-ink">{money(difference)}</span> (
+                {money(familyTotal + difference)} − {money(familyTotal)})
               </span>
+            )}
+            {Number.isFinite(difference) && !differenceOk && (
+              <span className="text-sm text-red">The new total must be more than {money(familyTotal)}.</span>
             )}
           </div>
 

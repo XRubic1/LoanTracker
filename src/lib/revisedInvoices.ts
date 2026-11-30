@@ -50,6 +50,16 @@ export function findFamily<T extends FamilyMember>(
   return { base, members, original };
 }
 
+/**
+ * What a revised invoice has to bill so the family adds up to the new total, worked out in cents.
+ * NaN until a total is entered; zero or less means the new total is not above what is already billed.
+ */
+export function revisionDifference(newTotal: string, billed: number): number {
+  const total = newTotal.trim() ? Number(newTotal) : NaN;
+  if (!Number.isFinite(total)) return NaN;
+  return (Math.round(total * 100) - Math.round(billed * 100)) / 100;
+}
+
 /** The number the next revision gets: one more than the highest so far, and at least 1. */
 export function nextRevisionNumber(members: { revision: number }[]): number {
   return Math.max(0, ...members.map((m) => m.revision)) + 1;
