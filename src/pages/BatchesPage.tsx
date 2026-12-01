@@ -6,7 +6,8 @@ import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { Section } from '@/components/Section';
 import { openPopup } from '@/components/PopupWindow';
 import { StatCard } from '@/components/StatCard';
-import { ExtraDocumentsNote, StopList } from '@/components/StopList';
+import { ExtraDocumentsNote, PaperworkNote, StopList } from '@/components/StopList';
+import { checkPaperwork } from '@/lib/paperwork';
 import { HistoryPanel } from '@/components/HistoryPanel';
 import { TeachModal } from '@/components/TeachModal';
 import {
@@ -419,6 +420,17 @@ export function BatchesPage() {
     return out;
   }, [invoices, textReadings, logosSeen]);
   /** Each read invoice's broker, checked against what has been learned. */
+  /** Each read invoice's rate con set against its bill of lading. */
+  const paperwork = useMemo(() => {
+    const out: Record<number, ReturnType<typeof checkPaperwork>> = {};
+    for (const row of invoices ?? []) {
+      const result = results[row.invoice_key];
+      const reading = textReadings[row.invoice_key];
+      if (result?.kind !== 'doc' || !reading) continue;
+      out[row.invoice_key] = checkPaperwork(result.pages, reading.rateCon.stops, [reading.rateCon.load, loads[row.invoice_key]]);
+    }
+    return out;
+  }, [invoices, results, textReadings, loads]);
   const brokers = useMemo(() => {
     const out: Record<number, BrokerCheck> = {};
     for (const row of invoices ?? []) {
@@ -774,6 +786,11 @@ export function BatchesPage() {
                               <ExtraDocumentsNote docs={read.extraDocs} />
                             </div>
                           )}
+                          {paperwork[row.invoice_key] && (
+                            <div className="mt-2">
+                              <PaperworkNote work={paperwork[row.invoice_key]} />
+                            </div>
+                          )}
                           {pages && (
                             <div className="mt-2 text-xs text-muted" title={pages.full}>
                               {pages.text}
@@ -892,6 +909,7 @@ export function BatchesPage() {
           invoicePages={invoicePages}
           onInvoicePages={changeInvoicePages}
           portalLoad={loads[teaching.invoice_key] ?? ''}
+          billedAmount={teaching.amount}
           logos={logos.filter((l) => l.brokerKey === brokerKey(teaching.customer))}
           onLogosChanged={refreshLogos}
           invoiceNo={teaching.invoice_no}

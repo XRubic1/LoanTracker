@@ -62,6 +62,7 @@ export function TeachModal({
   invoicePages,
   onInvoicePages,
   portalLoad,
+  billedAmount,
   invoiceNo,
   pages,
   reading,
@@ -80,6 +81,8 @@ export function TeachModal({
   onInvoicePages: (pages: number) => Promise<void>;
   /** The load number as the portal has it; empty when unknown. */
   portalLoad: string;
+  /** What the invoice was billed for, to look for on the rate con when no amount was read. */
+  billedAmount?: number;
   invoiceNo: string;
   pages: ReadPage[];
   /** What this invoice reads as now; undefined when nothing was found. */
@@ -117,7 +120,7 @@ export function TeachModal({
   const field = FIELDS[Math.min(step, FIELDS.length - 1)];
   const saved = rules[brokerKey(broker)] ?? {};
   /** A value found in the text only, as the batch view shows it. */
-  const mentioned = done ? '' : foundInText(field, reading, { load: portalLoad, broker, carrier });
+  const mentioned = done ? '' : foundInText(field, reading, { load: portalLoad, broker, carrier, amount: billedAmount });
   const spots = useMemo(
     () => (done ? [] : findSpots(field, reading, candidates, broker, mentioned)),
     [done, field, reading, candidates, broker, mentioned]
@@ -336,7 +339,7 @@ export function TeachModal({
     }
   };
 
-  const value = done ? '' : currentValue(field, reading, broker) || mentioned;
+  const value = done ? '' : currentValue(field, reading, broker) || (field === 'amount' && mentioned ? shown('amount', mentioned) : mentioned);
   const logoMarking = useLogoMarking({
     active: !done && field === 'broker',
     broker,

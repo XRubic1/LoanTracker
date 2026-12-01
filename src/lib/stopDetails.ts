@@ -4,6 +4,7 @@
  */
 import type { Stop } from '@/lib/rateCon';
 import type { Segment, TeachPage } from '@/lib/rateConRules';
+import { parseDates, parseReferences, parseTime } from '@/lib/stopTimes';
 
 const STATES =
   'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
@@ -65,8 +66,8 @@ function linesAbove(segments: Segment[], city: Segment): Segment[] {
   return found;
 }
 
-/** Whether the nearest stop heading above (or beside) a city line says pickup or delivery. */
-function headingKind(segments: Segment[], city: Segment): Stop['type'] | undefined {
+/** The nearest stop heading above (or beside) a city line, and whether it says pickup or delivery. */
+function headingOf(segments: Segment[], city: Segment): { kind: Stop['type']; segment: Segment } | undefined {
   const heading = segments
     .filter(
       (s) =>
@@ -76,14 +77,54 @@ function headingKind(segments: Segment[], city: Segment): Stop['type'] | undefin
         s.text.length <= 60 &&
         (PICKUP.test(s.text) || DELIVERY.test(s.text))
     )
-    .sort((a, b) => b.y - a.y)[0];
+    // The nearest row up; of headings in the same row, the one over this column.
+    .sort((a, b) => (Math.abs(a.y - b.y) < 0.004 ? Math.abs(a.x - city.x) - Math.abs(b.x - city.x) : b.y - a.y))[0];
   if (!heading) return undefined;
   const pickup = PICKUP.exec(heading.text);
   const delivery = DELIVERY.exec(heading.text);
-  return !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery';
+  return { segment: heading, kind: !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery' };
 }
 
-interface Block {
+/**
+ * The text written beside a stop: the rows from its heading to just under its city line, in its own column and
+ * those to its right, up to a second column or the next stop. Rows read left to right.
+ */
+function textBeside(segments: Segment[], block: Segment[], city: Segment, heading?: Segment): string[] {
+  const top = Math.min(heading?.y ?? Infinity, ...block.map((s) => s.y)) - 0.004;
+  let bottom = city.y + city.h + 0.032;
+  // The next stop's heading ends this one.
+  const next = segments
+    .filter((s) => s.y > city.y + 0.004 && s.y < bottom && s.x <= city.x + 0.05 && s.text.length <= 60 && (PICKUP.test(s.text) || DELIVERY.test(s.text)))
+    .sort((a, b) => a.y - b.y)[0];
+  if (next) bottom = Math.min(bottom, next.y - 0.002);
+  const left = Math.min(...block.map((s) => s.x)) - 0.02;
+  // Another stop's city line to the right starts a second column.
+  const column = segments
+    .filter((s) => s !== city && isCityLine(s.text) && s.x > city.x + 0.2 && s.y >= top && s.y <= bottom)
+    .sort((a, b) => a.x - b.x)[0];
+  const right = column ? column.x - 0.02 : 2;
+  const around = segments
+    .filter((s) => s !== heading && !block.includes(s) && s.y >= top && s.y <= bottom && s.x >= left && s.x < right)
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  const rows: Segment[][] = [];
+  for (const segment of around) {
+    const row = rows.find((r) => Math.abs(r[0].y - segment.y) < segment.h * 0.7);
+    if (row) row.push(segment);
+    else rows.push([segment]);
+  }
+  return rows.map((row) => row.sort((a, b) => a.x - b.x).map((s) => s.text).join(' '));
+}
+
+/** The appointment and reference numbers among the text beside a stop. */
+function appointment(rows: string[]): Pick<Stop, 'date' | 'time' | 'refs'> {
+  const dated = rows.find((row) => parseDates(row).length > 0);
+  const date = dated ? parseDates(dated)[0] : undefined;
+  const time = parseTime(dated ?? '') ?? rows.map(parseTime).find(Boolean) ?? undefined;
+  const refs = parseReferences(rows.join(' | '));
+  return { date, time, refs: refs.length ? refs : undefined };
+}
+
+interface Block extends Pick<Stop, 'date' | 'time' | 'refs'> {
   name?: string;
   address?: string;
   zip: string;
@@ -123,12 +164,14 @@ function blocksFor(stop: Stop, pages: TeachPage[]): Block[] {
         (line) => !STREET.test(line) && line.toLowerCase() !== city.toLowerCase()
       );
       const streets = lines.filter((line) => STREET.test(line));
+      const heading = headingOf(page.segments, segment);
       blocks.push({
         name: names[0],
         address: streets.length ? streets.join(', ') : undefined,
         zip: match[1] ?? '',
-        kind: headingKind(page.segments, segment),
+        kind: heading?.kind,
         segments: [...above, segment],
+        ...appointment(textBeside(page.segments, [...above, segment], segment, heading?.segment)),
       });
     }
   }
@@ -161,7 +204,7 @@ export function describeStops(stops: Stop[], pages: TeachPage[]): Stop[] {
   return stops.flatMap((stop) => {
     const blocks = chosenBlocks(stop, pages);
     if (blocks.length === 0) return [stop];
-    return blocks.map((b) => ({ ...stop, zip: stop.zip || b.zip, name: b.name, address: b.address }));
+    return blocks.map((b) => ({ ...stop, zip: stop.zip || b.zip, name: b.name, address: b.address, date: b.date, time: b.time, refs: b.refs }));
   });
 }
 

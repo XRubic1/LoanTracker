@@ -637,6 +637,7 @@ export function HistoryPanel({
           invoicePages={invoicePages}
           onInvoicePages={(pages) => onInvoicePages(result.carrier, pages)}
           portalLoad={taught.invoice.poId}
+          billedAmount={taught.invoice.amount}
           invoiceNo={taught.invoice.invoiceNo}
           pages={taughtPages}
           reading={taught.reading ?? undefined}

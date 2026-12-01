@@ -3,6 +3,8 @@
  * rules of thumb: a field that is not clearly labelled is reported as not found rather than guessed.
  */
 
+import type { Reference } from '@/lib/stopTimes';
+
 export interface PdfPage {
   file: string;
   page: number;
@@ -19,6 +21,10 @@ export interface Stop {
   /** The facility, and its street, when they are written with the city. */
   name?: string;
   address?: string;
+  /** The appointment: a date as YYYY-MM-DD, its time or window, and reference numbers written beside the stop. */
+  date?: string;
+  time?: string;
+  refs?: Reference[];
 }
 
 export interface EmailDomain {

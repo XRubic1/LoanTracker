@@ -177,8 +177,10 @@ export function brokerDomainGuess(reading: Reading, brokerName: string): string[
 export function foundInText(
   field: RuleField,
   reading: Reading | undefined,
-  billed: { load: string; broker: string; carrier: string }
+  billed: { load: string; broker: string; carrier: string; amount?: number }
 ): string {
+  // No amount was read, but the billed figure may be written on the rate con: it is a good place to teach from.
+  if (field === 'amount') return reading && reading.rateCon.amount == null && billed.amount ? billed.amount.toFixed(2) : '';
   if (!reading || (field !== 'load' && field !== 'broker' && field !== 'carrier') || reading.rateCon[field]) return '';
   const confirmed = { load: reading.loadOk, broker: reading.brokerOk, carrier: reading.carrierOk }[field];
   return confirmed ? billed[field].trim() : '';
@@ -200,6 +202,7 @@ export function findSpots(
   if (mentioned) {
     for (const [page, { segments }] of pages.entries()) {
       const segment = segments.find((s) => {
+        if (field === 'amount') return readValue('amount', s.text)?.value === mentioned;
         const text: PdfPage = { file: '', page: 1, lines: [s.text] };
         return field === 'load' ? numberMentioned(mentioned, [text]) : companyMentioned(mentioned, [text], []);
       });

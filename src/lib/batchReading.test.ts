@@ -64,3 +64,22 @@ describe('values the batch view finds in the text', () => {
     expect(foundInText('amount', other, billed)).toBe('');
   });
 });
+
+describe('the billed amount as a place to teach from', () => {
+  const bare = page('a.pdf', 'Rate Confirmation\nCarrier: Blue Road Transport LLC\nAgreed sum: $1,000.00');
+  const placed: ReadPage = {
+    ...bare,
+    segments: bare.lines.map((text, i) => ({ text, x: 0.1, y: 0.1 + i * 0.05, w: 0.5, h: 0.01 })),
+  };
+
+  it('points at the billed figure when no amount was read, and not otherwise', () => {
+    const reading = readBatchInvoice([invoice, placed], billed.broker, billed.carrier, {}, billed.load)!;
+    expect(reading.rateCon.amount).toBeNull();
+    const amount = foundInText('amount', reading, { ...billed, load: '', carrier: '', amount: 1000 });
+    expect(amount).toBe('1000.00');
+    expect(findSpots('amount', reading, teachPages([invoice, placed]), billed.broker, amount)[0].segment.text).toBe(
+      'Agreed sum: $1,000.00'
+    );
+    expect(foundInText('amount', read([rc]), { ...billed, load: '', carrier: '', amount: 1000 })).toBe('');
+  });
+});

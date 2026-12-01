@@ -102,6 +102,47 @@ describe('stop details', () => {
     });
   });
 
+  it('reads the appointment and references written beside a stop', () => {
+    const page = sheet(
+      at('SHIPPER#1:', 0.11, 0.6, 0.1),
+      at('Sample Beverage Company', 0.23, 0.6),
+      at('Pick Up Date:', 0.52, 0.6, 0.1),
+      at('11/29/2026', 0.65, 0.6, 0.1),
+      at('Address:', 0.11, 0.614, 0.07),
+      at('25 Orchard Rd', 0.23, 0.614),
+      at('PO # 69089326', 0.52, 0.614, 0.2),
+      at('FAIRVIEW, OH 45000', 0.23, 0.628),
+      at('Pick Up Time:', 0.52, 0.628, 0.1),
+      at('02:30 - 18:00', 0.65, 0.628, 0.1),
+      at('RECEIVER#1:', 0.11, 0.7, 0.1),
+      at('Other Plant', 0.23, 0.7),
+      at('Delivery Date:', 0.52, 0.7, 0.1),
+      at('11/30/2026', 0.65, 0.7, 0.1),
+      at('1 Dock Way', 0.23, 0.714),
+      at('Reno, NV 89501', 0.23, 0.728)
+    );
+    const [pickup, delivery] = describeStops([stop('pickup', 'Fairview, OH'), stop('delivery', 'Reno, NV')], [page]);
+    expect(pickup).toMatchObject({ date: '2026-11-29', time: '02:30 - 18:00', refs: [{ label: 'PO', value: '69089326' }] });
+    // The next stop's date does not run back into this one.
+    expect(delivery).toMatchObject({ date: '2026-11-30', refs: undefined });
+  });
+
+  it('keeps two columns apart', () => {
+    const page = sheet(
+      at('Shipper', 0.07, 0.3, 0.1),
+      at('Left Plant', 0.07, 0.314),
+      at('Dayton, OH 45402', 0.07, 0.328),
+      at('11/20/2026 - 8:00 AM', 0.07, 0.342, 0.3),
+      at('Consignee', 0.55, 0.3, 0.1),
+      at('Right Dock', 0.55, 0.314),
+      at('Reno, NV 89501', 0.55, 0.328),
+      at('11/22/2026 - 2:00 PM', 0.55, 0.342, 0.3)
+    );
+    const [pickup, delivery] = describeStops([stop('pickup', 'Dayton, OH'), stop('delivery', 'Reno, NV')], [page]);
+    expect(pickup).toMatchObject({ date: '2026-11-20', time: '8:00 AM' });
+    expect(delivery).toMatchObject({ date: '2026-11-22', time: '2:00 PM' });
+  });
+
   it('finds the city line under a clicked name', () => {
     const name = at('WALMART DC 9999', 0.16, 0.575);
     const city = at('City, State, Zip MILL CREEK, NC 28000', 0.06, 0.605, 0.4);

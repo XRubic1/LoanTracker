@@ -1,6 +1,24 @@
 /** A load's stops in full, and the notice for stops that need more paperwork. */
 import type { Stop } from '@/lib/rateCon';
 import { retailerOf, type ExtraDocuments } from '@/lib/stopDetails';
+import { showDate } from '@/lib/stopTimes';
+import { paperworkNotes, type Paperwork } from '@/lib/paperwork';
+
+/** What the rate con and the BOL say about each other. */
+export function PaperworkNote({ work }: { work: Paperwork }) {
+  const notes = paperworkNotes(work);
+  if (notes.length === 0) return null;
+  const tone = { ok: 'text-green', warn: 'text-yellow', muted: 'text-muted' } as const;
+  return (
+    <div className="space-y-0.5 text-xs">
+      {notes.map((n) => (
+        <div key={n.text} className={`break-words ${tone[n.tone]}`}>
+          {n.tone === 'ok' ? '✓' : n.tone === 'warn' ? '!' : '·'} {n.text}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const kindName = { pickup: 'Pickup', delivery: 'Delivery' } as const;
 
@@ -31,6 +49,12 @@ export function StopList({ stops, taught = [] }: { stops: Stop[]; taught?: strin
                 )}
               </span>
               {!stop.name && !stop.address && <span className="block text-muted">Name and street not read</span>}
+              {(stop.date || stop.time) && (
+                <span className="block text-muted">{[stop.date && showDate(stop.date), stop.time].filter(Boolean).join(' · ')}</span>
+              )}
+              {stop.refs && stop.refs.length > 0 && (
+                <span className="block break-all text-muted">{stop.refs.slice(0, 4).map((r) => `${r.label} ${r.value}`).join(' · ')}</span>
+              )}
               {retailer && <span className="block font-semibold text-yellow">⚠ {retailer}: additional documents</span>}
             </span>
           </li>
