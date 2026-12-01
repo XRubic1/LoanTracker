@@ -1,0 +1,72 @@
+/** Getting one batch invoice's documents from the portal and reading their text. */
+import type { ReadPage } from '@/lib/batchReading';
+import { pdfPageText } from '@/lib/pdfText';
+import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
+
+/** An invoice's text is kept, so newly taught rules apply at once without fetching it again. */
+export type InvoiceRead =
+  | { kind: 'doc'; pages: ReadPage[]; unread: string; left: string[] }
+  | { kind: 'skipped'; reason: string }
+  | { kind: 'failed'; reason: string };
+
+const isPdf = (file: { file_name: string }) => /\.pdf$/i.test(file.file_name);
+
+export const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
+
+/** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
+async function readFiles(files: { file_name: string; blob: Blob | null }[]): Promise<InvoiceRead> {
+  const pdfs = files.filter(isPdf);
+  if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
+  const pages: ReadPage[] = [];
+  /** Files that gave no pages: not PDFs, or PDFs that would not open. */
+  const left = files.filter((f) => !pdfs.includes(f)).map((f) => `${f.file_name} (not a PDF)`);
+  let unreadable = 0;
+  for (const file of pdfs) {
+    try {
+      if (!file.blob) throw new Error('Not downloaded');
+      const read = await pdfPageText(await bytesOf(file.blob));
+      read.forEach((p, index) => pages.push({ file: file.file_name, page: index + 1, ...p }));
+    } catch {
+      unreadable += 1;
+      left.push(`${file.file_name} (could not be opened)`);
+    }
+  }
+  if (unreadable === pdfs.length) return { kind: 'failed', reason: 'The PDF could not be opened' };
+  /** Pages that are only a picture: they look like text but hold none. */
+  const pictures = pages.filter((p) => p.lines.length === 0).length;
+  if (pictures === pages.length) return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
+  const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
+  return { kind: 'doc', pages, unread, left };
+}
+
+/**
+ * One invoice's text, and its load number as the portal has it (the batch list does not carry it). A load
+ * number that could not be looked up is empty, with `loadFailed` set. `viaSupabase` means the documents came
+ * through Supabase, not the file relay.
+ */
+export async function readPortalInvoice(
+  accountId: number,
+  row: PortalBatchInvoiceRow
+): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
+  let loadFailed = false;
+  let viaSupabase = false;
+  const portalLoad = searchPortalInvoices({ accountId, invoice: row.invoice_no })
+    .then(({ invoices }) => invoices.find((m) => m.invoiceKey === row.invoice_key)?.poId ?? '')
+    .catch(() => {
+      loadFailed = true;
+      return '';
+    });
+  let result: InvoiceRead;
+  try {
+    const files = await fetchInvoiceDocuments({
+      accountId,
+      invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
+      want: isPdf,
+    });
+    viaSupabase = files.length > 0 && !files.some((f) => f.url);
+    result = await readFiles(files);
+  } catch (err) {
+    result = { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' };
+  }
+  return { result, portalLoad: await portalLoad, loadFailed, viaSupabase };
+}

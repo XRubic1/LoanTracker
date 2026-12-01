@@ -46,6 +46,15 @@ describe('rate confirmation', () => {
     ]);
   });
 
+  it('keeps a city whose name ends in "City", and drops a label before one', () => {
+    const stops = page(
+      2,
+      // The first four lines are the letterhead, whose addresses are not stops.
+      'Acme Brokerage LLC\nRate Confirmation\nCarrier: A\nStops\nShipper\nOklahoma City, OK 73102\nConsignee\nCity Salt Lake City, UT 84101'
+    );
+    expect(read(stops).stops.map((s) => s.place)).toEqual(['Oklahoma City, OK', 'Salt Lake City, UT']);
+  });
+
   it('counts every readable page after the first, whatever it is headed', () => {
     const plain = page(3, 'Stop notes without any title');
     const picture = page(4, '');

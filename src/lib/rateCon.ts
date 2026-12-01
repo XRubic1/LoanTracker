@@ -353,7 +353,8 @@ function findStops(pages: PdfPage[]): Stop[] {
       for (const match of line.matchAll(PLACE)) {
         // Drop labels and street names that run into the city.
         const city = match[1]
-          .replace(/^.*\b(address|city|location|lane|origin|destination|shipper|consignee|receiver)\b\s*/i, '')
+          // A label has the city after it, so "Salt Lake City" keeps its last word.
+          .replace(/^.*\b(address|city|location|lane|origin|destination|shipper|consignee|receiver)\b\s*(?=\S)/i, '')
           .replace(/^.*\s(rd|road|ave|avenue|blvd|dr|drive|hwy|pkwy|street|ln)\.?\s+/i, '')
           .replace(/^to\s+/i, '')
           .trim();

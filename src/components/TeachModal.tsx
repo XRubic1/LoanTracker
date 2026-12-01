@@ -299,7 +299,8 @@ export function TeachModal({
     }
     goTo(step + 1);
   };
-  const button = 'rounded-lg border border-border px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50';
+  const button = 'border border-border bg-panel px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50';
+  const quiet = 'text-xs text-muted underline hover:text-red';
   const turn = (to: number) => {
     setIndex(to);
     setDoubt(null);
@@ -314,64 +315,63 @@ export function TeachModal({
       panelClassName="panel-surface rounded-xl p-5 w-[900px] max-w-[96vw] max-h-[95vh] overflow-y-auto"
     >
       <div className="space-y-3">
-        <ol className="flex flex-wrap gap-2" aria-label="Fields">
+        {/* One tab per field, in the order they are taken; a tick marks the ones with a saved rule. */}
+        <ol className="flex flex-wrap border-b border-border" aria-label="Fields">
           {FIELDS.map((f, i) => (
-            <li key={f}>
+            <li key={f} className="flex-1">
               <button
                 type="button"
                 aria-current={i === step ? 'step' : undefined}
                 onClick={() => goTo(i)}
-                className={`rounded-lg border px-3 py-1 text-xs capitalize ${
-                  i === step ? 'border-accent bg-accent/10 text-ink' : 'border-border text-muted hover:text-ink'
+                className={`-mb-px w-full whitespace-nowrap border-b-2 px-3 py-2 text-xs capitalize ${
+                  i === step ? 'border-accent font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'
                 }`}
               >
                 {FIELD_NAMES[f]}
-                {saved[f] ? ' ✓' : ''}
+                {saved[f] && <span className="text-green"> ✓</span>}
               </button>
             </li>
           ))}
         </ol>
 
-        <div className="rounded-lg border border-border px-3 py-2">
+        <div className="border border-border bg-surface px-4 py-3">
           {done ? (
-            <p className="text-sm text-green">All fields are done.</p>
+            <p className="text-sm text-green">✓ All fields are done.</p>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
-                <div className="text-sm text-ink">
-                  <span className="capitalize">{FIELD_NAMES[field]}</span>:{' '}
-                  <span className={`font-semibold ${value ? '' : 'text-muted'}`}>{value || 'not found'}</span>
-                  {reading?.taught.includes(field) && <span className="ml-1 text-[10px] text-accent">taught</span>}
+                <div className="text-[10px] uppercase tracking-widest text-label">
+                  {FIELD_NAMES[field]}
+                  {reading?.taught.includes(field) && (
+                    <span className="ml-1.5 border border-border px-1 text-[9px] normal-case tracking-normal text-accent">
+                      taught
+                    </span>
+                  )}
+                </div>
+                <div className={`break-words text-lg font-semibold ${value ? 'text-ink' : 'text-muted'}`}>
+                  {value || 'Not found'}
                 </div>
                 <div className="text-xs text-muted">
-                  {value ? 'Marked on the page. If it is wrong, click the right text.' : 'Click it on the page.'} Hold Ctrl
-                  to pick several places.
+                  {value ? 'Wrong? Click the right text.' : 'Click it on the page.'} Hold Ctrl to pick several.
+                  {saved[field] && placesOf(saved[field]).length > 1 && ` ${placesOf(saved[field]).length} places remembered.`}
                 </div>
-                {saved[field] && placesOf(saved[field]).length > 1 && (
-                  <div className="text-xs text-muted">{placesOf(saved[field]).length} places remembered.</div>
-                )}
               </div>
               {picks.length > 0 && (
                 <>
                   <button type="button" disabled={saving} onClick={teachPicks} className={button}>
                     Save {picks.length} picked
                   </button>
-                  <button type="button" disabled={saving} onClick={() => setPicks([])} className="text-xs text-muted underline hover:text-red">
+                  <button type="button" disabled={saving} onClick={() => setPicks([])} className={quiet}>
                     Clear picks
                   </button>
                 </>
               )}
               {saved[field] && (
-                <button type="button" disabled={saving} onClick={() => void forget()} className="text-xs text-muted underline hover:text-red">
+                <button type="button" disabled={saving} onClick={() => void forget()} className={quiet}>
                   Forget rule
                 </button>
               )}
-              <button
-                type="button"
-                disabled={saving}
-                onClick={next}
-                className="rounded-lg btn-primary px-4 py-2 text-sm disabled:opacity-60"
-              >
+              <button type="button" disabled={saving} onClick={next} className="btn-primary px-5 py-2 text-sm">
                 {value ? '✓ Correct, next' : 'Skip'}
               </button>
             </div>
