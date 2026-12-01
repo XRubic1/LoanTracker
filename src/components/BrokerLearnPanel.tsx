@@ -6,6 +6,8 @@ import { sightingsFrom } from '@/lib/brokerKnowledge';
 import { jobKey, learnBatches, parseBatchList, type BatchOutcome } from '@/lib/brokerLearn';
 import { loadLearnedBatches, markBatchLearned, recordSightings } from '@/lib/brokerKnowledgeDb';
 import { findPortalBatch, type PortalAccount, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
+import { recordBrokers } from '@/lib/brokerList';
+import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { readPortalInvoice } from '@/lib/readInvoiceDocs';
 
 const inputClass =
@@ -15,10 +17,13 @@ const labelClass = 'mb-1 block text-[10px] font-medium uppercase tracking-widest
 export function BrokerLearnPanel({
   accounts,
   rules,
+  invoiceLengths,
   onLearned,
 }: {
   accounts: PortalAccount[];
   rules: RuleBook;
+  /** Pages in each carrier's own invoice, by carrier key. */
+  invoiceLengths: Record<string, number>;
   /** Called when a run ends, so the new findings can be loaded. */
   onLearned: () => Promise<void>;
 }) {
@@ -59,7 +64,12 @@ export function BrokerLearnPanel({
       await learnBatches<PortalBatchInvoiceRow>(
         jobs,
         {
-          invoices: async (job) => (await findPortalBatch({ accountId: job.accountId, batchNo: String(job.batchNo) })).invoices,
+          invoices: async (job) => {
+            const { invoices } = await findPortalBatch({ accountId: job.accountId, batchNo: String(job.batchNo) });
+            // Every broker billed is listed on the Brokers tab, whether or not anything is learned about it.
+            void recordBrokers(invoices.map((i) => i.customer)).catch(() => {});
+            return invoices;
+          },
           learn: async (job, row) => {
             const { result, portalLoad, loadFailed, viaSupabase } = await readPortalInvoice(job.accountId, row);
             if (viaSupabase) setViaSupabase(true);
@@ -67,8 +77,9 @@ export function BrokerLearnPanel({
             const invoiceKey = row.invoice_key;
             if (result.kind === 'failed') return { invoiceKey, sightings: [], failed: result.reason };
             if (result.kind === 'skipped') return { invoiceKey, sightings: [], empty: true };
-            const reading = readBatchInvoice(result.pages, row.customer, job.label, rules, portalLoad);
-            const sightings = sightingsFrom({ pages: result.pages, brokerName: row.customer, carrierName: job.label, portalLoad, reading });
+            const pages = markInvoicePages(result.pages, invoiceLengths[carrierKey(job.label)] ?? 1);
+            const reading = readBatchInvoice(pages, row.customer, job.label, rules, portalLoad);
+            const sightings = sightingsFrom({ pages, brokerName: row.customer, carrierName: job.label, portalLoad, reading });
             return {
               invoiceKey,
               sightings,

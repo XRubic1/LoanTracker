@@ -1,0 +1,56 @@
+/** A load's stops in full, and the notice for stops that need more paperwork. */
+import type { Stop } from '@/lib/rateCon';
+import { retailerOf, type ExtraDocuments } from '@/lib/stopDetails';
+
+const kindName = { pickup: 'Pickup', delivery: 'Delivery' } as const;
+
+/** Each stop with its facility, street, city and zip, numbered when there are several of a kind. */
+export function StopList({ stops, taught = [] }: { stops: Stop[]; taught?: string[] }) {
+  return (
+    <ol className="space-y-2">
+      {stops.map((stop, index) => {
+        const retailer = retailerOf(stop);
+        const several = stops.filter((s) => s.type === stop.type).length > 1;
+        const number = stops.slice(0, index + 1).filter((s) => s.type === stop.type).length;
+        return (
+          <li key={`${index}:${stop.type}:${stop.place}`} className="flex items-start gap-2 text-xs">
+            <span
+              className={`${stop.type === 'pickup' ? 'tag-due' : 'tag-closed'} w-11 shrink-0 justify-center !px-0`}
+              title={`${kindName[stop.type]}${several ? ` ${number}` : ''}`}
+            >
+              {stop.type === 'pickup' ? 'PU' : 'DEL'}
+              {several ? ` ${number}` : ''}
+            </span>
+            <span className="min-w-0 break-words text-ink">
+              {stop.name && <span className="block font-semibold">{stop.name}</span>}
+              {stop.address && <span className="block">{stop.address}</span>}
+              <span className="block">
+                {stop.place} <span className="text-muted">{stop.zip}</span>
+                {taught.includes(stop.type) && (
+                  <span className="ml-1.5 border border-border px-1 text-[9px] text-accent">taught</span>
+                )}
+              </span>
+              {!stop.name && !stop.address && <span className="block text-muted">Name and street not read</span>}
+              {retailer && <span className="block font-semibold text-yellow">⚠ {retailer}: additional documents</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function ExtraDocumentsNote({ docs }: { docs: ExtraDocuments }) {
+  const required = [...new Set(docs.stops.map((s) => `${s.retailer} ${s.type}`))];
+  if (required.length === 0 && docs.mentioned.length === 0) return null;
+  return (
+    <div role="alert" className="border border-[var(--color-yellow)] px-2 py-1 text-xs text-yellow">
+      {required.length > 0 && <div className="font-semibold">⚠ Additional documents required: {required.join(', ')}</div>}
+      {docs.mentioned.length > 0 && (
+        <div>
+          A {docs.mentioned.join(' and ')} facility is written on the rate con: check whether additional documents are needed.
+        </div>
+      )}
+    </div>
+  );
+}

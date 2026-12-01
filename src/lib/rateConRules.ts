@@ -152,7 +152,8 @@ export function readValue(field: RuleField, text: string): { value: string; at: 
     if (!match) return null;
     const [city, state, zip] = [match[1] ?? match[4], match[2] ?? match[5], match[3]];
     return {
-      value: `${capitalise(city.trim())}, ${state.toUpperCase()}${zip ? ` ${zip}` : ''}`,
+      // A "City, State, Zip" label can run into the city.
+      value: `${capitalise(city.trim().replace(/^zip(\s*code)?\s+/i, ''))}, ${state.toUpperCase()}${zip ? ` ${zip}` : ''}`,
       at: match.index,
     };
   }

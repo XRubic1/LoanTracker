@@ -5,12 +5,13 @@ import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { Section } from '@/components/Section';
 import { StatCard } from '@/components/StatCard';
+import { ExtraDocumentsNote, StopList } from '@/components/StopList';
 import { TeachModal } from '@/components/TeachModal';
 import {
   checkBilling,
   describePages,
   readBatchInvoice,
-  teachPages,
+  withLogos,
   type BillingCheck,
   type ReadPage,
   type Reading,
@@ -18,6 +19,18 @@ import {
 } from '@/lib/batchReading';
 import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
+import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
+import { loadLogos } from '@/lib/brokerLogosDb';
+import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
+import { companyMentioned, valuePages } from '@/lib/rateCon';
+import {
+  carrierKey,
+  loadInvoiceLengths,
+  markInvoicePages,
+  MOST_INVOICE_PAGES,
+  saveInvoiceLength,
+} from '@/lib/invoiceLength';
+import { brokerKey } from '@/lib/rateConRules';
 import { loadRules } from '@/lib/rateConRulesDb';
 import { MERGED_NOTE, MERGED_SHORT } from '@/lib/portalDocuments';
 import {
@@ -34,6 +47,7 @@ const inputClass =
 const labelClass = 'mb-1 block text-[10px] font-medium uppercase tracking-widest text-label';
 const money = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const AT_ONCE = 3;
+type LogoFound = Awaited<ReturnType<typeof matchLogos>>;
 
 const TABS = [
   ['check', 'Check a batch'],
@@ -56,6 +70,8 @@ function Field({
   taught,
   note,
   large,
+  namedBy = 'Named on the rate con',
+  extra,
 }: {
   label: string;
   value: string | null;
@@ -66,6 +82,9 @@ function Field({
   /** What else to say about a value that does not match. */
   note?: string;
   large?: boolean;
+  /** How a value that no labelled field holds was confirmed. */
+  namedBy?: string;
+  extra?: string;
 }) {
   // A name can be confirmed from the text even when its labelled field was not read.
   const named = ok === true && !value;
@@ -94,7 +113,8 @@ function Field({
         >
           {value ?? (named ? expected : 'Not found')}
         </div>
-        {named && <div className="text-xs text-muted">Named on the rate con</div>}
+        {named && <div className="text-xs text-muted">{namedBy}</div>}
+        {extra && <div className="break-words text-xs text-muted">{extra}</div>}
         {ok === false && (
           <div className="break-words text-xs text-muted">
             Billed {expected}
@@ -152,7 +172,10 @@ export function BatchesPage() {
   const [finding, setFinding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<PortalBatchInvoiceRow[] | null>(null);
-  const [results, setResults] = useState<Record<number, InvoiceRead>>({});
+  const [fetched, setResults] = useState<Record<number, InvoiceRead>>({});
+  /** Pages in each carrier's own invoice; one unless set. */
+  const [invoiceLengths, setInvoiceLengths] = useState<Record<string, number>>({});
+  const [lengthError, setLengthError] = useState<string | null>(null);
   /** Each invoice's load number as the portal has it. */
   const [loads, setLoads] = useState<Record<number, string>>({});
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -162,6 +185,10 @@ export function BatchesPage() {
   const [batch, setBatch] = useState<{ accountId: number } | null>(null);
   const [rules, setRules] = useState<RuleBook>({});
   const [rulesError, setRulesError] = useState<string | null>(null);
+  const [logos, setLogos] = useState<BrokerLogo[]>([]);
+  const [logosError, setLogosError] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<KnownBroker[]>([]);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
   /** The invoice open in the teach popup. */
   const [teaching, setTeaching] = useState<PortalBatchInvoiceRow | null>(null);
   const [tab, setTab] = useState<Tab>('check');
@@ -181,6 +208,45 @@ export function BatchesPage() {
   useEffect(() => {
     void refreshRules();
   }, [refreshRules]);
+
+  const refreshLogos = useCallback(async () => {
+    try {
+      setLogos(await loadLogos());
+      setLogosError(null);
+    } catch (err) {
+      setLogosError(err instanceof Error ? err.message : 'Could not load the broker logos');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLogos();
+  }, [refreshLogos]);
+
+  const refreshLengths = useCallback(async () => {
+    try {
+      setInvoiceLengths(await loadInvoiceLengths());
+      setLengthError(null);
+    } catch (err) {
+      setLengthError(err instanceof Error ? err.message : 'Could not load the invoice lengths');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLengths();
+  }, [refreshLengths]);
+
+  const refreshDirectory = useCallback(async () => {
+    try {
+      setDirectory(await loadBrokerList());
+      setDirectoryError(null);
+    } catch (err) {
+      setDirectoryError(err instanceof Error ? err.message : 'Could not load the broker list');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDirectory();
+  }, [refreshDirectory]);
 
   const load = useCallback(async () => {
     try {
@@ -221,18 +287,24 @@ export function BatchesPage() {
       const found = await findPortalBatch({ accountId: account.id, batchNo });
       if (mine !== run.current) return;
       setInvoices(found.invoices);
+      // A list that cannot be saved is reported on the Brokers tab; the check carries on.
+      void recordBrokers(found.invoices.map((i) => i.customer))
+        .then(refreshDirectory)
+        .catch(() => {});
       setBatch({ accountId: account.id });
       setFinding(false);
       // Pick up rules a teammate taught, and brokers they reviewed, since the page was opened.
       void refreshRules();
       void refreshFacts();
+      void refreshLogos();
+      void refreshLengths();
       let done = 0;
       let cursor = 0;
       setProgress({ done, total: found.invoices.length });
       const worker = async () => {
         while (mine === run.current && cursor < found.invoices.length) {
           const row = found.invoices[cursor++];
-          const { result, portalLoad: load } = await readPortalInvoice(account.id, row);
+          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { logos: true });
           if (mine !== run.current) return;
           setLoads((current) => ({ ...current, [row.invoice_key]: load }));
           setResults((current) => ({ ...current, [row.invoice_key]: result }));
@@ -249,6 +321,73 @@ export function BatchesPage() {
   };
 
   const carrierName = accounts?.find((a) => a.id === accountId)?.label ?? '';
+  const invoicePages = invoiceLengths[carrierKey(carrierName)] ?? 1;
+
+  /** The change applies at once; if it cannot be saved it still holds until the page is reloaded. */
+  const changeInvoicePages = async (pages: number) => {
+    setInvoiceLengths((current) => ({ ...current, [carrierKey(carrierName)]: pages }));
+    try {
+      await saveInvoiceLength(carrierName, pages);
+      setLengthError(null);
+    } catch (err) {
+      setLengthError(err instanceof Error ? err.message : 'Could not save the invoice length');
+    }
+  };
+
+  /** The documents, with this carrier's further invoice pages flagged. */
+  const results = useMemo(() => {
+    if (invoicePages <= 1) return fetched;
+    return Object.fromEntries(
+      Object.entries(fetched).map(([key, r]) => [
+        key,
+        r.kind === 'doc' ? { ...r, pages: markInvoicePages(r.pages, invoicePages) } : r,
+      ])
+    ) as Record<number, InvoiceRead>;
+  }, [fetched, invoicePages]);
+
+  /**
+   * Comparing pictures takes a moment, so it runs one invoice at a time outside drawing the page, and each
+   * answer is kept until the logos change.
+   */
+  const logoMemory = useRef(new WeakMap<object, { logos: BrokerLogo[]; invoicePages: number; found: LogoFound }>());
+  const logoQueue = useRef(Promise.resolve());
+  const [logoRound, setLogoRound] = useState(0);
+  useEffect(() => {
+    const mine = run.current;
+    for (const row of invoices ?? []) {
+      const result = results[row.invoice_key];
+      const looks = result?.looks;
+      if (!result || !looks?.length || logos.length === 0) continue;
+      const known = logoMemory.current.get(looks);
+      if (known?.logos === logos && known.invoicePages === invoicePages) continue;
+      // The carrier's own invoice pages are not searched, as its logo may be on them.
+      const searched = looks
+        .filter((l) => result.kind !== 'doc' || !result.pages.some((p) => p.invoice && p.file === l.file && p.page === l.page))
+        .slice(0, 4);
+      const entry = { logos, invoicePages, found: [] as LogoFound };
+      logoMemory.current.set(looks, entry);
+      const namedInText = result.kind === 'doc' && companyMentioned(row.customer, valuePages(result.pages), []);
+      logoQueue.current = logoQueue.current
+        .then(async () => {
+          // Work for a batch that was left, or for logos since changed, is dropped.
+          if (mine !== run.current || logoMemory.current.get(looks) !== entry) return;
+          entry.found = await matchLogos(searched, logos, { key: brokerKey(row.customer), namedInText });
+          setLogoRound((round) => round + 1);
+        })
+        .catch(() => {});
+    }
+  }, [invoices, results, logos, invoicePages]);
+  const logosSeen = useMemo(() => {
+    const out: Record<number, LogoFound> = {};
+    for (const row of invoices ?? []) {
+      const looks = results[row.invoice_key]?.looks;
+      const known = looks && logoMemory.current.get(looks);
+      if (known && known.logos === logos && known.invoicePages === invoicePages) out[row.invoice_key] = known.found;
+    }
+    return out;
+    // `logoRound` goes up as answers arrive in the memory.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoices, results, logos, invoicePages, logoRound]);
 
   /** What each invoice reads as, with the rules as they stand. */
   const readings = useMemo(() => {
@@ -257,10 +396,10 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       if (result?.kind !== 'doc') continue;
       const reading = readBatchInvoice(result.pages, row.customer, carrierName, rules, loads[row.invoice_key]);
-      if (reading) out[row.invoice_key] = reading;
+      if (reading) out[row.invoice_key] = withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer);
     }
     return out;
-  }, [invoices, results, rules, carrierName, loads]);
+  }, [invoices, results, rules, carrierName, loads, logosSeen]);
   /** Each read invoice's broker, checked against what has been learned. */
   const brokers = useMemo(() => {
     const out: Record<number, BrokerCheck> = {};
@@ -295,6 +434,7 @@ export function BatchesPage() {
       checks[row.invoice_key] = withBrokerCheck(billing, broker);
     }
   }
+  const needDocs = (invoices ?? []).filter((row) => readings[row.invoice_key]?.extraDocs.stops.length);
   const suspects = (invoices ?? []).filter((row) => brokers[row.invoice_key]?.status === 'suspect');
   const doubtful = (invoices ?? []).filter((row) => brokers[row.invoice_key]?.status === 'doubtful');
   const checked = (status: BillingCheck['status']) => Object.values(checks).filter((c) => c.status === status).length;
@@ -324,6 +464,7 @@ export function BatchesPage() {
             onClick={() => {
               setTab(id);
               if (id === 'learn') setLearnOpened(true);
+              if (id === 'brokers') void refreshDirectory();
             }}
             className={`-mb-px border-b-2 px-4 py-2 text-sm ${
               tab === id ? 'border-accent font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'
@@ -336,11 +477,13 @@ export function BatchesPage() {
       {loadError && <p className="bg-tag-overdue px-3 py-2 text-sm text-tag-overdue-fg">{loadError}</p>}
       {rulesError && <p className="border border-border px-3 py-2 text-sm text-yellow">{rulesError}</p>}
       {factsError && <p className="border border-border px-3 py-2 text-sm text-yellow">{factsError}</p>}
+      {logosError && <p className="border border-border px-3 py-2 text-sm text-yellow">{logosError}</p>}
+      {lengthError && <p className="border border-border px-3 py-2 text-sm text-yellow">{lengthError}</p>}
 
       {learnOpened && (
         <div hidden={tab !== 'learn'}>
           {accounts?.length ? (
-            <BrokerLearnPanel accounts={accounts} rules={rules} onLearned={refreshFacts} />
+            <BrokerLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} />
           ) : (
             <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
               {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
@@ -348,7 +491,24 @@ export function BatchesPage() {
           )}
         </div>
       )}
-      {tab === 'brokers' && <BrokerReviewPanel facts={facts} rules={rules} review={review} busy={saving} />}
+      {tab === 'brokers' && directoryError && (
+        <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
+      )}
+      {tab === 'brokers' && (
+        <BrokerReviewPanel
+          facts={facts}
+          // Saved brokers, those with logos, and those on the batch open now.
+          known={mergeBrokers(
+            directory,
+            logos.map((l) => ({ key: l.brokerKey, name: l.brokerName })),
+            brokersFromNames((invoices ?? []).map((i) => i.customer))
+          )}
+          logos={logos}
+          rules={rules}
+          review={review}
+          busy={saving}
+        />
+      )}
 
       <div hidden={tab !== 'check'} className="space-y-4">
 
@@ -387,6 +547,24 @@ export function BatchesPage() {
                   placeholder="123456"
                   className={inputClass}
                 />
+              </div>
+              <div className="w-[150px]">
+                <label className={labelClass} htmlFor="invoice-pages" title="How many pages this client's own invoice is">
+                  Invoice pages
+                </label>
+                <select
+                  id="invoice-pages"
+                  value={invoicePages}
+                  disabled={accountId === ''}
+                  onChange={(e) => void changeInvoicePages(Number(e.target.value))}
+                  className={inputClass}
+                >
+                  {Array.from({ length: MOST_INVOICE_PAGES }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>
+                      {n} {n === 1 ? 'page' : 'pages'}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button type="submit" disabled={running || accountId === '' || !batchNo.trim()} className="btn-primary px-5 py-2 text-sm">
                 {finding ? 'Searching…' : 'Read rate cons'}
@@ -461,6 +639,19 @@ export function BatchesPage() {
               ))}
             </div>
           )}
+          {needDocs.length > 0 && (
+            <div role="alert" className="border border-[var(--color-yellow)] px-4 py-3 text-sm text-yellow">
+              <div className="font-semibold">
+                ⚠ Additional documents required on {needDocs.length} invoice{needDocs.length === 1 ? '' : 's'}
+              </div>
+              {needDocs.map((row) => (
+                <div key={row.invoice_key} className="break-words">
+                  #{row.invoice_no} · {row.customer}:{' '}
+                  {[...new Set(readings[row.invoice_key].extraDocs.stops.map((s) => `${s.retailer} ${s.type}`))].join(', ')}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
             <StatCard label="Invoices" value={invoices.length} sub={`${readCount} read`} />
             <StatCard label="Correct" value={checked('match')} sub="billed as on the RC" valueClassName="text-green" />
@@ -478,11 +669,11 @@ export function BatchesPage() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] table-fixed text-sm" data-no-sort>
                 <colgroup>
-                  <col className="w-[24%]" />
-                  <col className="w-[18%]" />
-                  <col className="w-[23%]" />
-                  <col className="w-[17%]" />
-                  <col className="w-[18%]" />
+                  <col className="w-[22%]" />
+                  <col className="w-[16%]" />
+                  <col className="w-[20%]" />
+                  <col className="w-[26%]" />
+                  <col className="w-[16%]" />
                 </colgroup>
                 <thead>
                   <tr className="border-b border-border bg-surface">
@@ -507,7 +698,7 @@ export function BatchesPage() {
                         <td className={`${td} ${check ? STRIPE[check.status] : ''}`}>
                           <div className="flex items-baseline gap-2">
                             <span className="text-base font-semibold text-ink">#{row.invoice_no}</span>
-                            {doc && teachPages(doc.pages).length > 0 && (
+                            {doc && doc.pages.length > 1 && (
                               <button
                                 type="button"
                                 onClick={() => setTeaching(row)}
@@ -522,6 +713,11 @@ export function BatchesPage() {
                             <div className="mt-2">
                               <Verdict check={check} />
                               {broker && <BrokerNote check={broker} />}
+                            </div>
+                          )}
+                          {read && (read.extraDocs.stops.length > 0 || read.extraDocs.mentioned.length > 0) && (
+                            <div className="mt-2">
+                              <ExtraDocumentsNote docs={read.extraDocs} />
                             </div>
                           )}
                           {pages && (
@@ -550,8 +746,11 @@ export function BatchesPage() {
                                   {result.kind === 'failed' ? 'Failed' : 'Skipped'}
                                 </Badge>
                                 <span className={result.kind === 'failed' ? 'text-red' : 'text-muted'}>
-                                  {result.kind === 'doc' ? 'No page after the invoice (page 1) has text to read.' : result.reason}
+                                  {result.kind === 'doc' ? `No page after the invoice (${invoicePages === 1 ? 'page 1' : `${invoicePages} pages`}) has text to read.` : result.reason}
                                 </span>
+                                {logosSeen[row.invoice_key]?.[0] && (
+                                  <span className="text-ink">Logo found: {logosSeen[row.invoice_key][0].brokerName}</span>
+                                )}
                               </div>
                             )}
                           </td>
@@ -582,6 +781,16 @@ export function BatchesPage() {
                                 value={read.rateCon.broker}
                                 ok={read.brokerOk}
                                 expected={row.customer}
+                                namedBy={read.logo?.billed ? 'Logo on the rate con' : undefined}
+                                extra={
+                                  !read.logo
+                                    ? undefined
+                                    : !read.logo.billed
+                                      ? `Logo on the rate con: ${read.logo.broker}`
+                                      : read.rateCon.broker
+                                        ? 'Logo matches'
+                                        : undefined
+                                }
                                 taught={read.taught.includes('broker')}
                               />
                               <Field
@@ -592,22 +801,9 @@ export function BatchesPage() {
                                 taught={read.taught.includes('carrier')}
                               />
                             </td>
-                            <td className={`${td} space-y-1.5 text-xs`}>
+                            <td className={`${td} text-xs`}>
                               {read.rateCon.stops.length === 0 && <span className="text-muted">Not found</span>}
-                              {read.rateCon.stops.map((stop) => (
-                                <div key={`${stop.type}:${stop.place}`} className="flex items-start gap-2">
-                                  <span
-                                    className={`${stop.type === 'pickup' ? 'tag-due' : 'tag-closed'} w-9 shrink-0 justify-center !px-0`}
-                                    title={stop.type === 'pickup' ? 'Pickup' : 'Delivery'}
-                                  >
-                                    {stop.type === 'pickup' ? 'PU' : 'DEL'}
-                                  </span>
-                                  <span className="min-w-0 text-ink">
-                                    {stop.place} <span className="text-muted">{stop.zip}</span>
-                                    {read.taught.includes(stop.type) && <Taught />}
-                                  </span>
-                                </div>
-                              ))}
+                              <StopList stops={read.rateCon.stops} taught={read.taught} />
                             </td>
                             <td className={`${td} space-y-1 text-xs`}>
                               {broker && <DomainList check={broker} brokerName={row.customer} review={review} busy={saving} />}
@@ -629,6 +825,12 @@ export function BatchesPage() {
         <TeachModal
           key={teaching.invoice_key}
           broker={teaching.customer}
+          carrier={carrierName}
+          invoicePages={invoicePages}
+          onInvoicePages={changeInvoicePages}
+          portalLoad={loads[teaching.invoice_key] ?? ''}
+          logos={logos.filter((l) => l.brokerKey === brokerKey(teaching.customer))}
+          onLogosChanged={refreshLogos}
           invoiceNo={teaching.invoice_no}
           pages={taughtDoc.pages}
           reading={readings[teaching.invoice_key]}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkBilling, readBatchInvoice, type ReadPage } from '@/lib/batchReading';
+import { checkBilling, findSpots, foundInText, readBatchInvoice, teachPages, type ReadPage } from '@/lib/batchReading';
 
 const page = (file: string, text: string): ReadPage => ({ file, page: 1, lines: text.split('\n'), segments: [] });
 
@@ -29,5 +29,38 @@ describe('checkBilling', () => {
     const check = checkBilling(read([bare], ''), billed);
     expect(check.status).toBe('unverified');
     expect(check.unverified).toEqual(['amount', 'load #']);
+  });
+});
+
+describe('values the batch view finds in the text', () => {
+  // The load number and names are written, but no labelled field holds them.
+  const loose = page(
+    'a.pdf',
+    'Rate Confirmation\nReference 5566778 for this trip\nThank you Acme Brokerage\nHauled by Blue Road Transport\nTotal Rate: $1,000.00'
+  );
+  const placed: ReadPage = {
+    ...loose,
+    segments: loose.lines.map((text, i) => ({ text, x: 0.1, y: 0.1 + i * 0.05, w: 0.5, h: 0.01 })),
+  };
+
+  it('gives the teaching window the same value and where it is', () => {
+    const reading = readBatchInvoice([invoice, placed], billed.broker, billed.carrier, {}, billed.load)!;
+    expect(reading.rateCon.load).toBeNull();
+    expect(reading.loadOk).toBe(true);
+    const load = foundInText('load', reading, billed);
+    expect(load).toBe('5566778');
+    const [spot] = findSpots('load', reading, teachPages([invoice, placed]), billed.broker, load);
+    expect(spot.segment.text).toBe('Reference 5566778 for this trip');
+    const broker = foundInText('broker', reading, billed);
+    expect(findSpots('broker', reading, teachPages([invoice, placed]), billed.broker, broker)[0].segment.text).toBe(
+      'Thank you Acme Brokerage'
+    );
+  });
+
+  it('gives nothing for a field that was read, or one that is not there', () => {
+    expect(foundInText('load', read([rc]), billed)).toBe('');
+    const other = readBatchInvoice([invoice, placed], 'Zephyr Freight', billed.carrier, {}, '999999')!;
+    expect(foundInText('load', other, { ...billed, load: '999999' })).toBe('');
+    expect(foundInText('amount', other, billed)).toBe('');
   });
 });

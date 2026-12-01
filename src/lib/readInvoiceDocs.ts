@@ -1,5 +1,8 @@
 /** Getting one batch invoice's documents from the portal and reading their text. */
 import type { ReadPage } from '@/lib/batchReading';
+import type { GrayPage } from '@/lib/logoMatch';
+import { grayPages } from '@/lib/rasterizePdf';
+import { inReadingOrder } from '@/lib/rateCon';
 import { pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
@@ -11,14 +14,38 @@ export type InvoiceRead = (
 ) & {
   /** Read from the portal's merged PDF, because it could not send the separate files. */
   portalMerged?: boolean;
+  /** The first pages after the invoice drawn in grey, to look for broker logos on. */
+  looks?: GrayPage[];
 };
 
 const isPdf = (file: { file_name: string }) => /\.pdf$/i.test(file.file_name);
 
 export const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
 
+/** Pages after the first that are drawn for the logo check; some of them may be the invoice's. */
+const LOOK_AT = 6;
+
+/** Those pages drawn, including ones with no text; a page that will not draw is simply left out. */
+async function drawForLogos(pages: ReadPage[], files: { file_name: string; blob: Blob | null }[]): Promise<GrayPage[]> {
+  const wanted = inReadingOrder(pages)
+    .slice(1, 1 + LOOK_AT)
+    .map((p) => p.page);
+  const out: GrayPage[] = [];
+  for (const name of new Set(wanted.map((p) => p.file))) {
+    const blob = files.find((f) => f.file_name === name)?.blob;
+    if (!blob) continue;
+    try {
+      const numbers = wanted.filter((p) => p.file === name).map((p) => p.page);
+      for (const [page, gray] of await grayPages(await bytesOf(blob), numbers)) out.push({ ...gray, file: name, page });
+    } catch {
+      // The text was read; only the logo check misses this file.
+    }
+  }
+  return out;
+}
+
 /** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
-async function readFiles(files: { file_name: string; blob: Blob | null }[]): Promise<InvoiceRead> {
+async function readFiles(files: { file_name: string; blob: Blob | null }[], logos: boolean): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
   const pages: ReadPage[] = [];
@@ -38,9 +65,13 @@ async function readFiles(files: { file_name: string; blob: Blob | null }[]): Pro
   if (unreadable === pdfs.length) return { kind: 'failed', reason: 'The PDF could not be opened' };
   /** Pages that are only a picture: they look like text but hold none. */
   const pictures = pages.filter((p) => p.lines.length === 0).length;
-  if (pictures === pages.length) return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
+  const looks = logos ? await drawForLogos(pages, pdfs) : undefined;
+  // With logos wanted, a scanned packet is kept so a logo on it can still be marked and matched.
+  if (pictures === pages.length && !(logos && pages.length > 1)) {
+    return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
+  }
   const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
-  return { kind: 'doc', pages, unread, left };
+  return { kind: 'doc', pages, unread, left, looks };
 }
 
 /**
@@ -50,7 +81,8 @@ async function readFiles(files: { file_name: string; blob: Blob | null }[]): Pro
  */
 export async function readPortalInvoice(
   accountId: number,
-  row: PortalBatchInvoiceRow
+  row: PortalBatchInvoiceRow,
+  { logos = false }: { logos?: boolean } = {}
 ): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
   let loadFailed = false;
   let viaSupabase = false;
@@ -68,7 +100,7 @@ export async function readPortalInvoice(
       want: isPdf,
     });
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    result = await readFiles(files);
+    result = await readFiles(files, logos);
     if (files.some((f) => f.merged)) result = { ...result, portalMerged: true };
   } catch (err) {
     result = { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' };

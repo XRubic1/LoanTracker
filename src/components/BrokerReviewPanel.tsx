@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
 import type { FactRef, Review } from '@/hooks/useBrokerKnowledge';
 import type { RuleBook } from '@/lib/batchReading';
-import { cleanHost, registrableDomain } from '@/lib/brokerDomains';
+import { parseDomains, type KnownBroker } from '@/lib/brokerList';
+import type { BrokerLogo } from '@/lib/logoMatch';
 import {
   cleanShape,
   describeShape,
@@ -28,12 +29,12 @@ const STATUS: Record<FactStatus, { text: string; tone: string }> = {
 
 const KINDS: Record<FactKind, { title: string; placeholder: string; invalid: string; clean: (raw: string) => string | null }> = {
   domain: {
-    title: 'Domains',
-    placeholder: 'broker.com',
-    invalid: 'Enter a domain such as broker.com.',
+    title: 'Known email domains',
+    placeholder: 'broker.com, pay@broker-two.com',
+    invalid: 'Enter domains or email addresses such as broker.com.',
     clean: (raw) => {
-      const host = cleanHost(raw);
-      return host ? registrableDomain(host) : null;
+      const { domains, bad } = parseDomains(raw);
+      return domains.length === 1 && bad.length === 0 ? domains[0] : null;
     },
   },
   load_format: {
@@ -54,17 +55,22 @@ interface Broker {
 
 export function BrokerReviewPanel({
   facts,
+  known,
+  logos,
   rules,
   review,
   busy,
 }: {
+  /** Every broker that has come through, whether or not anything was learned about it. */
+  known: KnownBroker[];
+  logos: BrokerLogo[];
   facts: BrokerFact[];
   rules: RuleBook;
   review: Review;
   busy: boolean;
 }) {
   const [search, setSearch] = useState('');
-  const [waitingOnly, setWaitingOnly] = useState(true);
+  const [waitingOnly, setWaitingOnly] = useState(false);
   const [limit, setLimit] = useState(SHOWN);
   /** What is being typed, by broker and kind. `replaces` is set while correcting a value. */
   const [drafts, setDrafts] = useState<Record<string, { text: string; replaces?: BrokerFact; error?: string }>>({});
@@ -78,8 +84,12 @@ export function BrokerReviewPanel({
       broker.seen = Math.max(broker.seen, fact.invoices);
       found.set(fact.brokerKey, broker);
     }
-    return [...found.values()].sort((a, b) => b.seen - a.seen || a.name.localeCompare(b.name));
-  }, [facts]);
+    for (const { key, name } of known) {
+      if (!found.has(key)) found.set(key, { key, name, facts: [], waiting: 0, seen: 0 });
+    }
+    // Those waiting for a decision first, then by name.
+    return [...found.values()].sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || a.name.localeCompare(b.name));
+  }, [facts, known]);
 
   /** How many brokers each domain was seen with: a shared one is usually a service, not a broker. */
   const shared = useMemo(() => {
@@ -112,15 +122,20 @@ export function BrokerReviewPanel({
     const id = `${broker.key}:${kind}`;
     const draft = drafts[id];
     if (!draft?.text.trim()) return;
-    const value = KINDS[kind].clean(draft.text);
-    if (!value) {
-      set(id, { ...draft, error: KINDS[kind].invalid });
+    // Several domains may be typed at once; a load format is one.
+    const several = kind === 'domain' ? parseDomains(draft.text) : null;
+    const one = several ? null : KINDS[kind].clean(draft.text);
+    const values = several ? (several.bad.length ? [] : several.domains) : one ? [one] : [];
+    if (values.length === 0) {
+      set(id, { ...draft, error: several?.bad.length ? `Not a domain: ${several.bad.join(', ')}` : KINDS[kind].invalid });
       return;
     }
-    const ref: FactRef = { brokerKey: broker.key, brokerName: broker.name, kind, value };
-    if (!(await review(ref, 'confirmed'))) return;
+    for (const value of values) {
+      const ref: FactRef = { brokerKey: broker.key, brokerName: broker.name, kind, value };
+      if (!(await review(ref, 'confirmed'))) return;
+    }
     // The corrected value is set aside, not rejected: rejecting would flag it on every rate con.
-    if (draft.replaces && draft.replaces.value !== value) await review(draft.replaces, 'ignored');
+    if (draft.replaces && !values.includes(draft.replaces.value)) await review(draft.replaces, 'ignored');
     set(id, { text: '' });
   };
 
@@ -190,9 +205,18 @@ export function BrokerReviewPanel({
         </span>
       </div>
 
+      <AddBroker
+        busy={busy}
+        add={async (name, domain) => {
+          const ok = await review({ brokerKey: brokerKey(name), brokerName: name, kind: 'domain', value: domain }, 'confirmed');
+          if (ok) setSearch(name);
+          return ok;
+        }}
+      />
+
       {matching.length === 0 && (
         <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
-          {brokers.length === 0 ? 'Nothing learned yet. Start on the Learn from batches tab.' : 'No broker to show.'}
+          {brokers.length === 0 ? 'No broker yet. Read a batch, or add one above.' : 'No broker to show.'}
         </p>
       )}
 
@@ -202,6 +226,16 @@ export function BrokerReviewPanel({
         return (
           <Section key={broker.key} title={broker.name} count={broker.waiting || undefined}>
             <div className="space-y-3">
+              {logos.some((l) => l.brokerKey === broker.key) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-medium uppercase tracking-widest text-label">Logos</span>
+                  {logos
+                    .filter((l) => l.brokerKey === broker.key)
+                    .map((l) => (
+                      <img key={l.id} src={l.image} alt={`Logo of ${broker.name}`} className="h-8 max-w-[140px] border border-border bg-white object-contain" />
+                    ))}
+                </div>
+              )}
               {(Object.keys(KINDS) as FactKind[]).map((kind) => {
                 const id = `${broker.key}:${kind}`;
                 const draft = drafts[id] ?? { text: '' };
@@ -256,15 +290,6 @@ export function BrokerReviewPanel({
           Show more ({matching.length - limit} left)
         </button>
       )}
-
-      <AddBroker
-        busy={busy}
-        add={async (name, domain) => {
-          const ok = await review({ brokerKey: brokerKey(name), brokerName: name, kind: 'domain', value: domain }, 'confirmed');
-          if (ok) setSearch(name);
-          return ok;
-        }}
-      />
     </div>
   );
 }

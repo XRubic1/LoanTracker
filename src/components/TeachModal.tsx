@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal } from '@/components/Modal';
-import { brokerDomainGuess, findSpots, teachPages, type ReadPage, type Reading, type RuleBook } from '@/lib/batchReading';
+import { FloatingWindow } from '@/components/FloatingWindow';
+import { LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
+import { StopList } from '@/components/StopList';
+import {
+  brokerDomainGuess,
+  findSpots,
+  foundInText,
+  shownPages,
+  type ReadPage,
+  type Reading,
+  type RuleBook,
+} from '@/lib/batchReading';
 import {
   applyRule,
   brokerKey,
@@ -13,8 +23,12 @@ import {
   type RuleField,
   type Segment,
 } from '@/lib/rateConRules';
+import type { BrokerLogo } from '@/lib/logoMatch';
+import { MOST_INVOICE_PAGES } from '@/lib/invoiceLength';
+import { inReadingOrder } from '@/lib/rateCon';
 import { forgetRule, saveRule } from '@/lib/rateConRulesDb';
 import { rasterizePdf } from '@/lib/rasterizePdf';
+import { cityLineBelow, isCityLine, stopSegments } from '@/lib/stopDetails';
 
 /** The order the steps are taken in. */
 const FIELDS: RuleField[] = ['load', 'amount', 'broker', 'carrier', 'pickup', 'delivery', 'domain'];
@@ -43,15 +57,27 @@ function currentValue(field: RuleField, reading: Reading | undefined, broker: st
  */
 export function TeachModal({
   broker,
+  carrier,
+  invoicePages,
+  onInvoicePages,
+  portalLoad,
   invoiceNo,
   pages,
   reading,
   rules,
   loadFile,
   onChanged,
+  logos,
+  onLogosChanged,
   onClose,
 }: {
   broker: string;
+  carrier: string;
+  /** Pages in this carrier's own invoice, and a way to change it. */
+  invoicePages: number;
+  onInvoicePages: (pages: number) => Promise<void>;
+  /** The load number as the portal has it; empty when unknown. */
+  portalLoad: string;
   invoiceNo: string;
   pages: ReadPage[];
   /** What this invoice reads as now; undefined when nothing was found. */
@@ -61,9 +87,12 @@ export function TeachModal({
   loadFile: (name: string) => Promise<Uint8Array>;
   /** Called after a rule was saved or removed. */
   onChanged: () => Promise<void>;
+  /** This broker's saved logos. */
+  logos: BrokerLogo[];
+  onLogosChanged: () => Promise<void>;
   onClose: () => void;
 }) {
-  const candidates = useMemo(() => teachPages(pages), [pages]);
+  const candidates = useMemo(() => shownPages(pages), [pages]);
   const [step, setStep] = useState(0);
   const [index, setIndex] = useState(0);
   const [image, setImage] = useState<{ key: string; url: string; ratio: number } | null>(null);
@@ -72,8 +101,8 @@ export function TeachModal({
   /** The last save, so a wrong click can be taken back. */
   const [last, setLast] = useState<{ field: RuleField; previous: Rule | undefined } | null>(null);
   /** Places that would read something other than what was clicked, waiting for a decision. */
-  const [doubt, setDoubt] = useState<{ places: Rule[]; reads: string | null } | null>(null);
-  /** Texts picked while Ctrl is held; saved together when it is released. */
+  const [doubt, setDoubt] = useState<{ places: Rule[]; reads: string | null; several: boolean } | null>(null);
+  /** Texts being collected, from any page; saved together only when Save is pressed. */
   const [picks, setPicks] = useState<{ segment: Segment; page: number }[]>([]);
   const drawn = useRef(new Map<string, { key: string; url: string; ratio: number }>());
   const loader = useRef(loadFile);
@@ -83,9 +112,11 @@ export function TeachModal({
   const done = step >= FIELDS.length;
   const field = FIELDS[Math.min(step, FIELDS.length - 1)];
   const saved = rules[brokerKey(broker)] ?? {};
+  /** A value found in the text only, as the batch view shows it. */
+  const mentioned = done ? '' : foundInText(field, reading, { load: portalLoad, broker, carrier });
   const spots = useMemo(
-    () => (done ? [] : findSpots(field, reading, candidates, broker)),
-    [done, field, reading, candidates, broker]
+    () => (done ? [] : findSpots(field, reading, candidates, broker, mentioned)),
+    [done, field, reading, candidates, broker, mentioned]
   );
   /** Everything the saved places read on these pages, so earlier choices stay marked. */
   const remembered = useMemo(() => {
@@ -106,14 +137,22 @@ export function TeachModal({
     // `saved` is rebuilt on every render; the rules it comes from are what change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done, field, rules, candidates]);
+  const isStop = !done && (field === 'pickup' || field === 'delivery');
+  /** The stops of the field being taught, and the text on the pages that makes them up. */
+  const stops = useMemo(
+    () => (isStop ? (reading?.rateCon.stops.filter((s) => s.type === field) ?? []) : []),
+    [isStop, field, reading]
+  );
+  const stopMarks = useMemo(() => stopSegments(stops, candidates), [stops, candidates]);
   const page = candidates[index];
   const pageKey = page ? `${page.file}:${page.page}` : '';
 
-  // Each step opens on the page that holds what was read.
+  // Each step opens on the page that holds what was read. Saving within a step leaves the page alone.
   const firstSpotPage = spots[0]?.page;
   useEffect(() => {
     if (firstSpotPage != null) setIndex(firstSpotPage);
-  }, [field, firstSpotPage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [field]);
 
   useEffect(() => {
     if (!page) return;
@@ -156,6 +195,20 @@ export function TeachModal({
     return () => window.cancelAnimationFrame(frame);
   }, [image, pageKey, marked, field]);
 
+  // A different invoice length shows different pages, so anything picked on the old ones is let go. Opening
+  // the window is not a change: it stays on the page of the value read.
+  const lengthShown = useRef(invoicePages);
+  useEffect(() => {
+    if (lengthShown.current === invoicePages) return;
+    lengthShown.current = invoicePages;
+    setIndex(0);
+    setPicks([]);
+    setDoubt(null);
+  }, [invoicePages]);
+
+  /** Where the page shown sits in the whole packet, counting the invoice. */
+  const packetPage = page ? inReadingOrder(pages).findIndex((p) => p.page.file === page.file && p.page.page === page.page) + 1 : 0;
+
   const goTo = (next: number) => {
     setStep(next);
     setPicks([]);
@@ -163,7 +216,8 @@ export function TeachModal({
     setMessage(null);
   };
 
-  const save = async (places: Rule[]) => {
+  /** One clicked place moves on to the next field; several picked ones stay on this one. */
+  const save = async (places: Rule[], several = false) => {
     const previous = saved[field];
     const rule = combineRule(places, previous);
     if (!rule) return;
@@ -175,7 +229,9 @@ export function TeachModal({
       setLast({ field, previous });
       const value = applyRule(field, rule, candidates);
       const count = placesOf(rule).length;
-      setStep(step + 1);
+      // Picks are kept until here, so a refused or failed save loses none of them.
+      setPicks([]);
+      if (!several) setStep(step + 1);
       setMessage({
         ok: true,
         text: `Saved ${FIELD_NAMES[field]}${value ? `: ${shown(field, value)}` : ''}${count > 1 ? ` (${count} places remembered)` : ''}.`,
@@ -187,29 +243,30 @@ export function TeachModal({
     }
   };
 
-  const click = (segment: Segment, multi: boolean) => {
+  const click = (clicked: Segment, multi: boolean) => {
     if (saving || done) return;
+    // For a stop, its name or street may be clicked: the city line under it is what gets taught.
+    const segment =
+      isStop && !isCityLine(clicked.text) ? (cityLineBelow(candidates[index].segments, clicked) ?? clicked) : clicked;
     setMessage(null);
     setDoubt(null);
     if (readValue(field, segment.text) == null) {
       setMessage({ ok: false, text: `That text holds no ${FIELD_NAMES[field]}. Click another.` });
       return;
     }
-    // With Ctrl held, picks collect until it is released. Clicking a pick again leaves it picked.
-    if (multi) {
+    // A Ctrl+click starts picking several; from then on every click adds one, with or without Ctrl, until
+    // Save is pressed. Clicking a pick again leaves it picked.
+    if (multi || picks.length > 0) {
       setPicks((current) =>
         current.some((p) => p.segment === segment) ? current : [...current, { segment, page: index }]
       );
       return;
     }
-    // A plain click also keeps anything already picked.
-    const chosen = [...picks.filter((p) => p.segment !== segment), { segment, page: index }];
-    setPicks([]);
-    teach(chosen);
+    teach([{ segment, page: index }], false);
   };
 
   /** Turn picked texts into places and save them, provided each reads back what was picked. */
-  const teach = (picked: { segment: Segment; page: number }[]) => {
+  const teach = (picked: { segment: Segment; page: number }[], several: boolean) => {
     // Of several amounts the total, the largest, is looked for first.
     const figure = (s: Segment) => Number(readValue('amount', s.text)?.value ?? 0);
     const chosen = field === 'amount' ? [...picked].sort((a, b) => figure(b.segment) - figure(a.segment)) : picked;
@@ -233,25 +290,14 @@ export function TeachModal({
     }
     if (places.length === 0) return;
     // Saved straight away only when every place gives back exactly what was picked.
-    if (wrong) setDoubt({ places, reads: wrong.reads });
-    else void save(places);
+    if (wrong) setDoubt({ places, reads: wrong.reads, several });
+    else void save(places, several);
   };
 
-  const teachPicks = () => {
-    if (saving || picks.length === 0) return;
-    const chosen = picks;
-    setPicks([]);
-    teach(chosen);
+  const unpick = (segment: Segment) => {
+    setDoubt(null);
+    setPicks((current) => current.filter((p) => p.segment !== segment));
   };
-  const release = useRef(teachPicks);
-  release.current = teachPicks;
-  useEffect(() => {
-    const up = (e: KeyboardEvent) => {
-      if (e.key === 'Control' || e.key === 'Meta') release.current();
-    };
-    window.addEventListener('keyup', up);
-    return () => window.removeEventListener('keyup', up);
-  }, []);
 
   const undo = async () => {
     if (!last) return;
@@ -284,7 +330,14 @@ export function TeachModal({
     }
   };
 
-  const value = done ? '' : currentValue(field, reading, broker);
+  const value = done ? '' : currentValue(field, reading, broker) || mentioned;
+  const logoMarking = useLogoMarking({
+    active: !done && field === 'broker',
+    broker,
+    page,
+    loadFile: (name) => loader.current(name),
+    onChanged: onLogosChanged,
+  });
 
   const next = () => {
     // A domain is only checked on later rate cons once saved, so confirming it saves it.
@@ -301,166 +354,243 @@ export function TeachModal({
   };
   const button = 'border border-border bg-panel px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50';
   const quiet = 'text-xs text-muted underline hover:text-red';
-  const turn = (to: number) => {
-    setIndex(to);
-    setDoubt(null);
-  };
+  const several = picks.length > 0;
 
   return (
-    <Modal
-      open
-      // A click beside the popup does nothing, so work is not lost by accident.
-      onClose={() => {}}
-      title={`Teach ${broker} (invoice #${invoiceNo})`}
-      panelClassName="panel-surface rounded-xl p-5 w-[900px] max-w-[96vw] max-h-[95vh] overflow-y-auto"
-    >
-      <div className="space-y-3">
-        {/* One tab per field, in the order they are taken; a tick marks the ones with a saved rule. */}
-        <ol className="flex flex-wrap border-b border-border" aria-label="Fields">
-          {FIELDS.map((f, i) => (
-            <li key={f} className="flex-1">
-              <button
-                type="button"
-                aria-current={i === step ? 'step' : undefined}
-                onClick={() => goTo(i)}
-                className={`-mb-px w-full whitespace-nowrap border-b-2 px-3 py-2 text-xs capitalize ${
-                  i === step ? 'border-accent font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'
-                }`}
-              >
-                {FIELD_NAMES[f]}
-                {saved[f] && <span className="text-green"> ✓</span>}
-              </button>
-            </li>
-          ))}
-        </ol>
+    <FloatingWindow title={`Teach ${broker} (invoice #${invoiceNo})`} storageKey="opsdesk.teachWindow" onClose={onClose}>
+      {/* One tab per field, in the order they are taken; a tick marks the ones with a saved rule. */}
+      <ol className="flex shrink-0 flex-wrap border-b border-border px-2" aria-label="Fields">
+        {FIELDS.map((f, i) => (
+          <li key={f} className="flex-1">
+            <button
+              type="button"
+              aria-current={i === step ? 'step' : undefined}
+              onClick={() => goTo(i)}
+              className={`w-full whitespace-nowrap border-b-2 px-3 py-2 text-xs capitalize ${
+                i === step ? 'border-accent font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'
+              }`}
+            >
+              {FIELD_NAMES[f]}
+              {saved[f] && <span className="text-green"> ✓</span>}
+            </button>
+          </li>
+        ))}
+      </ol>
 
-        <div className="border border-border bg-surface px-4 py-3">
-          {done ? (
-            <p className="text-sm text-green">✓ All fields are done.</p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-[10px] uppercase tracking-widest text-label">
-                  {FIELD_NAMES[field]}
-                  {reading?.taught.includes(field) && (
-                    <span className="ml-1.5 border border-border px-1 text-[9px] normal-case tracking-normal text-accent">
-                      taught
-                    </span>
-                  )}
+      {/* Never more than half the window, so the page below stays in view however many are picked. */}
+      <div className="max-h-[50%] shrink-0 overflow-y-auto border-b border-border bg-surface px-4 py-3">
+        {done ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="min-w-0 flex-1 text-sm text-green">✓ All fields are done.</p>
+            <button type="button" onClick={onClose} className="btn-primary px-5 py-2 text-sm">
+              Finish
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[10px] uppercase tracking-widest text-label">
+                {FIELD_NAMES[field]}
+                {reading?.taught.includes(field) && (
+                  <span className="ml-1.5 border border-border px-1 text-[9px] normal-case tracking-normal text-accent">
+                    taught
+                  </span>
+                )}
+              </div>
+              {stops.length > 0 ? (
+                <div className="my-1">
+                  <div className="mb-1 text-sm font-semibold text-ink">
+                    {stops.length} {stops.length === 1 ? field : field === 'pickup' ? 'pickups' : 'deliveries'} read
+                  </div>
+                  <StopList stops={stops} />
                 </div>
+              ) : (
                 <div className={`break-words text-lg font-semibold ${value ? 'text-ink' : 'text-muted'}`}>
                   {value || 'Not found'}
                 </div>
-                <div className="text-xs text-muted">
-                  {value ? 'Wrong? Click the right text.' : 'Click it on the page.'} Hold Ctrl to pick several.
-                  {saved[field] && placesOf(saved[field]).length > 1 && ` ${placesOf(saved[field]).length} places remembered.`}
-                </div>
+              )}
+              <div className="text-xs text-muted">
+                {several
+                  ? 'Click more, on any page, then save.'
+                  : page && page.segments.length === 0
+                    ? 'This page is a picture, with no text to click. A logo can be marked on it under Broker.'
+                  : mentioned
+                    ? 'Found in the rate con text. Click where it is written to teach the exact place.'
+                    : isStop
+                    ? 'Click a stop’s name, street or city. Several stops: Ctrl+click each, then save.'
+                    : `${value ? 'Wrong? Click the right text.' : 'Click it on the page.'} Ctrl+click to pick several.`}
+                {saved[field] && placesOf(saved[field]).length > 1 && ` ${placesOf(saved[field]).length} places remembered.`}
               </div>
-              {picks.length > 0 && (
-                <>
-                  <button type="button" disabled={saving} onClick={teachPicks} className={button}>
-                    Save {picks.length} picked
-                  </button>
-                  <button type="button" disabled={saving} onClick={() => setPicks([])} className={quiet}>
-                    Clear picks
-                  </button>
-                </>
-              )}
-              {saved[field] && (
-                <button type="button" disabled={saving} onClick={() => void forget()} className={quiet}>
-                  Forget rule
+            </div>
+            {saved[field] && !several && (
+              <button type="button" disabled={saving} onClick={() => void forget()} className={quiet}>
+                Forget rule
+              </button>
+            )}
+            {several ? (
+              <>
+                <button type="button" disabled={saving} onClick={() => setPicks([])} className={quiet}>
+                  Clear picks
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => teach(picks, true)}
+                  className="btn-primary px-5 py-2 text-sm"
+                >
+                  Save {picks.length} picked
+                </button>
+              </>
+            ) : (
               <button type="button" disabled={saving} onClick={next} className="btn-primary px-5 py-2 text-sm">
                 {value ? '✓ Correct, next' : 'Skip'}
               </button>
-            </div>
-          )}
-          {doubt && (
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-yellow">
-              <span>
-                Not saved: this rule would read {doubt.reads ? `“${shown(field, doubt.reads)}”` : 'nothing'} instead. Click
-                other text, or save it anyway.
-              </span>
-              <button type="button" disabled={saving || !doubt.reads} onClick={() => void save(doubt.places)} className={button}>
-                Save anyway
-              </button>
-            </div>
-          )}
-          {(message || saving || last) && (
-            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
-              <span className={message && !message.ok ? 'text-red' : 'text-green'}>{saving ? 'Saving…' : message?.text}</span>
-              {last && !saving && (
-                <button type="button" onClick={() => void undo()} className="text-muted underline hover:text-red">
-                  Undo last save
+            )}
+          </div>
+        )}
+        {!done && field === 'broker' && <LogoPanel marking={logoMarking} logos={logos} seen={reading?.logo} />}
+        {several && (
+          <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Picked">
+            {picks.map((p) => (
+              <li
+                key={`${p.page}:${candidates[p.page].segments.indexOf(p.segment)}`}
+                className="flex items-center border border-[#2563eb] bg-panel text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => setIndex(p.page)}
+                  title="Show its page"
+                  className="max-w-[220px] truncate px-2 py-0.5 text-ink"
+                >
+                  {p.segment.text}
+                  {candidates.length > 1 && <span className="text-muted"> · page {p.page + 1}</span>}
                 </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {candidates.length > 1 && (
-          <div className="flex items-center gap-3 text-xs text-muted">
-            <button type="button" disabled={index === 0} onClick={() => turn(index - 1)} className="text-accent disabled:opacity-40">
-              ‹ Previous
-            </button>
-            Page {index + 1} of {candidates.length}
+                <button
+                  type="button"
+                  aria-label={`Remove ${p.segment.text}`}
+                  disabled={saving}
+                  onClick={() => unpick(p.segment)}
+                  className="px-1.5 py-0.5 text-muted hover:text-red"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {doubt && (
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-yellow">
+            <span>
+              Not saved: this rule would read {doubt.reads ? `“${shown(field, doubt.reads)}”` : 'nothing'} instead.{' '}
+              {doubt.several ? 'Remove the wrong pick' : 'Click other text'}, or save it anyway.
+            </span>
             <button
               type="button"
-              disabled={index >= candidates.length - 1}
-              onClick={() => turn(index + 1)}
-              className="text-accent disabled:opacity-40"
+              disabled={saving || !doubt.reads}
+              onClick={() => void save(doubt.places, doubt.several)}
+              className={button}
             >
-              Next ›
+              Save anyway
             </button>
           </div>
         )}
+        {(message || saving || last) && (
+          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
+            <span className={message && !message.ok ? 'text-red' : 'text-green'}>{saving ? 'Saving…' : message?.text}</span>
+            {last && !saving && (
+              <button type="button" onClick={() => void undo()} className="text-muted underline hover:text-red">
+                Undo last save
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
+      {/* Which pages are the carrier's invoice is a setting of the carrier, not of this broker. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-1.5 text-xs text-muted">
+        <label className="flex items-center gap-2">
+          {carrier} invoice is
+          <select
+            aria-label="Invoice pages"
+            value={invoicePages}
+            disabled={saving}
+            onChange={(e) => void onInvoicePages(Number(e.target.value))}
+            className="border border-border bg-panel px-2 py-1 text-xs text-ink"
+          >
+            {Array.from({ length: MOST_INVOICE_PAGES }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n} {n === 1 ? 'page' : 'pages'}
+              </option>
+            ))}
+          </select>
+        </label>
+        {/* Not offered on the last page, where it would leave nothing to read. */}
+        {packetPage > 0 && packetPage <= MOST_INVOICE_PAGES && packetPage < pages.length && (
+          <button type="button" disabled={saving} onClick={() => void onInvoicePages(packetPage)} className={button}>
+            This page is still the invoice
+          </button>
+        )}
+        {packetPage > 0 && <span className="ml-auto tabular-nums">Packet page {packetPage}</span>}
+      </div>
+
+      {candidates.length > 1 && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-border px-4 py-1.5 text-xs text-muted">
+          <button type="button" disabled={index === 0} onClick={() => setIndex(index - 1)} className={button}>
+            ‹ Previous
+          </button>
+          <span className="tabular-nums">
+            Page {index + 1} of {candidates.length}
+          </span>
+          <button
+            type="button"
+            disabled={index >= candidates.length - 1}
+            onClick={() => setIndex(index + 1)}
+            className={button}
+          >
+            Next ›
+          </button>
+        </div>
+      )}
+
+      {/* The page fills what is left and scrolls on its own; a wider window shows it larger. */}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto bg-surface">
         {!page ? (
-          <p className="text-sm text-red">This invoice has no page with text to teach from.</p>
+          <p className="p-4 text-sm text-red">
+            No page is left after the invoice. If the invoice is shorter, change its page count above.
+          </p>
         ) : image?.key !== pageKey ? (
           <p className="py-10 text-center text-sm text-muted">Loading the page…</p>
         ) : (
-          // The page scrolls on its own, so the current field stays in view above it.
-          <div ref={scroller} className="max-h-[58vh] overflow-y-auto border border-border">
-            <div className="relative w-full select-none bg-white">
-              <img src={image.url} alt={`Page ${index + 1} of the rate confirmation`} draggable={false} className="block w-full" />
-              {page.segments.map((s, i) => {
-                const isMarked = remembered.has(s) || spots.some((spot) => spot.page === index && spot.segment === s);
-                return (
-                  <button
-                    key={i}
-                    type="button"
-                    title={s.text}
-                    aria-label={s.text}
-                    aria-pressed={isMarked}
-                    disabled={saving || done}
-                    onClick={(e) => click(s, e.ctrlKey || e.metaKey)}
-                    className={`absolute rounded-sm border ${
-                      picks.some((p) => p.segment === s)
-                        ? 'border-2 border-[#2563eb] bg-[#3b82f6]/40'
-                        : isMarked
-                          ? 'border-2 border-[#16a34a] bg-[#22c55e]/30'
-                          : 'border-transparent hover:border-blue-600 hover:bg-blue-500/20'
-                    }`}
-                    style={{ left: `${s.x * 100}%`, top: `${s.y * 100}%`, width: `${s.w * 100}%`, height: `${s.h * 115}%` }}
-                  />
-                );
-              })}
-            </div>
+          <div className="relative w-full select-none bg-white">
+            <img src={image.url} alt={`Page ${index + 1} of the rate confirmation`} draggable={false} className="block w-full" />
+            {page.segments.map((s, i) => {
+              const isMarked =
+                remembered.has(s) || stopMarks.has(s) || spots.some((spot) => spot.page === index && spot.segment === s);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  title={s.text}
+                  aria-label={s.text}
+                  aria-pressed={isMarked}
+                  disabled={saving || done}
+                  hidden={logoMarking.on}
+                  onClick={(e) => click(s, e.ctrlKey || e.metaKey)}
+                  className={`absolute rounded-sm border ${
+                    picks.some((p) => p.segment === s)
+                      ? 'border-2 border-[#2563eb] bg-[#3b82f6]/40'
+                      : isMarked
+                        ? 'border-2 border-[#16a34a] bg-[#22c55e]/30'
+                        : 'border-transparent hover:border-blue-600 hover:bg-blue-500/20'
+                  }`}
+                  style={{ left: `${s.x * 100}%`, top: `${s.y * 100}%`, width: `${s.w * 100}%`, height: `${s.h * 115}%` }}
+                />
+              );
+            })}
+            <LogoMarker marking={logoMarking} />
           </div>
         )}
-
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-border px-4 py-2 text-sm text-muted2 hover:border-accent hover:text-accent"
-          >
-            {done ? 'Finish' : 'Close'}
-          </button>
-        </div>
       </div>
-    </Modal>
+    </FloatingWindow>
   );
 }

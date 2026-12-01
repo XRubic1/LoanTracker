@@ -7,6 +7,8 @@ export interface PdfPage {
   file: string;
   page: number;
   lines: string[];
+  /** Part of the carrier's own invoice, beyond its first page. */
+  invoice?: boolean;
 }
 
 export interface Stop {
@@ -14,6 +16,9 @@ export interface Stop {
   /** "City, ST" */
   place: string;
   zip: string;
+  /** The facility, and its street, when they are written with the city. */
+  name?: string;
+  address?: string;
 }
 
 export interface EmailDomain {
@@ -90,14 +95,14 @@ export function inReadingOrder(pages: PdfPage[]): { page: PdfPage; document: str
 }
 
 /**
- * The rate confirmation: every page with text after the first. The first page of an invoice's documents is
- * always the invoice itself.
+ * The rate confirmation: every page with text after the invoice. The first page of an invoice's documents is
+ * always the invoice itself; a carrier with a longer invoice has its further pages flagged.
  */
 export function rateConPages(pages: PdfPage[]): PdfPage[] {
   return inReadingOrder(pages)
     .slice(1)
     .map((p) => p.page)
-    .filter((p) => p.lines.some((line) => line.trim() !== ''));
+    .filter((p) => !p.invoice && p.lines.some((line) => line.trim() !== ''));
 }
 
 /**
@@ -325,7 +330,7 @@ const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,\\s*(${STATES})\\b
 const PICKUP = /\b(shipper|pick\s*-?\s*up|origin|load\s+at)\b|^\s*\d+\s+pick\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b/i;
 const DELIVERY = /\b(consignee|receiver|delivery|deliver to|destination|drop\s*off|consignment)\b|^\s*\d+\s+drop\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b/i;
 /** Headings after which an address no longer belongs to a stop. */
-const OTHER = /\b(bill(ing)?\s*to|remit|payment|invoic|rate details|carrier information|terms and conditions)\b/i;
+const OTHER = /\b(bill(ing)?\s*to|remit|payment|invoic|overnight|rate details|carrier information|terms and conditions)\b/i;
 /** Office addresses (the broker's own, or where to send bills), not stops. */
 const NOT_A_STOP = /p\.?\s*o\.?\s*box|\battn\b|\bbldg\b|\bsuite\b|\bste\b/i;
 
@@ -356,7 +361,8 @@ function findStops(pages: PdfPage[]): Stop[] {
           // A label has the city after it, so "Salt Lake City" keeps its last word.
           .replace(/^.*\b(address|city|location|lane|origin|destination|shipper|consignee|receiver)\b\s*(?=\S)/i, '')
           .replace(/^.*\s(rd|road|ave|avenue|blvd|dr|drive|hwy|pkwy|street|ln)\.?\s+/i, '')
-          .replace(/^to\s+/i, '')
+          // "City, State, Zip DAYTON, OH" matches from the word "Zip".
+          .replace(/^(zip(\s*code)?|to)\s+/i, '')
           .trim();
         if (city.length < 2 || /\b(miles?|before|after|from|between|via|near)\b/i.test(city)) continue;
         if (match[3] && offices.some((o) => o.zip === match[3] && o.state === match[2])) continue;

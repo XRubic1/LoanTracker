@@ -20,6 +20,7 @@ import {
   type Segment,
   type TeachPage,
 } from '@/lib/rateConRules';
+import { describeStops, extraDocuments, type ExtraDocuments } from '@/lib/stopDetails';
 
 export type ReadPage = PdfPage & { segments: Segment[] };
 
@@ -36,6 +37,10 @@ export interface Reading {
   loadOk: boolean | null;
   /** The domains taught as this broker's, and whether any is on these pages; null when none are taught. */
   brokerDomains: { expected: string[]; present: string[] } | null;
+  /** Walmart, Costco and Target stops, which need additional documents. */
+  extraDocs: ExtraDocuments;
+  /** Saved broker logos seen on the pages: the billed broker's, or only another's. */
+  logo?: { billed: boolean; broker: string };
 }
 
 /** The pages teaching can point at, in reading order. */
@@ -45,6 +50,29 @@ export function teachPages(pages: ReadPage[]): (TeachPage & { file: string; page
     const read = page as ReadPage;
     return { file: read.file, page: read.page, position, segments: read.segments };
   });
+}
+
+/**
+ * The pages the teaching window shows: those with text to point at, then picture pages after the invoice,
+ * where only a logo can be marked.
+ */
+export function shownPages(pages: ReadPage[]): ReturnType<typeof teachPages> {
+  const pictures = inReadingOrder(pages)
+    .slice(1)
+    .filter(({ page }) => !page.invoice && page.lines.every((line) => line.trim() === ''))
+    .map(({ page, position }) => ({ file: page.file, page: page.page, position, segments: [] }));
+  return [...teachPages(pages), ...pictures];
+}
+
+/**
+ * A reading with what the logos say: the billed broker's logo confirms the broker. Another broker's counts only
+ * when nothing else confirms the billed one.
+ */
+export function withLogos(reading: Reading, found: { brokerName: string }[], billedBroker: string): Reading {
+  if (found.length === 0) return reading;
+  const mine = found.find((f) => sameCompany(f.brokerName, billedBroker));
+  if (mine) return { ...reading, brokerOk: true, logo: { billed: true, broker: mine.brokerName } };
+  return { ...reading, logo: { billed: false, broker: found[0].brokerName } };
 }
 
 /** A run of text on one of the teaching pages. */
@@ -72,7 +100,7 @@ export function describePages(pages: ReadPage[]): PageNote[] {
   return inReadingOrder(pages).map(({ page }, index) => ({
     number: index + 1,
     file: page.file,
-    kind: index === 0 ? 'invoice' : rc.has(page) ? 'rate con' : 'picture',
+    kind: index === 0 || page.invoice ? 'invoice' : rc.has(page) ? 'rate con' : 'picture',
   }));
 }
 
@@ -115,7 +143,8 @@ export function checkBilling(reading: Reading, billed: Billed): BillingCheck {
     else unverified.push('load #');
   }
   for (const [name, ok, found, expected] of [
-    ['Broker', reading.brokerOk, rateCon.broker, billed.broker],
+    // A different broker's logo stands for the broker's name where none was read.
+    ['Broker', reading.brokerOk, reading.logo && !reading.logo.billed ? `the logo of ${reading.logo.broker}` : rateCon.broker, billed.broker],
     ['Carrier', reading.carrierOk, rateCon.carrier, billed.carrier],
   ] as const) {
     if (ok) continue;
@@ -141,15 +170,43 @@ export function brokerDomainGuess(reading: Reading, brokerName: string): string[
   return guess ? [guess.domain] : [];
 }
 
-/** Where the value read for a field sits on the pages, to show it as already picked. Empty when not found. */
+/**
+ * A value the batch view counts as found although no labelled field was read: the billed load number, broker
+ * or carrier written somewhere on the rate con. Empty when the field was read, or nothing confirms it.
+ */
+export function foundInText(
+  field: RuleField,
+  reading: Reading | undefined,
+  billed: { load: string; broker: string; carrier: string }
+): string {
+  if (!reading || (field !== 'load' && field !== 'broker' && field !== 'carrier') || reading.rateCon[field]) return '';
+  const confirmed = { load: reading.loadOk, broker: reading.brokerOk, carrier: reading.carrierOk }[field];
+  return confirmed ? billed[field].trim() : '';
+}
+
+/**
+ * Where the value read for a field sits on the pages, to show it as already picked. Empty when not found.
+ * `mentioned` is a value from `foundInText`, looked for in the text itself.
+ */
 export function findSpots(
   field: RuleField,
   reading: Reading | undefined,
   pages: ReturnType<typeof teachPages>,
-  brokerName = ''
+  brokerName = '',
+  mentioned = ''
 ): Spot[] {
   if (!reading) return [];
   const { rateCon } = reading;
+  if (mentioned) {
+    for (const [page, { segments }] of pages.entries()) {
+      const segment = segments.find((s) => {
+        const text: PdfPage = { file: '', page: 1, lines: [s.text] };
+        return field === 'load' ? numberMentioned(mentioned, [text]) : companyMentioned(mentioned, [text], []);
+      });
+      if (segment) return [{ page, segment }];
+    }
+    return [];
+  }
   const wanted: string[] =
     field === 'amount'
       ? rateCon.amount == null
@@ -233,11 +290,14 @@ export function readBatchInvoice(
   }
 
   const chosen = valuePages(pages);
+  // Automatic and taught stops alike get the facility name and street written with them.
+  rateCon.stops = describeStops(rateCon.stops, candidates);
   const wanted = ruleDomains(mine.domain);
   const asNumber = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
   return {
     rateCon,
     taught,
+    extraDocs: extraDocuments(rateCon.stops, chosen.flatMap((p) => p.lines)),
     loadOk: portalLoad.trim()
       ? (rateCon.load != null && asNumber(rateCon.load) === asNumber(portalLoad)) || numberMentioned(portalLoad, chosen)
       : null,
