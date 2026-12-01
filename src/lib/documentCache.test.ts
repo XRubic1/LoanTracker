@@ -31,6 +31,18 @@ function portal(initial: string[] = ['ratecon.pdf', 'pod.jpg']) {
 const isPdf = (d: ListedDocument) => d.file_name.endsWith('.pdf');
 
 describe('createDocumentCache', () => {
+  it('fetches the merged PDF again once the invoice documents change', async () => {
+    const p = portal();
+    const merged = { image_key: -5, file_name: 'merged.pdf', merged: true, version: '1' };
+    p.set([merged]);
+    const cache = createDocumentCache(p.source, 1000);
+    await cache.get(ref);
+    await cache.get(ref);
+    p.set([{ ...merged, version: '1.2' }]);
+    await cache.get(ref);
+    expect(p.calls.downloaded).toEqual(['merged.pdf', 'merged.pdf']);
+  });
+
   it('downloads each document once, but asks for the list every time', async () => {
     const p = portal();
     const cache = createDocumentCache(p.source, 1000);

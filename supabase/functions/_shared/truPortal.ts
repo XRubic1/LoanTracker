@@ -7,6 +7,14 @@ import {
   PORTAL_JSON_HEADERS,
   portalJson,
 } from './portalPayload.ts';
+import { REPORT_FILE_URL } from '../../../src/lib/fileRelay.ts';
+import {
+  fileAddresses,
+  MERGED_FAILED,
+  pdfOnly,
+  reachableDocuments,
+  type PortalDocument,
+} from '../../../src/lib/portalDocuments.ts';
 
 /** Constant the portal's own web app sends with every call. */
 const PORTAL_CODE = 'dnCFStezzga';
@@ -264,15 +272,12 @@ export async function uploadInvoiceImage(
   return result;
 }
 
-export interface PortalInvoiceFile {
-  imageKey: number;
-  fileName: string;
-  url: string;
-}
+export type PortalInvoiceFile = PortalDocument;
 
 /**
  * Documents attached to an invoice, as the invoice page lists them. With `strict`, an answer that is not a
- * list is an error instead of "no documents", for callers that count them.
+ * list is an error instead of "no documents", for callers that count them. To download them, use
+ * `reachableInvoiceFiles`, which checks the addresses.
  */
 export async function listInvoiceFiles(
   session: PortalSession,
@@ -299,33 +304,96 @@ export async function listInvoiceFiles(
   const files: PortalInvoiceFile[] = [];
   for (const row of data as Record<string, unknown>[]) {
     const fileName = String(row.FileName ?? '').trim();
-    // The portal serves these over http; the same address works over https. The file name in it is raw
-    // and may hold characters such as "%3A" literally, so encode it, as the portal's own page does.
-    const raw = String(row.TmpPath ?? '').trim().replace(/^http:\/\//i, 'https://');
-    const nameStart = raw.lastIndexOf('/') + 1;
-    const url = raw.slice(0, nameStart) + encodeURIComponent(raw.slice(nameStart));
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      continue;
-    }
-    // Only fetch files from the portal's own TMP_Images folder.
-    if (!fileName || parsed.origin !== session.base || !parsed.pathname.startsWith('/TMP_Images/')) continue;
-    files.push({ imageKey: Number(row.ImageKey), fileName, url });
+    const { url, altUrl } = fileAddresses(String(row.TmpPath ?? ''));
+    if (!fileName || !inTmpImages(session, url)) continue;
+    files.push({
+      imageKey: Number(row.ImageKey),
+      fileName,
+      url,
+      ...(altUrl && inTmpImages(session, altUrl) ? { altUrl } : {}),
+    });
   }
   return files;
+}
+
+/** Only fetch files from the portal's own TMP_Images folder. */
+function inTmpImages(session: PortalSession, url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === session.base && parsed.pathname.startsWith('/TMP_Images/');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The merged PDF behind the invoice icon on the portal's invoice page, or null when the invoice has none.
+ * The address carries the session token, and so does the lookup's, so neither is ever put in an error.
+ */
+async function invoicePreview(session: PortalSession, invoiceKey: number): Promise<{ id: number; url: string } | null> {
+  let data: unknown;
+  try {
+    data = await portalGet(session, 'invoicesdetailsUrl_trufunding', 'invoicedetails', {
+      InvoiceKey: invoiceKey,
+      username: session.username,
+      token: session.token,
+      ClientNo: session.clientNo,
+    });
+  } catch {
+    data = null;
+  }
+  if (!Array.isArray(data)) throw new Error('the portal did not answer when asked for it');
+  // The portal's page keeps the last row's.
+  const id = Number((data.at(-1) as Record<string, unknown> | undefined)?.FilePreviewId ?? 0);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const query = new URLSearchParams({ file: String(id), user: session.username, token: session.token });
+  return { id, url: `${REPORT_FILE_URL}?${query}` };
+}
+
+/**
+ * The invoice's documents at addresses that answer. When a file is missing, the portal's merged PDF stands
+ * in for all of them.
+ */
+export async function reachableInvoiceFiles(
+  session: PortalSession,
+  invoiceKey: number,
+  invoiceNo: string
+): Promise<PortalInvoiceFile[]> {
+  return await reachableDocuments(await listInvoiceFiles(session, invoiceKey), invoiceNo, {
+    status: async (url) => (await request(url, { method: 'HEAD', headers: { Accept: '*/*' } })).status,
+    preview: () => invoicePreview(session, invoiceKey),
+  });
 }
 
 /** Largest document the app will relay in one download. */
 export const MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024;
 
 export async function fetchInvoiceFile(file: PortalInvoiceFile): Promise<Uint8Array> {
+  if (file.problem) throw new Error(file.problem);
+  if (file.merged) return await fetchMergedFile(file);
   const response = await request(file.url, { headers: { Accept: '*/*' } });
   if (!response.ok) throw new Error(`The portal could not send ${file.fileName} (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length > MAX_DOWNLOAD_BYTES) throw new Error(`${file.fileName} is larger than 40 MB.`);
   return bytes;
+}
+
+async function fetchMergedFile(file: PortalInvoiceFile): Promise<Uint8Array> {
+  let status = 0;
+  let bytes = new Uint8Array();
+  try {
+    const response = await request(file.url, { headers: { Accept: '*/*' }, redirect: 'manual' });
+    status = response.status;
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } catch {
+    // The network error's own text would hold the address, with the session token in it.
+    throw new Error(`${MERGED_FAILED}: the portal could not be reached.`);
+  }
+  if (status !== 200) throw new Error(`${MERGED_FAILED} (${status}).`);
+  const pdf = pdfOnly(bytes);
+  if (!pdf) throw new Error(`${MERGED_FAILED}: it did not send a PDF.`);
+  if (pdf.length > MAX_DOWNLOAD_BYTES) throw new Error(`${file.fileName} is larger than 40 MB.`);
+  return pdf;
 }
 
 export interface PortalNoaDocument {

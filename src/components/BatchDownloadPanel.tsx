@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
+import { MERGED_NOTE } from '@/lib/portalDocuments';
 import {
   downloadPortalInvoiceFile,
   fetchInvoicePackage,
@@ -38,6 +39,14 @@ function missingSummary(missing: MissingInvoice[]): string {
   const shown = missing.slice(0, 5).map((m) => `#${m.invoiceNo}`);
   const more = missing.length > 5 ? ` (+${missing.length - 5} more)` : '';
   return ` No documents on ${missing.length} invoice${missing.length === 1 ? '' : 's'}: ${shown.join(', ')}${more}.`;
+}
+
+/** Which invoices came as the portal's merged PDF, because it could not send their separate files. */
+function mergedSummary(invoiceNos: string[]): string {
+  if (invoiceNos.length === 0) return '';
+  const shown = invoiceNos.slice(0, 5).map((n) => `#${n}`);
+  const more = invoiceNos.length > 5 ? ` (+${invoiceNos.length - 5} more)` : '';
+  return ` Portal's merged PDF used for ${invoiceNos.length} invoice${invoiceNos.length === 1 ? '' : 's'}, whose separate files returned 404: ${shown.join(', ')}${more}.`;
 }
 
 interface PendingFile {
@@ -111,9 +120,13 @@ function BatchInvoiceRow({
           {!files && !error && <p className="text-xs text-muted">Loading documents…</p>}
           {error && <p className="text-xs text-red">{error}</p>}
           {files && files.length === 0 && <p className="text-xs text-muted">No documents on this invoice.</p>}
+          {files?.some((file) => file.merged) && <p className="text-xs text-yellow">{MERGED_NOTE}</p>}
           {files?.map((file) => (
             <div key={file.image_key} className="flex items-center justify-between gap-3 text-xs">
-              <span className="min-w-0 truncate text-ink">{file.file_name}</span>
+              <span className="min-w-0 truncate text-ink" title={file.problem}>
+                {file.file_name}
+                {file.problem && <span className="ml-2 text-red">Missing in the portal</span>}
+              </span>
               <button
                 type="button"
                 disabled={busy != null}
@@ -148,7 +161,14 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
   const [splitFolders, setSplitFolders] = useState(false);
   const [singlePdf, setSinglePdf] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; text: string; details?: string[]; missing?: MissingInvoice[] } | null>(null);
+  const [result, setResult] = useState<{
+    ok: boolean;
+    text: string;
+    details?: string[];
+    missing?: MissingInvoice[];
+    /** Says which invoices came as the portal's merged PDF. */
+    merged?: string;
+  } | null>(null);
   const [missingByKey, setMissingByKey] = useState<Map<number, string>>(new Map());
 
   useEffect(() => {
@@ -187,6 +207,8 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
     const collected: PendingFile[][] = invoices.map(() => []);
     const problems: string[] = [];
     const missing: MissingInvoice[] = [];
+    /** Which invoices (by place in the batch) came as the portal's merged PDF. */
+    const fromMerged = new Set<number>();
     let documents = 0;
     let invoicesWithDocs = 0;
     let done = 0;
@@ -223,6 +245,7 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
             documents += files.length;
             invoicesWithDocs += 1;
           }
+          if (collected[index].length && files.some((f) => f.merged)) fromMerged.add(index);
         } catch (err) {
           missing.push({ invoiceKey: row.invoice_key, invoiceNo: row.invoice_no, customer: row.customer, amount: row.amount, reason: err instanceof Error ? err.message : 'the download failed' });
         }
@@ -248,6 +271,7 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
         exportedAmount === batchAmount ? money(exportedAmount) : `${money(exportedAmount)} of ${money(batchAmount)}`;
       setMissingByKey(new Map(missing.map((m) => [m.invoiceKey, m.reason])));
       const noteProblems = problems.length ? ` ${problems.length} item${problems.length === 1 ? '' : 's'} not included.` : '';
+      const merged = mergedSummary(invoices.filter((_, i) => fromMerged.has(i)).map((row) => row.invoice_no));
 
       // One PDF for the whole batch: every invoice's pages, in batch order.
       if (singlePdf) {
@@ -284,9 +308,13 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
           saveBlob(await bundle.generateAsync({ type: 'blob', compression: 'STORE' }), `Batch_${info.batch_no}.zip`);
           text = `Exported ${detail} as ${parts.length} PDFs of up to 90 MB each, in Batch_${info.batch_no}.zip.`;
         }
-        setResult({ ok: true, text, details: problems, missing });
+        setResult({ ok: true, text, details: problems, missing, merged });
         const leftOut = problems.length ? ` ${problems.length} item${problems.length === 1 ? '' : 's'} not included.` : '';
-        await logBatchDownload({ accountId, batchNo: info.batch_no, message: `${text}${leftOut}${missingSummary(missing)}` }).catch(() => {});
+        await logBatchDownload({
+          accountId,
+          batchNo: info.batch_no,
+          message: `${text}${merged}${leftOut}${missingSummary(missing)}`,
+        }).catch(() => {});
         return;
       }
 
@@ -309,8 +337,9 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
           problems.push(`Invoice ${invoices[index].invoice_no}: its documents alone are over 90 MB, so it has a folder to itself`);
         }
       });
-      if (problems.length || missing.length) {
+      if (problems.length || missing.length || merged) {
         const lines = [`Batch ${info.batch_no}`];
+        if (merged) lines.push('', merged.trim());
         if (missing.length) {
           lines.push('', `Invoices with no documents (${missing.length}):`);
           for (const m of missing) lines.push(`- #${m.invoiceNo} ${m.customer} ${money(m.amount)}: ${m.reason}`);
@@ -323,11 +352,11 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
       const text =
         `Exported ${invoicesWithDocs} of ${invoices.length} invoices, ${amountNote} (${documents} documents) as Batch_${info.batch_no}.zip` +
         `${splitFolders ? `, split into ${parts} folder${parts === 1 ? '' : 's'} of up to 90 MB` : ''}.`;
-      setResult({ ok: true, text, details: problems, missing });
+      setResult({ ok: true, text, details: problems, missing, merged });
       await logBatchDownload({
         accountId,
         batchNo: info.batch_no,
-        message: `${text}${noteProblems}${missingSummary(missing)}`,
+        message: `${text}${merged}${noteProblems}${missingSummary(missing)}`,
       }).catch(() => {});
     } catch (err) {
       setResult({ ok: false, text: err instanceof Error ? err.message : 'The download failed' });
@@ -522,6 +551,7 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
           {result && (
             <div className="space-y-1">
               <p className={`text-sm ${result.ok ? 'text-green' : 'text-red'}`}>{result.text}</p>
+              {result.merged && <p className="text-sm text-yellow">{result.merged}</p>}
               {result.details && result.details.length > 0 && (
                 <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted">
                   {result.details.slice(0, 20).map((d) => (

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSignature } from '@/components/SignatureRow';
 import { buildEmailDraft, hasBrokerAddress, paperworkEmail, paperworkRecipients, splitEmails } from '@/lib/emailDraft';
 import type { PaperworkPacket } from '@/lib/packet';
+import { MERGED_NOTE, MERGED_SHORT } from '@/lib/portalDocuments';
 import { logCombinedDownload, lookupBroker, saveBlob, type PortalBroker, type PortalInvoice } from '@/lib/portalUpload';
 
 const inputClass =
@@ -98,13 +99,14 @@ export function BrokerEmailPanel({
         `Draft downloaded with ${packet.fileName}${packet.includesNoa ? ' (NOA included)' : ''}. Open it in Outlook, check it and press Send.` +
           (size > LARGE_ATTACHMENT_BYTES
             ? ` The attachment is ${Math.round(size / (1024 * 1024))} MB, which the broker's mail server may reject.`
-            : '')
+            : '') +
+          (packet.portalMerged ? ` ${MERGED_NOTE}` : '')
       );
       await logCombinedDownload({
         accountId,
         invoice,
         fileNames: packet.sourceNames,
-        message: `Email draft to ${valid.join(', ')}.`,
+        message: `Email draft to ${valid.join(', ')}.${packet.portalMerged ? ` ${MERGED_SHORT}.` : ''}`,
       }).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The draft could not be made');

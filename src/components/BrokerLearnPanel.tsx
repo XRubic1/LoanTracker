@@ -31,6 +31,8 @@ export function BrokerLearnPanel({
   const [outcomes, setOutcomes] = useState<BatchOutcome[]>([]);
   const [skipped, setSkipped] = useState(0);
   const [viaSupabase, setViaSupabase] = useState(false);
+  /** Invoices read from the portal's merged PDF in this run. */
+  const [fromMerged, setFromMerged] = useState(0);
   const stop = useRef(false);
   useEffect(
     () => () => {
@@ -46,6 +48,7 @@ export function BrokerLearnPanel({
     setError(null);
     setOutcomes([]);
     setSkipped(0);
+    setFromMerged(0);
     stop.current = false;
     setNow('Starting…');
     try {
@@ -60,6 +63,7 @@ export function BrokerLearnPanel({
           learn: async (job, row) => {
             const { result, portalLoad, loadFailed, viaSupabase } = await readPortalInvoice(job.accountId, row);
             if (viaSupabase) setViaSupabase(true);
+            if (result.portalMerged) setFromMerged((count) => count + 1);
             const invoiceKey = row.invoice_key;
             if (result.kind === 'failed') return { invoiceKey, sightings: [], failed: result.reason };
             if (result.kind === 'skipped') return { invoiceKey, sightings: [], empty: true };
@@ -164,6 +168,12 @@ export function BrokerLearnPanel({
             <p className="text-xs text-yellow">
               ! Documents are coming through Supabase and using its data allowance. For a long list, stop and set up the file relay
               first.
+            </p>
+          )}
+          {fromMerged > 0 && (
+            <p className="text-xs text-yellow">
+              ! {fromMerged} invoice{fromMerged === 1 ? ' was' : 's were'} read from the portal&rsquo;s merged PDF, because it could not send
+              the separate files (404).
             </p>
           )}
           {error && <p className="text-sm text-red">{error}</p>}

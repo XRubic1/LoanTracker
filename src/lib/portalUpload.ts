@@ -1,6 +1,7 @@
 import { getSupabase } from '@/lib/supabase';
 import { createDocumentCache, type DocumentQuery, type DocumentRef, type ListedDocument } from './documentCache';
 import { fetchFromRelay } from './fileRelay';
+import { fetchMergedPdf, MERGED_NOTE } from './portalDocuments';
 import { sendToRelay } from './relayUpload';
 import { prepareForPortal } from './shrinkForPortal';
 
@@ -376,6 +377,16 @@ const documents = createDocumentCache(
   {
     list: async (ref) => (await listPortalInvoiceFiles(ref)).files,
     download: async (ref, wanted) => {
+      const lost = wanted.find((doc) => doc.problem);
+      if (lost) throw new Error(lost.problem);
+      // The merged PDF is only ever listed alone.
+      if (wanted[0]?.merged) {
+        const doc = wanted[0];
+        const blob = await fetchMergedPdf(() =>
+          doc.url ? fetchFromRelay(doc.url, doc.file_name) : requestInvoiceFile(ref, doc.image_key)
+        );
+        return [{ fileName: doc.file_name, blob }];
+      }
       // With the file relay set up, documents come from there and none pass through Supabase.
       if (wanted.some((doc) => doc.url)) {
         const files: { fileName: string; blob: Blob }[] = [];
@@ -418,21 +429,28 @@ export async function fetchInvoicePackage(input: {
   imageKeys?: number[];
   /** Write a history entry for these files. */
   log?: boolean;
-}): Promise<{ fileName: string; blob: Blob }[]> {
+}): Promise<{ fileName: string; blob: Blob; merged?: boolean }[]> {
   const keys = input.imageKeys;
   const found = await fetchInvoiceDocuments({
     accountId: input.accountId,
     invoice: input.invoice,
-    want: keys ? (doc) => keys.includes(doc.image_key) : undefined,
+    // The merged PDF stands in for whichever files were asked for.
+    want: keys ? (doc) => Boolean(doc.merged) || keys.includes(doc.image_key) : undefined,
   });
-  const files = found.flatMap((doc) => (doc.blob ? [{ fileName: doc.file_name, blob: doc.blob }] : []));
+  const files = found.flatMap((doc) =>
+    doc.blob ? [{ fileName: doc.file_name, blob: doc.blob, merged: doc.merged }] : []
+  );
   // Written from here so that a document already downloaded still shows in the history.
   if (input.log && files.length) {
     await logCombinedDownload({
       accountId: input.accountId,
       invoice: input.invoice,
       fileNames: files.map((f) => f.fileName),
-      message: files.length === 1 ? 'Downloaded.' : `Downloaded ${files.length} documents.`,
+      message: files.some((f) => f.merged)
+        ? MERGED_NOTE
+        : files.length === 1
+          ? 'Downloaded.'
+          : `Downloaded ${files.length} documents.`,
     }).catch(() => {});
   }
   return files;

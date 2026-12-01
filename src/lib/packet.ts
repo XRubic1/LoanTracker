@@ -15,6 +15,8 @@ export interface PaperworkPacket {
   /** Invoice documents that did go in (the NOA not counted). */
   added: number;
   pages: number;
+  /** The documents are the portal's merged PDF, because it could not send the separate files. */
+  portalMerged: boolean;
 }
 
 /** The client's newest Notice of Assignment. Throws when it cannot be had, so no packet goes without it. */
@@ -34,7 +36,7 @@ export async function fetchNewestNoa(accountId: number): Promise<MergeInput> {
 export async function buildPaperworkPacket(input: {
   invoiceNo: string;
   customer: string;
-  documents: MergeInput[];
+  documents: (MergeInput & { merged?: boolean })[];
   noa: MergeInput | null;
   stamp: StampPlacement | null;
 }): Promise<PaperworkPacket> {
@@ -63,5 +65,6 @@ export async function buildPaperworkPacket(input: {
     skipped: merged.skipped,
     added,
     pages: merged.pages,
+    portalMerged: documents.some((d) => d.merged),
   };
 }

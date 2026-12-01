@@ -47,6 +47,21 @@ describe('portalFileUrl', () => {
       expect(portalFileUrl(bad), bad).toBeNull();
     }
   });
+
+  it('accepts the merged invoice PDF on the report host, and nothing else there', () => {
+    const merged = 'https://reports.trufunding.net/FilePreview.aspx?file=1&user=u&token=t';
+    expect(portalFileUrl(merged)).toBe(merged);
+    for (const bad of [
+      'http://reports.trufunding.net/FilePreview.aspx?file=1',
+      'https://reports.trufunding.net/BatchDetailsReport.aspx?file=1',
+      'https://reports.trufunding.net/FilePreview.aspx/../web.config',
+      'https://reports.trufunding.net/other/FilePreview.aspx',
+      'https://clients.trufunding.net/FilePreview.aspx?file=1',
+      'https://reports.trufunding.net.example.com/FilePreview.aspx',
+    ]) {
+      expect(portalFileUrl(bad), bad).toBeNull();
+    }
+  });
 });
 
 describe('relay links', () => {

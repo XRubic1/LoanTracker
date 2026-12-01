@@ -14,6 +14,12 @@ export interface ListedDocument {
   file_name: string;
   /** Short-lived file relay link, present when the relay is set up. */
   url?: string;
+  /** The portal's merged PDF, listed alone when it cannot send the separate files. */
+  merged?: boolean;
+  /** On the merged PDF: changes when the invoice's documents do. */
+  version?: string;
+  /** Why this file cannot be fetched at all. */
+  problem?: string;
 }
 
 export interface InvoiceDocument extends ListedDocument {
@@ -65,11 +71,13 @@ export function createDocumentCache(source: DocumentSource, maxBytes: number) {
   const store = (entry: Entry, docs: ListedDocument[], files: { fileName: string; blob: Blob }[]) =>
     docs.forEach((doc, i) => entry.blobs.set(doc.image_key, files[i]));
 
-  /** Take over a fresh list, dropping files that are gone or renamed. */
+  /** Take over a fresh list, dropping files that are gone, renamed or made again. */
   const refresh = (entry: Entry, list: ListedDocument[]) => {
-    const names = new Map(list.map((doc) => [doc.image_key, doc.file_name]));
+    const fresh = new Map(list.map((doc) => [doc.image_key, doc]));
+    const before = new Map(entry.list.map((doc) => [doc.image_key, doc.version]));
     for (const [imageKey, file] of entry.blobs) {
-      if (names.get(imageKey) !== file.fileName) entry.blobs.delete(imageKey);
+      const doc = fresh.get(imageKey);
+      if (doc?.file_name !== file.fileName || doc.version !== before.get(imageKey)) entry.blobs.delete(imageKey);
     }
     entry.list = list;
   };

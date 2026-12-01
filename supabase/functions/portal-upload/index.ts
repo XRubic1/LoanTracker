@@ -8,6 +8,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
 import { createRelayLink, seal, unseal } from '../../../src/lib/fileRelay.ts';
+import { MERGED_NOTE } from '../../../src/lib/portalDocuments.ts';
 import {
   createUploadTicket,
   judgeUpload,
@@ -24,6 +25,7 @@ import {
   deleteInvoiceInput,
   listInvoiceInputFiles,
   listPendingInvoiceInputs,
+  reachableInvoiceFiles,
   uploadToInvoiceInput,
   MAX_INVOICE_IMAGE_BYTES as MAX_REVISED_FILE_BYTES,
   fetchInvoiceFile,
@@ -824,7 +826,7 @@ Deno.serve(async (req) => {
         const inBatch = (await listBatchInvoices(session, transKey)).find((i) => i.invoiceKey === invoiceKey);
         if (!inBatch) return json({ error: 'That invoice is not in this batch.' }, 404);
 
-        const available = await listInvoiceFiles(session, invoiceKey);
+        const available = await reachableInvoiceFiles(session, invoiceKey, inBatch.invoiceNo);
         const out: { file_name: string; data: string }[] = [];
         let total = 0;
         for (let i = 0; i < available.length; i += 4) {
@@ -838,7 +840,8 @@ Deno.serve(async (req) => {
             return json({ error: `Invoice ${inBatch.invoiceNo} has more than 28 MB of documents.` }, 413);
           }
         }
-        return json({ invoice_no: inBatch.invoiceNo, customer: inBatch.customer, files: out });
+        const merged = available.some((f) => f.merged);
+        return json({ invoice_no: inBatch.invoiceNo, customer: inBatch.customer, files: out, merged });
       }
 
       if (action === 'batch_download_log') {
@@ -896,7 +899,9 @@ Deno.serve(async (req) => {
           return json({ ok: true });
         }
 
-        const available = await listInvoiceFiles(session, invoiceKey);
+        // When the portal cannot send a file, this is its merged PDF instead.
+        const available = await reachableInvoiceFiles(session, invoiceKey, found.invoiceNo);
+        const merged = available.some((f) => f.merged);
 
         // Every requested document in one round trip: one login, one lookup, files fetched side by side.
         if (action === 'invoice_package') {
@@ -918,7 +923,7 @@ Deno.serve(async (req) => {
           if (body.log === true && out.length) {
             await logDownload(
               out.map((f) => f.file_name),
-              out.length === 1 ? 'Downloaded.' : `Downloaded ${out.length} documents.`
+              merged ? MERGED_NOTE : out.length === 1 ? 'Downloaded.' : `Downloaded ${out.length} documents.`
             );
           }
           return json({ files: out });
@@ -927,7 +932,14 @@ Deno.serve(async (req) => {
         if (action === 'invoice_files') {
           return json({
             files: await Promise.all(
-              available.map(async (f) => ({ image_key: f.imageKey, file_name: f.fileName, ...(await relayLink(f.url)) }))
+              available.map(async (f) => ({
+                image_key: f.imageKey,
+                file_name: f.fileName,
+                merged: f.merged,
+                version: f.version,
+                problem: f.problem,
+                ...(f.problem ? {} : await relayLink(f.url)),
+              }))
             ),
           });
         }
@@ -936,7 +948,7 @@ Deno.serve(async (req) => {
         if (!wanted) return json({ error: 'That document is no longer on the invoice.' }, 404);
         const bytes = await fetchInvoiceFile(wanted);
         // Pieces of a combined PDF are logged once as a whole, not one by one.
-        if (body.skipLog !== true) await logDownload([wanted.fileName], 'Downloaded.');
+        if (body.skipLog !== true) await logDownload([wanted.fileName], wanted.merged ? MERGED_NOTE : 'Downloaded.');
         return new Response(bytes, {
           headers: { ...cors, 'Content-Type': 'application/octet-stream' },
         });

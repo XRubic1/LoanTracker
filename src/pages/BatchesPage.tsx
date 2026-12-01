@@ -19,6 +19,7 @@ import {
 import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
 import { loadRules } from '@/lib/rateConRulesDb';
+import { MERGED_NOTE, MERGED_SHORT } from '@/lib/portalDocuments';
 import {
   fetchInvoiceDocuments,
   fetchPortalUploads,
@@ -526,6 +527,11 @@ export function BatchesPage() {
                           {pages && (
                             <div className="mt-2 text-xs text-muted" title={pages.full}>
                               {pages.text}
+                            </div>
+                          )}
+                          {result?.portalMerged && (
+                            <div className="mt-1 text-xs text-yellow" title={MERGED_NOTE}>
+                              ! {MERGED_SHORT}
                             </div>
                           )}
                           {doc?.left.map((name) => (

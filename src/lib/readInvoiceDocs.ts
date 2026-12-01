@@ -4,10 +4,14 @@ import { pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
 /** An invoice's text is kept, so newly taught rules apply at once without fetching it again. */
-export type InvoiceRead =
+export type InvoiceRead = (
   | { kind: 'doc'; pages: ReadPage[]; unread: string; left: string[] }
   | { kind: 'skipped'; reason: string }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'failed'; reason: string }
+) & {
+  /** Read from the portal's merged PDF, because it could not send the separate files. */
+  portalMerged?: boolean;
+};
 
 const isPdf = (file: { file_name: string }) => /\.pdf$/i.test(file.file_name);
 
@@ -65,6 +69,7 @@ export async function readPortalInvoice(
     });
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
     result = await readFiles(files);
+    if (files.some((f) => f.merged)) result = { ...result, portalMerged: true };
   } catch (err) {
     result = { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' };
   }

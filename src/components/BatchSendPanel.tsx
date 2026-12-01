@@ -4,6 +4,7 @@ import { useSignature } from '@/components/SignatureRow';
 import { StampModal } from '@/components/StampModal';
 import { buildEmailDraft, hasBrokerAddress, paperworkEmail, paperworkRecipients, splitEmails } from '@/lib/emailDraft';
 import { buildPaperworkPacket, fetchNewestNoa, type PaperworkPacket } from '@/lib/packet';
+import { MERGED_NOTE, MERGED_SHORT } from '@/lib/portalDocuments';
 import {
   fetchInvoicePackage,
   findPortalBatch,
@@ -196,7 +197,7 @@ export function BatchSendPanel({ accounts, onDownloaded }: { accounts: PortalAcc
           const packet = await packetFor(row, noa, stamp);
           if (cancelRef.current) break;
           const text = await use(row, packet);
-          patch(row.invoice_key, { note: { ok: true, text } });
+          patch(row.invoice_key, { note: { ok: true, text: packet.portalMerged ? `${text}. ${MERGED_NOTE}` : text } });
           made += 1;
         } catch (err) {
           patch(row.invoice_key, { note: { ok: false, text: messageOf(err, 'Failed') } });
@@ -237,7 +238,7 @@ export function BatchSendPanel({ accounts, onDownloaded }: { accounts: PortalAcc
           accountId,
           invoice: state.invoice,
           fileNames: packet.sourceNames,
-          message: `Email draft to ${to.join(', ')}.`,
+          message: `Email draft to ${to.join(', ')}.${packet.portalMerged ? ` ${MERGED_SHORT}.` : ''}`,
         }).catch(() => {});
       }
       // Browsers drop downloads that arrive all at once.

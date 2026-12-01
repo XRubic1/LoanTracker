@@ -8,6 +8,7 @@ import { loadStampPlacement, saveStampPlacement, type StampPlacement } from '@/l
 import { RecentUploads } from '@/pages/UploadPage';
 import { BatchSendPanel } from '@/components/BatchSendPanel';
 import { buildPaperworkPacket, fetchNewestNoa } from '@/lib/packet';
+import { MERGED_NOTE } from '@/lib/portalDocuments';
 import {
   fetchInvoicePackage,
   logCombinedDownload,
@@ -45,6 +46,8 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
   const [emailOpen, setEmailOpen] = useState(false);
   const [mergeNote, setMergeNote] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  /** Set when the last download used the portal's merged PDF. */
+  const [portalNote, setPortalNote] = useState<string | null>(null);
   /** Also put the client's newest Notice of Assignment at the end of the combined PDF. */
   const [includeNoa, setIncludeNoa] = useState(false);
   /** The confirmed stamp for page one of one invoice's combined PDF (download and email). */
@@ -81,6 +84,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     setDocsOpen(false);
     setDownloadError(null);
     setMergeNote(null);
+    setPortalNote(null);
   };
 
   /** The document list is only fetched when the person opens it. */
@@ -116,9 +120,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
    */
   const buildPacket = async (placement = stampPlacement) => {
     if (accountId === '' || !selected) throw new Error('Find the invoice first.');
-    const documents = await fetchInvoicePackage({ accountId, invoice: selected }).then((files) =>
-      files.map((f) => ({ fileName: f.fileName, blob: f.blob }))
-    );
+    const documents = await fetchInvoicePackage({ accountId, invoice: selected });
     return buildPaperworkPacket({
       invoiceNo: selected.invoiceNo,
       customer: selected.debtorName,
@@ -133,12 +135,22 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     setDownloading('merged');
     setDownloadError(null);
     setMergeNote(null);
+    setPortalNote(null);
     try {
       const packet = await buildPacket();
-      await logCombinedDownload({ accountId, invoice: selected, fileNames: packet.sourceNames }).catch(() => {});
+      await logCombinedDownload({
+        accountId,
+        invoice: selected,
+        fileNames: packet.sourceNames,
+        message: packet.portalMerged ? MERGED_NOTE : undefined,
+      }).catch(() => {});
       saveBlob(packet.blob, packet.fileName);
+      if (packet.portalMerged) setPortalNote(MERGED_NOTE);
       setMergeNote(
-        `Combined ${packet.added} document${packet.added === 1 ? '' : 's'}${packet.includesNoa ? ' and the NOA' : ''} into one PDF (${packet.pages} page${packet.pages === 1 ? '' : 's'}).` +
+        // The portal's merged PDF holds every document in one file, so a count of files would mislead.
+        (packet.portalMerged
+          ? `Saved ${packet.fileName}${packet.includesNoa ? ' with the NOA' : ''} (${packet.pages} page${packet.pages === 1 ? '' : 's'}).`
+          : `Combined ${packet.added} document${packet.added === 1 ? '' : 's'}${packet.includesNoa ? ' and the NOA' : ''} into one PDF (${packet.pages} page${packet.pages === 1 ? '' : 's'}).`) +
           (packet.stamped ? ' Page 1 is stamped.' : '') +
           (packet.skipped.length ? ` Could not add: ${packet.skipped.join(', ')}.` : '')
       );
@@ -154,6 +166,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
     if (accountId === '' || !selected) return;
     setDownloading(marker);
     setDownloadError(null);
+    setPortalNote(null);
     try {
       const received = await fetchInvoicePackage({
         accountId,
@@ -162,6 +175,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
         log: true,
       });
       for (const file of received) saveBlob(file.blob, file.fileName);
+      if (received.some((file) => file.merged)) setPortalNote(MERGED_NOTE);
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'The download failed');
     } finally {
@@ -357,11 +371,15 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
               {loadingFiles && <p className="text-sm text-muted">Loading…</p>}
               {filesError && <p className="text-sm text-red">{filesError}</p>}
               {files && files.length === 0 && <p className="text-sm text-muted">No documents attached.</p>}
+              {files?.some((file) => file.merged) && <p className="text-sm text-yellow">{MERGED_NOTE}</p>}
               {files && files.length > 0 && (
                 <ul className="divide-y divide-border rounded-lg border border-border">
                   {files.map((file) => (
                     <li key={file.image_key} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                      <span className="min-w-0 truncate text-ink">{file.file_name}</span>
+                      <span className="min-w-0 truncate text-ink" title={file.problem}>
+                        {file.file_name}
+                        {file.problem && <span className="ml-2 text-xs text-red">Missing in the portal</span>}
+                      </span>
                       <button
                         type="button"
                         disabled={downloading != null}
@@ -386,6 +404,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
               )}
             </div>
           )}
+          {portalNote && <p className="text-sm text-yellow">{portalNote}</p>}
           {mergeNote && <p className="text-sm text-green">{mergeNote}</p>}
           {downloadError && <p className="text-sm text-red">{downloadError}</p>}
         </div>

@@ -19,7 +19,10 @@ export interface RelayEnv {
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** Only documents in the portal's own TMP_Images folder may pass through the relay. */
+/** The portal's merged PDF of an invoice, on its report host. */
+export const REPORT_FILE_URL = 'https://reports.trufunding.net/FilePreview.aspx';
+
+/** Only documents in the portal's own TMP_Images folder, and its merged invoice PDF, may pass through the relay. */
 export function portalFileUrl(raw: string): string | null {
   let url: URL;
   try {
@@ -29,7 +32,8 @@ export function portalFileUrl(raw: string): string | null {
   }
   const portalHost = url.hostname === 'trufunding.net' || url.hostname.endsWith('.trufunding.net');
   const plain = url.protocol === 'https:' && !url.port && !url.username && !url.password;
-  return portalHost && plain && url.pathname.startsWith('/TMP_Images/') ? url.href : null;
+  const document = url.pathname.startsWith('/TMP_Images/') || `${url.origin}${url.pathname}` === REPORT_FILE_URL;
+  return portalHost && plain && document ? url.href : null;
 }
 
 const toToken = (bytes: Uint8Array) => {
