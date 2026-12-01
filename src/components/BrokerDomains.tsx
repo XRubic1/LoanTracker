@@ -1,5 +1,4 @@
 /** How an invoice's broker check shows on the Batches page. */
-import type { Review } from '@/hooks/useBrokerKnowledge';
 import { describeShape, SUSPECT, type BrokerCheck, type DomainStatus } from '@/lib/brokerKnowledge';
 
 const LOOK: Record<DomainStatus, { sign: string; tone: string; says: string }> = {
@@ -15,17 +14,19 @@ const LOOK: Record<DomainStatus, { sign: string; tone: string; says: string }> =
   ignored: { sign: '·', tone: 'text-muted', says: 'Ignored' },
 };
 
-/** The domains on one rate confirmation, each with what is known about it and the choices about it. */
-export function DomainList({ check, brokerName, review, busy }: { check: BrokerCheck; brokerName: string; review: Review; busy: boolean }) {
-  const action = 'underline disabled:opacity-50';
+/**
+ * The domains on one rate confirmation, each with what is known about it. Approving and rejecting happens on
+ * the Brokers tab only, which `onManage` opens.
+ */
+export function DomainList({ check, onManage }: { check: BrokerCheck; onManage: () => void }) {
+  const undecided =
+    check.status === 'missing' || check.domains.some((d) => !['verified', 'carrier', 'free', 'ignored'].includes(d.status));
   return (
     <>
       {check.domains.length === 0 && <div className="text-muted">None on the RC</div>}
       {check.domains.map((d) => {
         const look = LOOK[d.status];
         const suspect = SUSPECT.includes(d.status);
-        const ref = { brokerKey: check.brokerKey, brokerName, kind: 'domain' as const, value: d.domain };
-        const open = !['verified', 'carrier', 'free'].includes(d.status);
         return (
           <div key={d.domain} className={suspect ? 'bg-tag-overdue px-2 py-1 text-tag-overdue-fg' : ''}>
             <div className="break-all">
@@ -36,35 +37,6 @@ export function DomainList({ check, brokerName, review, busy }: { check: BrokerC
               <span className={suspect ? '' : look.tone}> · {look.says}</span>
             </div>
             {d.detail && !['verified', 'unverified', 'free', 'ignored'].includes(d.status) && <div className="break-words">{d.detail}</div>}
-            {open && check.brokerKey && (
-              <div className="flex gap-3">
-                <button type="button" disabled={busy} className={action} onClick={() => void review(ref, 'confirmed', true)}>
-                  Trust
-                </button>
-                {d.status !== 'rejected' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={action}
-                    title="Wrong or fraudulent: flag it wherever it appears"
-                    onClick={() => void review(ref, 'rejected')}
-                  >
-                    Reject
-                  </button>
-                )}
-                {d.status === 'unverified' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={action}
-                    title="Harmless, but not the broker’s, such as a tracking service"
-                    onClick={() => void review(ref, 'ignored')}
-                  >
-                    Ignore
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         );
       })}
@@ -73,6 +45,11 @@ export function DomainList({ check, brokerName, review, busy }: { check: BrokerC
           ✗ Broker domain missing:
           <div className="break-all">{check.trusted.join(', ')}</div>
         </div>
+      )}
+      {undecided && check.brokerKey && (
+        <button type="button" onClick={onManage} className="text-accent underline">
+          Set in Brokers
+        </button>
       )}
     </>
   );

@@ -74,6 +74,23 @@ async function readFiles(files: { file_name: string; blob: Blob | null }[], logo
   return { kind: 'doc', pages, unread, left, looks };
 }
 
+/** Download one invoice's PDFs and read their text. A failure comes back as a `failed` result. */
+export async function readInvoiceFiles(
+  accountId: number,
+  invoice: { invoiceKey: number; invoiceNo: string },
+  { logos = false }: { logos?: boolean } = {}
+): Promise<{ result: InvoiceRead; viaSupabase: boolean }> {
+  let viaSupabase = false;
+  try {
+    const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf });
+    viaSupabase = files.length > 0 && !files.some((f) => f.url);
+    const result = await readFiles(files, logos);
+    return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase };
+  } catch (err) {
+    return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase };
+  }
+}
+
 /**
  * One invoice's text, and its load number as the portal has it (the batch list does not carry it). A load
  * number that could not be looked up is empty, with `loadFailed` set. `viaSupabase` means the documents came
@@ -85,25 +102,12 @@ export async function readPortalInvoice(
   { logos = false }: { logos?: boolean } = {}
 ): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
   let loadFailed = false;
-  let viaSupabase = false;
   const portalLoad = searchPortalInvoices({ accountId, invoice: row.invoice_no })
     .then(({ invoices }) => invoices.find((m) => m.invoiceKey === row.invoice_key)?.poId ?? '')
     .catch(() => {
       loadFailed = true;
       return '';
     });
-  let result: InvoiceRead;
-  try {
-    const files = await fetchInvoiceDocuments({
-      accountId,
-      invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
-      want: isPdf,
-    });
-    viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    result = await readFiles(files, logos);
-    if (files.some((f) => f.merged)) result = { ...result, portalMerged: true };
-  } catch (err) {
-    result = { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' };
-  }
+  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos });
   return { result, portalLoad: await portalLoad, loadFailed, viaSupabase };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FloatingWindow } from '@/components/FloatingWindow';
+import { PopupWindow } from '@/components/PopupWindow';
 import { LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
 import { StopList } from '@/components/StopList';
 import {
@@ -69,6 +70,7 @@ export function TeachModal({
   onChanged,
   logos,
   onLogosChanged,
+  popup,
   onClose,
 }: {
   broker: string;
@@ -90,6 +92,8 @@ export function TeachModal({
   /** This broker's saved logos. */
   logos: BrokerLogo[];
   onLogosChanged: () => Promise<void>;
+  /** The browser window to teach in, from `openPopup`; null when the browser blocked it. */
+  popup: Window | null;
   onClose: () => void;
 }) {
   const candidates = useMemo(() => shownPages(pages), [pages]);
@@ -188,11 +192,13 @@ export function TeachModal({
   useEffect(() => {
     const box = scroller.current;
     if (!box || image?.key !== pageKey) return;
-    const frame = window.requestAnimationFrame(() => {
+    // The window the page is drawn in: the main one may be covered, and then it pauses these frames.
+    const view = box.ownerDocument.defaultView ?? window;
+    const frame = view.requestAnimationFrame(() => {
       const picture = box.querySelector('img');
       if (picture) box.scrollTop = marked ? Math.max(0, marked.y * picture.clientHeight - box.clientHeight / 3) : 0;
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => view.cancelAnimationFrame(frame);
   }, [image, pageKey, marked, field]);
 
   // A different invoice length shows different pages, so anything picked on the old ones is let go. Opening
@@ -356,8 +362,10 @@ export function TeachModal({
   const quiet = 'text-xs text-muted underline hover:text-red';
   const several = picks.length > 0;
 
-  return (
-    <FloatingWindow title={`Teach ${broker} (invoice #${invoiceNo})`} storageKey="opsdesk.teachWindow" onClose={onClose}>
+  const title = `Teach ${broker} (invoice #${invoiceNo})`;
+
+  const content = (
+    <>
       {/* One tab per field, in the order they are taken; a tick marks the ones with a saved rule. */}
       <ol className="flex shrink-0 flex-wrap border-b border-border px-2" aria-label="Fields">
         {FIELDS.map((f, i) => (
@@ -591,6 +599,24 @@ export function TeachModal({
           </div>
         )}
       </div>
+    </>
+  );
+
+  if (popup) {
+    return (
+      <PopupWindow target={popup} title={title} onClose={onClose}>
+        <h1 className="shrink-0 truncate border-b border-border bg-surface px-4 py-2 text-sm font-semibold text-ink">{title}</h1>
+        {content}
+      </PopupWindow>
+    );
+  }
+  // A browser that blocks the separate window gets one inside the page instead.
+  return (
+    <FloatingWindow title={title} storageKey="opsdesk.teachWindow" onClose={onClose}>
+      <p className="shrink-0 border-b border-border px-4 py-1.5 text-xs text-yellow">
+        Your browser blocked the separate window. Allow pop-ups for this site, then press Teach again.
+      </p>
+      {content}
     </FloatingWindow>
   );
 }

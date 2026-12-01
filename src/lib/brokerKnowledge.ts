@@ -295,6 +295,12 @@ export function withBrokerCheck(billing: BillingCheck, broker: BrokerCheck): Bil
   return { ...billing, problems, status: problems.length ? 'mismatch' : doubt ? 'unverified' : 'match' };
 }
 
+/** Whether a domain is the carrier's own, going by their names. */
+export function isCarriersDomain(domain: string, brokerName: string, carrierName: string): boolean {
+  const one = [{ domain, free: false, carrier: false }];
+  return !companyMentioned(brokerName, [], one) && companyMentioned(carrierName, [], one);
+}
+
 /**
  * What one invoice's documents show about its broker. A load number is learned only when the portal's number
  * is also on the rate confirmation.
@@ -311,11 +317,7 @@ export function sightingsFrom(input: {
   if (!key) return [];
   const base = { brokerKey: key, brokerName: brokerName.trim().slice(0, 200) };
   const out: Sighting[] = findPageDomains(valuePages(input.pages))
-    .filter(({ domain }) => {
-      if (isFreeMail(domain) || domain.length > 200) return false;
-      const one = [{ domain, free: false, carrier: false }];
-      return companyMentioned(brokerName, [], one) || !companyMentioned(carrierName, [], one);
-    })
+    .filter(({ domain }) => !isFreeMail(domain) && domain.length <= 200 && !isCarriersDomain(domain, brokerName, carrierName))
     .map(({ domain }) => ({ ...base, kind: 'domain' as const, value: domain, example: null }));
   const load = input.portalLoad.trim();
   const shape = reading?.loadOk ? loadShape(load) : null;

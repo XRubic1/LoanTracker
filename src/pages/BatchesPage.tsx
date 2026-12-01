@@ -4,8 +4,10 @@ import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { Section } from '@/components/Section';
+import { openPopup } from '@/components/PopupWindow';
 import { StatCard } from '@/components/StatCard';
 import { ExtraDocumentsNote, StopList } from '@/components/StopList';
+import { HistoryPanel } from '@/components/HistoryPanel';
 import { TeachModal } from '@/components/TeachModal';
 import {
   checkBilling,
@@ -52,6 +54,7 @@ type LogoFound = Awaited<ReturnType<typeof matchLogos>>;
 const TABS = [
   ['check', 'Check a batch'],
   ['learn', 'Learn from batches'],
+  ['history', 'Historical check'],
   ['brokers', 'Brokers'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -191,9 +194,14 @@ export function BatchesPage() {
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   /** The invoice open in the teach popup. */
   const [teaching, setTeaching] = useState<PortalBatchInvoiceRow | null>(null);
+  /** The separate window it is shown in; null when the browser blocked it. */
+  const [teachWindow, setTeachWindow] = useState<Window | null>(null);
   const [tab, setTab] = useState<Tab>('check');
   /** The learn tab stays in place once opened, so a long run carries on behind the other tabs. */
   const [learnOpened, setLearnOpened] = useState(false);
+  const [historyOpened, setHistoryOpened] = useState(false);
+  /** The broker the Brokers tab opens on, when reached from an invoice. */
+  const [brokerSearch, setBrokerSearch] = useState('');
   const { facts, error: factsError, saving, review, refresh: refreshFacts } = useBrokerKnowledge();
 
   const refreshRules = useCallback(async () => {
@@ -464,6 +472,8 @@ export function BatchesPage() {
             onClick={() => {
               setTab(id);
               if (id === 'learn') setLearnOpened(true);
+              if (id === 'history') setHistoryOpened(true);
+              setBrokerSearch('');
               if (id === 'brokers') void refreshDirectory();
             }}
             className={`-mb-px border-b-2 px-4 py-2 text-sm ${
@@ -491,6 +501,32 @@ export function BatchesPage() {
           )}
         </div>
       )}
+      {/* Kept once opened, so a run carries on while another tab is looked at. */}
+      {historyOpened && (
+        <div hidden={tab !== 'history'}>
+          {accounts?.length ? (
+            <HistoryPanel
+              accounts={accounts}
+              brokers={mergeBrokers(directory, facts.map((f) => ({ key: f.brokerKey, name: f.brokerName })))}
+              rules={rules}
+              facts={facts}
+              logos={logos}
+              invoiceLengths={invoiceLengths}
+              onFound={async () => {
+                await Promise.all([refreshFacts(), refreshDirectory()]);
+              }}
+              onManage={(name) => {
+                setBrokerSearch(name);
+                setTab('brokers');
+              }}
+            />
+          ) : (
+            <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
+              {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
+            </p>
+          )}
+        </div>
+      )}
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
@@ -507,6 +543,7 @@ export function BatchesPage() {
           rules={rules}
           review={review}
           busy={saving}
+          initialSearch={brokerSearch}
         />
       )}
 
@@ -701,7 +738,11 @@ export function BatchesPage() {
                             {doc && doc.pages.length > 1 && (
                               <button
                                 type="button"
-                                onClick={() => setTeaching(row)}
+                                onClick={() => {
+                                  // Opened in the click itself, or the browser may block it.
+                                  setTeachWindow(openPopup());
+                                  setTeaching(row);
+                                }}
                                 className="ml-auto border border-border px-2 py-0.5 text-xs text-accent hover:border-accent"
                               >
                                 Teach
@@ -806,7 +847,16 @@ export function BatchesPage() {
                               <StopList stops={read.rateCon.stops} taught={read.taught} />
                             </td>
                             <td className={`${td} space-y-1 text-xs`}>
-                              {broker && <DomainList check={broker} brokerName={row.customer} review={review} busy={saving} />}
+                              {broker && (
+                                <DomainList
+                                  check={broker}
+                                  onManage={() => {
+                                    setBrokerSearch(row.customer);
+                                    void refreshDirectory();
+                                    setTab('brokers');
+                                  }}
+                                />
+                              )}
                             </td>
                           </>
                         )}
@@ -847,6 +897,7 @@ export function BatchesPage() {
             return bytesOf(blob);
           }}
           onChanged={refreshRules}
+          popup={teachWindow}
           onClose={() => setTeaching(null)}
         />
       )}
