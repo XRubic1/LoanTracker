@@ -220,15 +220,6 @@ export const listPortalInvoiceFiles = (input: DocumentRef) =>
     invoiceNo: input.invoice.invoiceNo,
   });
 
-/** Whether this invoice was already uploaded to from OpsDesk (a second upload would repeat its documents). */
-export const checkInvoiceUploaded = (input: { accountId: number; invoice: PortalInvoice }) =>
-  call<{ uploaded: boolean; at: string | null; by: string | null }>({
-    action: 'invoice_uploaded',
-    accountId: input.accountId,
-    invoiceKey: input.invoice.invoiceKey,
-    invoiceNo: input.invoice.invoiceNo,
-  });
-
 /** Fetch one document from the portal as it is (not base64). History is written separately. */
 async function requestInvoiceFile(input: DocumentRef, imageKey: number): Promise<Blob> {
   const supabase = getSupabase();

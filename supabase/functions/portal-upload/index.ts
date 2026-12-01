@@ -349,7 +349,6 @@ Deno.serve(async (req) => {
       action === 'invoice_search' ||
       action === 'invoice_upload' ||
       action === 'invoice_files' ||
-      action === 'invoice_uploaded' ||
       action === 'invoice_download' ||
       action === 'invoice_download_log' ||
       action === 'invoice_package' ||
@@ -943,53 +942,26 @@ Deno.serve(async (req) => {
         });
       }
 
-      // Invoices already uploaded to from this app. The portal repeats earlier documents on every
-      // further upload, so such an invoice must not be uploaded to again. Matched on the invoice key
-      // kept in the history entry; older entries without a key are matched on the invoice number.
-      const uploadedFromHere = async (invoiceKey: number, invoiceNo: string) => {
+      // A relay upload that is not confirmed yet holds further uploads to the same invoice for a few
+      // minutes, so a file cannot be sent twice while it is still on its way. Finished uploads block nothing.
+      const uploadUnderway = async (invoiceKey: number, invoiceNo: string): Promise<boolean> => {
         const { data } = await admin
           .from('portal_upload_log')
-          .select('message, created_at, uploaded_by, status')
+          .select('message, created_at')
           .eq('account_id', acct.id)
-          .in('status', ['success', 'pending'])
+          .eq('status', 'pending')
           .eq('batch_no', `Invoice ${invoiceNo}`)
           .order('created_at', { ascending: false })
           .limit(50);
-        const rows = (data ?? []) as {
-          message: string | null;
-          created_at: string;
-          uploaded_by: string | null;
-          status: string;
-        }[];
-        const finished = rows.find((row) => {
-          const text = String(row.message ?? '');
-          return row.status === 'success' && (text.includes(`(ref ${invoiceKey})`) || !/(ref d+)/.test(text));
-        });
-        if (finished) return { ...finished, inProgress: false };
-        // Uploads through the relay that were never confirmed.
-        const open = rows.filter(
-          (row) => row.status === 'pending' && String(row.message ?? '').includes(`(ref ${invoiceKey})`)
+        const open = ((data ?? []) as { message: string | null; created_at: string }[]).filter((row) =>
+          String(row.message ?? '').includes(`(ref ${invoiceKey})`)
         );
-        if (open.length === 0) return null;
+        if (open.length === 0) return false;
         const filesNow = (await listInvoiceFiles(session, invoiceKey, true)).length;
-        for (const row of open) {
-          const why = pendingBlocks(row, filesNow);
-          if (why) return { ...row, inProgress: why === 'in-progress' };
-        }
-        return null;
+        return open.some((row) => pendingBlocks(row, filesNow) === 'in-progress');
       };
-      const blockedMessage = (invoiceNo: string, inProgress: boolean) =>
-        inProgress
-          ? `An upload to invoice ${invoiceNo} was started a few minutes ago and is not confirmed. Check the invoice, and wait 5 minutes before trying again.`
-          : `Invoice ${invoiceNo} was already uploaded from OpsDesk. Uploading again is blocked. Upload more paperwork from Cadence.`;
-
-      if (action === 'invoice_uploaded') {
-        const invoiceKey = Number(body.invoiceKey);
-        const invoiceNo = String(body.invoiceNo ?? '').trim();
-        if (!invoiceKey || !invoiceNo) return json({ error: 'Find the invoice first.' }, 400);
-        const prior = await uploadedFromHere(invoiceKey, invoiceNo);
-        return json({ uploaded: Boolean(prior), at: prior?.created_at ?? null, by: prior?.uploaded_by ?? null });
-      }
+      const underwayMessage = (invoiceNo: string) =>
+        `An upload to invoice ${invoiceNo} was started a few minutes ago and is not confirmed. Check the invoice, and wait 5 minutes before trying again.`;
 
       if (action === 'invoice_upload_prepare') {
         const relay = uploadRelay();
@@ -1003,9 +975,8 @@ Deno.serve(async (req) => {
         // The invoice must really belong to this login: look it up again before allowing an upload.
         const found = (await searchInvoices(session, { invoice: invoiceNo })).find((i) => i.invoiceKey === invoiceKey);
         if (!found) return json({ error: `Invoice ${invoiceNo} was not found for ${acct.label}.` }, 404);
-        const already = await uploadedFromHere(invoiceKey, found.invoiceNo);
-        if (already) {
-          return json({ error: blockedMessage(found.invoiceNo, already.inProgress), uploaded: true }, 409);
+        if (await uploadUnderway(invoiceKey, found.invoiceNo)) {
+          return json({ error: underwayMessage(found.invoiceNo) }, 409);
         }
 
         // No ticket unless the list can be read: it is how the upload is confirmed.
@@ -1053,9 +1024,8 @@ Deno.serve(async (req) => {
         const found = (await searchInvoices(session, { invoice: invoiceNo })).find((i) => i.invoiceKey === invoiceKey);
         if (!found) return json({ error: `Invoice ${invoiceNo} was not found for ${acct.label}.` }, 404);
 
-        const already = await uploadedFromHere(invoiceKey, found.invoiceNo);
-        if (already) {
-          return json({ error: blockedMessage(found.invoiceNo, already.inProgress), uploaded: true }, 409);
+        if (await uploadUnderway(invoiceKey, found.invoiceNo)) {
+          return json({ error: underwayMessage(found.invoiceNo) }, 409);
         }
 
         const names = imageFiles.map((f) => f.name);
