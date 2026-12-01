@@ -157,7 +157,7 @@ export default function App() {
     updateWorksheetEntryById,
     removeWorksheetEntry,
     clearWorksheetActivityInRange,
-  } = useData(effectiveOwnerId ?? null, user?.id ?? null, page === 'worksheet', user?.email ?? undefined);
+  } = useData(effectiveOwnerId ?? null, user?.id ?? null, user?.email ?? undefined);
   const motusAuto = useMotusAutoCheck(effectiveOwnerId ?? null);
   const [motusTab, setMotusTab] = useState<MotusTab>('check');
   const motusIssueCount = countMotusIssues(motusAuto.data, clientInsurance);

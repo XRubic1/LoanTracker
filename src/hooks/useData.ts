@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { Loan, Reserve, Client, ClientInsurance, InsuranceVerification, AaaPayment, AaaDue, AaaDeduction, AaaPayee, WorksheetEntry } from '@/types';
-import { isConfigMissing, getSupabase } from '@/lib/supabase';
+import { isConfigMissing } from '@/lib/supabase';
 import {
   buildCloseLoanFully,
   buildPostInstallmentPayment,
@@ -64,7 +64,7 @@ export interface UseDataResult {
   loading: boolean;
   error: string | null;
   configMissing: boolean;
-  refetch: (opts?: { silent?: boolean }) => Promise<void>;
+  refetch: () => Promise<void>;
   /** Optional forOwnerId lets platform admins assign the loan to another team. */
   addLoan: (payload: Omit<Loan, 'id'>, forOwnerId?: string | null) => Promise<Loan>;
   updateLoanById: (id: number, loan: Loan) => Promise<Loan>;
@@ -108,14 +108,9 @@ export interface UseDataResult {
   ) => Promise<void>;
 }
 
-/**
- * `pauseBackgroundSync` stops silent refreshes (realtime, polling, focus) while true, e.g. on the worksheet
- * where a reload would disturb typing. One catch-up refresh runs when it flips back to false.
- */
 export function useData(
   ownerId: string | null,
   userId: string | null = null,
-  pauseBackgroundSync = false,
   userEmail?: string
 ): UseDataResult {
   const [loans, setLoans] = useState<Loan[]>([]);
@@ -132,20 +127,14 @@ export function useData(
   const [error, setError] = useState<string | null>(null);
 
   const configMissing = isConfigMissing();
-  /** Skip full-page "Loading…" when we already have data (realtime / soft sync). */
-  const hasLoadedOnceRef = useRef(false);
-  const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const refetch = useCallback(async (opts?: { silent?: boolean }) => {
+  const refetch = useCallback(async () => {
     if (configMissing || ownerId == null) {
       setLoading(false);
       return;
     }
-    const silent = opts?.silent === true && hasLoadedOnceRef.current;
-    if (!silent) {
-      setLoading(true);
-      setError(null);
-    }
+    setLoading(true);
+    setError(null);
     try {
       const [loansData, reservesData] = await Promise.all([fetchLoans(), fetchReserves()]);
       setLoans(loansData);
@@ -200,91 +189,18 @@ export function useData(
       } catch {
         setWorksheetEntries([]);
       }
-      hasLoadedOnceRef.current = true;
     } catch (err) {
-      if (!silent) {
-        setError(err instanceof Error ? err.message : String(err));
-      } else {
-        console.warn('Silent data refresh failed:', err);
-      }
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!silent) setLoading(false);
+      setLoading(false);
     }
   }, [configMissing, ownerId]);
 
-  /** Debounced background sync used by Realtime — avoids loading flash and refetch storms. */
-  const pausedRef = useRef(pauseBackgroundSync);
-  pausedRef.current = pauseBackgroundSync;
-  const scheduleSilentRefetch = useCallback(() => {
-    if (pausedRef.current) return;
-    if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current);
-    refetchTimerRef.current = setTimeout(() => {
-      refetchTimerRef.current = null;
-      void refetch({ silent: true });
-    }, 250);
-  }, [refetch]);
-
+  // Data loads on sign-in and when `refetch` is called. There is no background refresh (it costs egress),
+  // so changes made elsewhere appear after the page is reloaded.
   useEffect(() => {
     void refetch();
   }, [refetch]);
-
-  // Catch up once after leaving a paused screen.
-  const wasPausedRef = useRef(pauseBackgroundSync);
-  useEffect(() => {
-    if (wasPausedRef.current && !pauseBackgroundSync) scheduleSilentRefetchRef.current();
-    wasPausedRef.current = pauseBackgroundSync;
-  }, [pauseBackgroundSync]);
-
-  // Realtime: sync when loans/reserves/etc. change (other tabs/users) without a full page refresh
-  const scheduleSilentRefetchRef = useRef(scheduleSilentRefetch);
-  scheduleSilentRefetchRef.current = scheduleSilentRefetch;
-  useEffect(() => {
-    if (configMissing || ownerId == null) return;
-    const supabase = getSupabase();
-    if (!supabase) return;
-
-    const onChange = () => {
-      scheduleSilentRefetchRef.current();
-    };
-
-    const channel = supabase
-      .channel(`workspace-data-${ownerId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'loans' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'reserves' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'client_insurance' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'insurance_verification' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'aaa_payments' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'aaa_dues' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clients' }, onChange)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'worksheet_entries' }, onChange)
-      .subscribe((status, err) => {
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          console.warn('Realtime subscription issue:', status, err);
-        }
-      });
-
-    return () => {
-      if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current);
-      void supabase.removeChannel(channel);
-    };
-  }, [configMissing, ownerId]);
-
-  // Fallback for when Realtime events are missed (RLS, dropped socket, sleeping tab): poll while visible
-  // and resync as soon as the tab regains focus.
-  useEffect(() => {
-    if (configMissing || ownerId == null) return;
-    const sync = () => {
-      if (document.visibilityState === 'visible') scheduleSilentRefetchRef.current();
-    };
-    const timer = window.setInterval(sync, 30_000);
-    document.addEventListener('visibilitychange', sync);
-    window.addEventListener('focus', sync);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', sync);
-      window.removeEventListener('focus', sync);
-    };
-  }, [configMissing, ownerId]);
 
   const addLoan = useCallback(async (payload: Omit<Loan, 'id'>, forOwnerId?: string | null) => {
     const added = await insertLoan(payload, forOwnerId ?? ownerId);
