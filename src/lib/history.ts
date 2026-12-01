@@ -13,15 +13,30 @@ export const SEARCH_LIMIT = 100;
 const newest = (a: PortalInvoice, b: PortalInvoice) =>
   (b.invoiceDate ?? '').localeCompare(a.invoiceDate ?? '') || b.invoiceKey - a.invoiceKey;
 
+/** Paid invoices older than this many months are left out: how a broker pays and writes changes over time. */
+export const PAID_MONTHS = 6;
+
+/** The first day, as the portal's dates are written (YYYY-MM-DD), whose paid invoices still count. */
+export function paidSince(today: Date = new Date()): string {
+  const day = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - PAID_MONTHS, today.getUTCDate()));
+  return day.toISOString().slice(0, 10);
+}
+
 /**
- * One broker's invoices from a search by name, split by whether anything is still owed. The portal matches
- * part of a name, so only this broker's are kept; `others` holds the other names the search found.
+ * One broker's invoices from a search by name, split by whether anything is still owed (a closed invoice shows
+ * no balance). The portal matches part of a name, so only this broker's are kept; `others` holds the other
+ * names the search found. Paid invoices older than six months are counted in `older` and set aside.
  */
-export function splitInvoices(found: PortalInvoice[], broker: string) {
+export function splitInvoices(found: PortalInvoice[], broker: string, today: Date = new Date()) {
   const key = brokerKey(broker);
+  const since = paidSince(today);
   const mine = found.filter((i) => brokerKey(i.debtorName) === key).sort(newest);
+  const closed = mine.filter((i) => i.amount > 0 && i.balance < 0.005);
+  // An invoice with no date cannot be shown too old, so it stays.
+  const recent = closed.filter((i) => !i.invoiceDate || i.invoiceDate >= since);
   return {
-    paid: mine.filter((i) => i.amount > 0 && i.balance < 0.005),
+    paid: recent,
+    older: closed.length - recent.length,
     open: mine.filter((i) => i.balance >= 0.005),
     others: [...new Map(found.filter((i) => brokerKey(i.debtorName) !== key).map((i) => [brokerKey(i.debtorName), i.debtorName])).values()].sort(),
   };
@@ -35,12 +50,17 @@ export interface Evidence {
   load: string;
   /** Whether the rate confirmation had text to read. */
   read: boolean;
-  /** The documents could not be downloaded or opened. */
-  failed?: boolean;
+  /**
+   * Why there was no rate con text: the documents could not be downloaded or opened, the pages after the invoice
+   * are pictures, or there is no page after the invoice.
+   */
+  why?: 'download' | 'scan' | 'none';
   /** Domains on the rate confirmation, leaving out the carrier's own. */
   domains: FoundDomain[];
   /** Whether the broker's saved logo is there; null when it was not looked for. */
   logo: boolean | null;
+  /** What was billed, and the amount read on the rate confirmation (null when none was found). */
+  amount?: { billed: number; read: number | null };
 }
 
 export interface Usual {
@@ -56,6 +76,8 @@ export interface History {
   domains: Usual[];
   formats: Usual[];
   logo: { checked: number; seen: number };
+  /** How many paid rate cons gave an amount, and how many of those equal what was billed. */
+  amounts: { read: number; matching: number };
 }
 
 function tally(items: { value: string; example: string }[]): Usual[] {
@@ -82,6 +104,10 @@ export function summarise(paid: Evidence[], loads: string[]): History {
       })
     ),
     logo: { checked: looked.length, seen: looked.filter((p) => p.logo).length },
+    amounts: {
+      read: read.filter((p) => p.amount?.read != null).length,
+      matching: read.filter((p) => p.amount?.read != null && sameAmount(p.amount.billed, p.amount.read)).length,
+    },
   };
 }
 
@@ -90,6 +116,40 @@ export interface Finding {
   tone: 'bad' | 'warn';
   text: string;
 }
+
+const sameAmount = (a: number, b: number) => Math.round(a * 100) === Math.round(b * 100);
+const dollars = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+/** Billing set against the rate con: more than agreed is the serious direction. */
+function amountFinding(amount: Evidence['amount'], paid: History['amounts']): Finding[] {
+  if (!amount) return [];
+  // Where paid invoices' amounts mostly differ from their billing, the reading is at fault, not the invoice.
+  if (paid.read > 0 && paid.matching * 2 < paid.read) {
+    if (amount.read != null && sameAmount(amount.billed, amount.read)) return [];
+    return [
+      {
+        tone: 'warn',
+        text: `The amount reading looks wrong for this broker (equal to the billing on ${paid.matching} of ${paid.read} paid). Teach it where it is.`,
+      },
+    ];
+  }
+  if (amount.read == null) return [{ tone: 'warn', text: 'No amount found on the rate con. Teach it where it is.' }];
+  if (sameAmount(amount.billed, amount.read)) return [];
+  const more = amount.billed > amount.read;
+  return [
+    {
+      tone: more ? 'bad' : 'warn',
+      text: `Billed ${dollars(amount.billed)}, rate con ${dollars(amount.read)} (billed ${dollars(Math.abs(amount.billed - amount.read))} ${more ? 'more' : 'less'})`,
+    },
+  ];
+}
+
+/** What is said when there was no rate con text to compare. */
+export const WHY = {
+  download: 'The documents could not be downloaded or opened',
+  scan: 'The rate con is a scan, so there is no text to read. Only a logo can be checked.',
+  none: 'No page after the invoice, so no rate con is on this invoice',
+} as const;
 
 const onPaid = (count: number) => `on ${count} paid invoice${count === 1 ? '' : 's'}`;
 
@@ -108,8 +168,8 @@ export function compare(open: Evidence, history: History, approved: string[] = [
       });
     }
   }
-  if (open.failed) return [...findings, { tone: 'warn', text: 'The documents could not be downloaded or opened' }];
-  if (!open.read) return [...findings, { tone: 'warn', text: 'The rate con could not be read' }];
+  if (!open.read) return [...findings, { tone: 'warn', text: WHY[open.why ?? 'none'] }];
+  findings.push(...amountFinding(open.amount, history.amounts));
   if (history.read === 0) return findings;
   const known = new Set(history.domains.map((d) => d.value));
   for (const found of open.domains) {

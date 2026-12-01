@@ -332,15 +332,16 @@ export function BatchesPage() {
   const invoicePages = invoiceLengths[carrierKey(carrierName)] ?? 1;
 
   /** The change applies at once; if it cannot be saved it still holds until the page is reloaded. */
-  const changeInvoicePages = async (pages: number) => {
-    setInvoiceLengths((current) => ({ ...current, [carrierKey(carrierName)]: pages }));
+  const setCarrierInvoicePages = async (carrier: string, pages: number) => {
+    setInvoiceLengths((current) => ({ ...current, [carrierKey(carrier)]: pages }));
     try {
-      await saveInvoiceLength(carrierName, pages);
+      await saveInvoiceLength(carrier, pages);
       setLengthError(null);
     } catch (err) {
       setLengthError(err instanceof Error ? err.message : 'Could not save the invoice length');
     }
   };
+  const changeInvoicePages = (pages: number) => setCarrierInvoicePages(carrierName, pages);
 
   /** The documents, with this carrier's further invoice pages flagged. */
   const results = useMemo(() => {
@@ -398,22 +399,31 @@ export function BatchesPage() {
   }, [invoices, results, logos, invoicePages, logoRound]);
 
   /** What each invoice reads as, with the rules as they stand. */
-  const readings = useMemo(() => {
+  const textReadings = useMemo(() => {
     const out: Record<number, Reading> = {};
     for (const row of invoices ?? []) {
       const result = results[row.invoice_key];
       if (result?.kind !== 'doc') continue;
       const reading = readBatchInvoice(result.pages, row.customer, carrierName, rules, loads[row.invoice_key]);
+      if (reading) out[row.invoice_key] = reading;
+    }
+    return out;
+  }, [invoices, results, rules, carrierName, loads]);
+  /** The readings with what the logos add, so a logo answer does not read every invoice again. */
+  const readings = useMemo(() => {
+    const out: Record<number, Reading> = {};
+    for (const row of invoices ?? []) {
+      const reading = textReadings[row.invoice_key];
       if (reading) out[row.invoice_key] = withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer);
     }
     return out;
-  }, [invoices, results, rules, carrierName, loads, logosSeen]);
+  }, [invoices, textReadings, logosSeen]);
   /** Each read invoice's broker, checked against what has been learned. */
   const brokers = useMemo(() => {
     const out: Record<number, BrokerCheck> = {};
     for (const row of invoices ?? []) {
       const result = results[row.invoice_key];
-      const reading = readings[row.invoice_key];
+      const reading = textReadings[row.invoice_key];
       if (result?.kind !== 'doc' || !reading) continue;
       out[row.invoice_key] = checkBroker({
         pages: result.pages,
@@ -426,7 +436,7 @@ export function BatchesPage() {
       });
     }
     return out;
-  }, [invoices, results, readings, carrierName, loads, facts, rules]);
+  }, [invoices, results, textReadings, carrierName, loads, facts, rules]);
   /** Each read invoice's billing against its rate confirmation. */
   const checks: Record<number, BillingCheck> = {};
   for (const row of invoices ?? []) {
@@ -519,6 +529,9 @@ export function BatchesPage() {
                 setBrokerSearch(name);
                 setTab('brokers');
               }}
+              onRulesChanged={refreshRules}
+              onLogosChanged={refreshLogos}
+              onInvoicePages={setCarrierInvoicePages}
             />
           ) : (
             <p className="panel-surface px-4 py-6 text-center text-sm text-muted">

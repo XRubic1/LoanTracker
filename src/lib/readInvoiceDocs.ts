@@ -45,7 +45,11 @@ async function drawForLogos(pages: ReadPage[], files: { file_name: string; blob:
 }
 
 /** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
-async function readFiles(files: { file_name: string; blob: Blob | null }[], logos: boolean): Promise<InvoiceRead> {
+async function readFiles(
+  files: { file_name: string; blob: Blob | null }[],
+  logos: boolean,
+  keepScans: boolean
+): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
   const pages: ReadPage[] = [];
@@ -66,25 +70,38 @@ async function readFiles(files: { file_name: string; blob: Blob | null }[], logo
   /** Pages that are only a picture: they look like text but hold none. */
   const pictures = pages.filter((p) => p.lines.length === 0).length;
   const looks = logos ? await drawForLogos(pages, pdfs) : undefined;
-  // With logos wanted, a scanned packet is kept so a logo on it can still be marked and matched.
-  if (pictures === pages.length && !(logos && pages.length > 1)) {
+  // A scanned packet can be kept so a logo on it can still be marked and matched.
+  if (pictures === pages.length && !(keepScans && pages.length > 1)) {
     return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
   }
   const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
   return { kind: 'doc', pages, unread, left, looks };
 }
 
+/**
+ * Draw an invoice's pages for the logo check after its text was read, from the documents already downloaded.
+ * The drawings are for the caller to use and let go.
+ */
+export async function drawLogoPages(
+  accountId: number,
+  invoice: { invoiceKey: number; invoiceNo: string },
+  pages: ReadPage[]
+): Promise<GrayPage[]> {
+  const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse: true });
+  return drawForLogos(pages, files);
+}
+
 /** Download one invoice's PDFs and read their text. A failure comes back as a `failed` result. */
 export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
-  { logos = false }: { logos?: boolean } = {}
+  { logos = false, keepScans = logos }: { logos?: boolean; keepScans?: boolean } = {}
 ): Promise<{ result: InvoiceRead; viaSupabase: boolean }> {
   let viaSupabase = false;
   try {
     const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf });
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    const result = await readFiles(files, logos);
+    const result = await readFiles(files, logos, keepScans);
     return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase };
   } catch (err) {
     return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase };

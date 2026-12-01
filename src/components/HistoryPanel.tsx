@@ -1,9 +1,11 @@
-/** Compare a broker's open invoices for a client with the ones already paid. */
-import { useEffect, useRef, useState } from 'react';
+/** Compare a broker's open invoices for a client with the ones already paid, and teach where to look. */
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/Badge';
+import { openPopup } from '@/components/PopupWindow';
 import { Section } from '@/components/Section';
 import { StatCard } from '@/components/StatCard';
-import { readBatchInvoice, type RuleBook } from '@/lib/batchReading';
+import { TeachModal } from '@/components/TeachModal';
+import { readBatchInvoice, withLogos, type Reading, type RuleBook } from '@/lib/batchReading';
 import { findPageDomains } from '@/lib/brokerDomains';
 import {
   describeShape,
@@ -15,38 +17,72 @@ import {
 } from '@/lib/brokerKnowledge';
 import { recordSightings } from '@/lib/brokerKnowledgeDb';
 import { recordBrokers, type KnownBroker } from '@/lib/brokerList';
-import { compare, SEARCH_LIMIT, splitInvoices, summarise, type Evidence, type Finding, type History } from '@/lib/history';
+import { compare, PAID_MONTHS, SEARCH_LIMIT, splitInvoices, summarise, type Evidence, type Finding } from '@/lib/history';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
-import { searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
+import { fetchInvoiceDocuments, searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
 import { valuePages } from '@/lib/rateCon';
 import { brokerKey, ruleDomains } from '@/lib/rateConRules';
-import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
+import { bytesOf, drawLogoPages, readInvoiceFiles, type InvoiceRead } from '@/lib/readInvoiceDocs';
 
 const inputClass = 'w-full border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
 const labelClass = 'mb-1 block text-[10px] font-medium uppercase tracking-widest text-label';
+const th = 'px-3 py-1.5 text-left text-[10px] font-medium uppercase tracking-widest text-label';
 const money = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const HOW_MANY = [10, 25, 50, 100];
 /** Open invoices checked in one go. */
 const MOST_OPEN = 50;
 const AT_ONCE = 3;
 
+/** An invoice's documents are kept, so what is taught applies at once without fetching them again. */
 interface Looked {
   invoice: PortalInvoice;
-  evidence: Evidence;
-  sightings: Sighting[];
+  documents: InvoiceRead;
 }
 
 interface Result {
   broker: string;
+  accountId: number;
+  carrier: string;
   paid: Looked[];
   open: Looked[];
   /** How many there are, which can be more than were read. */
-  totals: { paid: number; open: number };
+  totals: { paid: number; open: number; older: number };
   /** The search was cut off, so some invoices are missing. */
   limited: boolean;
   /** Stopped by the person before everything was read. */
   stopped: boolean;
+}
+
+type LogosFound = Awaited<ReturnType<typeof matchLogos>>;
+
+/** What one invoice's text shows with the rules and invoice length as they stand. */
+function examine(
+  looked: Looked,
+  context: { broker: string; carrier: string; rules: RuleBook; invoicePages: number }
+): { evidence: Evidence; reading: Reading | null; sightings: Sighting[] } {
+  const { invoice, documents } = looked;
+  const { broker, carrier, rules, invoicePages } = context;
+  const pages = documents.kind === 'doc' ? markInvoicePages(documents.pages, invoicePages) : [];
+  const rateCon = valuePages(pages);
+  const reading = documents.kind === 'doc' ? readBatchInvoice(pages, broker, carrier, rules, invoice.poId) : null;
+  return {
+    reading,
+    sightings:
+      documents.kind === 'doc'
+        ? sightingsFrom({ pages, brokerName: broker, carrierName: carrier, portalLoad: invoice.poId, reading })
+        : [],
+    evidence: {
+      invoiceKey: invoice.invoiceKey,
+      invoiceNo: invoice.invoiceNo,
+      load: invoice.poId,
+      why: rateCon.length > 0 ? undefined : documents.kind === 'failed' ? 'download' : pages.length > 1 ? 'scan' : 'none',
+      read: rateCon.length > 0,
+      domains: findPageDomains(rateCon).filter((d) => !isCarriersDomain(d.domain, broker, carrier)),
+      logo: null,
+      amount: rateCon.length > 0 ? { billed: invoice.amount, read: reading?.rateCon.amount ?? null } : undefined,
+    },
+  };
 }
 
 export function HistoryPanel({
@@ -58,6 +94,9 @@ export function HistoryPanel({
   invoiceLengths,
   onFound,
   onManage,
+  onRulesChanged,
+  onLogosChanged,
+  onInvoicePages,
 }: {
   accounts: PortalAccount[];
   /** Brokers to suggest while typing. */
@@ -70,6 +109,9 @@ export function HistoryPanel({
   onFound: () => Promise<void>;
   /** Open the Brokers tab on this broker. */
   onManage: (broker: string) => void;
+  onRulesChanged: () => Promise<void>;
+  onLogosChanged: () => Promise<void>;
+  onInvoicePages: (carrier: string, pages: number) => Promise<void>;
 }) {
   const [accountId, setAccountId] = useState<number | ''>(accounts[0]?.id ?? '');
   const [broker, setBroker] = useState('');
@@ -81,6 +123,10 @@ export function HistoryPanel({
   const [result, setResult] = useState<Result | null>(null);
   /** Other broker names a search turned up, to pick from. */
   const [others, setOthers] = useState<string[]>([]);
+  /** The invoice open for teaching, and the browser window it is in (null when blocked). */
+  const [teaching, setTeaching] = useState<{ key: number; popup: Window | null } | null>(null);
+  /** The saved logos seen on each invoice. */
+  const [logosOn, setLogosOn] = useState<Record<number, LogosFound>>({});
   /** Goes up whenever a run is replaced, so late answers are dropped. */
   const run = useRef(0);
   /** Set by Stop: no more invoices are started, and what was read is shown. */
@@ -93,6 +139,44 @@ export function HistoryPanel({
   );
   const running = searching || progress != null;
 
+  const key = result ? brokerKey(result.broker) : '';
+  const invoicePages = result ? (invoiceLengths[carrierKey(result.carrier)] ?? 1) : 1;
+
+  // Drawing and comparing pictures takes a moment, so logos are looked for after the results are up, one invoice
+  // at a time, and only for a broker with a saved logo. Each drawing is let go once compared.
+  useEffect(() => {
+    setLogosOn({});
+    const saved = logos.filter((l) => l.brokerKey === key);
+    if (!result || saved.length === 0) return;
+    let replaced = false;
+    void (async () => {
+      for (const { invoice, documents } of [...result.open, ...result.paid]) {
+        if (documents.kind !== 'doc') continue;
+        const pages = markInvoicePages(documents.pages, invoicePages);
+        let found: LogosFound;
+        try {
+          const drawn = await drawLogoPages(
+            result.accountId,
+            { invoiceKey: invoice.invoiceKey, invoiceNo: invoice.invoiceNo },
+            documents.pages
+          );
+          // The carrier's own invoice pages are not searched, as its logo may be on them.
+          const searched = drawn.filter((l) => !pages.some((p) => p.invoice && p.file === l.file && p.page === l.page)).slice(0, 4);
+          if (searched.length === 0) continue;
+          found = await matchLogos(searched, saved, { key, namedInText: true });
+        } catch {
+          // Without the pages this invoice's logo stays unchecked.
+          continue;
+        }
+        if (replaced) return;
+        setLogosOn((current) => ({ ...current, [invoice.invoiceKey]: found }));
+      }
+    })();
+    return () => {
+      replaced = true;
+    };
+  }, [result, logos, key, invoicePages]);
+
   const check = async (name: string) => {
     const account = accounts.find((a) => a.id === accountId);
     if (!account || !name.trim()) return;
@@ -102,6 +186,7 @@ export function HistoryPanel({
     setError(null);
     setNotice(null);
     setResult(null);
+    setTeaching(null);
     setOthers([]);
     setProgress(null);
     setSearching(true);
@@ -120,9 +205,6 @@ export function HistoryPanel({
         return;
       }
       const brokerName = (split.paid[0] ?? split.open[0]).debtorName;
-      const key = brokerKey(brokerName);
-      const invoicePages = invoiceLengths[carrierKey(account.label)] ?? 1;
-      const saved = logos.filter((l) => l.brokerKey === key);
       const paid = split.paid.slice(0, howMany);
       const open = split.open.slice(0, MOST_OPEN);
 
@@ -130,34 +212,9 @@ export function HistoryPanel({
         const { result: documents } = await readInvoiceFiles(
           account.id,
           { invoiceKey: invoice.invoiceKey, invoiceNo: invoice.invoiceNo },
-          { logos: saved.length > 0 }
+          { keepScans: true }
         );
-        const evidence: Evidence = {
-          failed: documents.kind === 'failed',
-          invoiceKey: invoice.invoiceKey,
-          invoiceNo: invoice.invoiceNo,
-          load: invoice.poId,
-          read: false,
-          domains: [],
-          logo: null,
-        };
-        let sightings: Sighting[] = [];
-        const pages = documents.kind === 'doc' ? markInvoicePages(documents.pages, invoicePages) : [];
-        if (documents.kind === 'doc') {
-          const rateCon = valuePages(pages);
-          evidence.read = rateCon.length > 0;
-          evidence.domains = findPageDomains(rateCon).filter((d) => !isCarriersDomain(d.domain, brokerName, account.label));
-          const reading = readBatchInvoice(pages, brokerName, account.label, rules, invoice.poId);
-          sightings = sightingsFrom({ pages, brokerName: brokerName, carrierName: account.label, portalLoad: invoice.poId, reading });
-        }
-        if (saved.length > 0 && documents.kind !== 'failed' && documents.looks?.length) {
-          // The carrier's own invoice pages are not searched, as its logo may be on them.
-          const searched = documents.looks
-            .filter((l) => !pages.some((p) => p.invoice && p.file === l.file && p.page === l.page))
-            .slice(0, 4);
-          evidence.logo = (await matchLogos(searched, saved, { key, namedInText: true })).length > 0;
-        }
-        return { invoice, evidence, sightings };
+        return { invoice, documents };
       };
 
       // Open invoices first: they are what is being checked, so stopping early keeps them.
@@ -179,9 +236,11 @@ export function HistoryPanel({
         list.flatMap((invoice) => done.find((d) => d.invoice.invoiceKey === invoice.invoiceKey) ?? []);
       const next: Result = {
         broker: brokerName,
+        accountId: account.id,
+        carrier: account.label,
         paid: inOrder(paid),
         open: inOrder(open),
-        totals: { paid: split.paid.length, open: split.open.length },
+        totals: { paid: split.paid.length, open: split.open.length, older: split.older },
         limited: invoices.length >= SEARCH_LIMIT,
         stopped: done.length < queue.length,
       };
@@ -195,10 +254,16 @@ export function HistoryPanel({
           const batchNo = Number(looked.invoice.batchNo) || 0;
           batches.set(batchNo, [...(batches.get(batchNo) ?? []), looked]);
         }
+        const context = {
+          broker: brokerName,
+          carrier: account.label,
+          rules,
+          invoicePages: invoiceLengths[carrierKey(account.label)] ?? 1,
+        };
         for (const [batchNo, list] of batches) {
           await recordSightings(
             { accountId: account.id, batchNo, label: account.label },
-            list.map((l) => ({ invoiceKey: l.invoice.invoiceKey, sightings: l.sightings }))
+            list.map((l) => ({ invoiceKey: l.invoice.invoiceKey, sightings: examine(l, context).sightings }))
           );
         }
         await recordBrokers([brokerName]).catch(() => {});
@@ -218,19 +283,41 @@ export function HistoryPanel({
     }
   };
 
-  const key = result ? brokerKey(result.broker) : '';
-  const history: History | null = result
+  // Reading text is the costly part, so it is not repeated as each logo answer arrives.
+  const textRead = useMemo(() => {
+    if (!result) return null;
+    const one = (looked: Looked) => ({
+      ...looked,
+      ...examine(looked, { broker: result.broker, carrier: result.carrier, rules, invoicePages }),
+    });
+    return { paid: result.paid.map(one), open: result.open.map(one) };
+  }, [result, rules, invoicePages]);
+  const examined = useMemo(() => {
+    if (!result || !textRead) return null;
+    const withLogo = (looked: (typeof textRead.paid)[number]) => {
+      const found = logosOn[looked.invoice.invoiceKey];
+      if (!found) return looked;
+      return {
+        ...looked,
+        reading: looked.reading && withLogos(looked.reading, found, result.broker),
+        evidence: { ...looked.evidence, logo: found.length > 0 },
+      };
+    };
+    return { paid: textRead.paid.map(withLogo), open: textRead.open.map(withLogo) };
+  }, [result, textRead, logosOn]);
+
+  const history = examined
     ? summarise(
-        result.paid.map((p) => p.evidence),
-        result.paid.map((p) => p.invoice.poId)
+        examined.paid.map((p) => p.evidence),
+        examined.paid.map((p) => p.invoice.poId)
       )
     : null;
   const approved = result ? trustedDomains(result.broker, facts, ruleDomains(rules[key]?.domain)) : [];
   const rejected = facts.filter((f) => f.kind === 'domain' && f.brokerKey === key && f.status === 'rejected').map((f) => f.value);
   const weight = (findings: Finding[]) => (findings.some((f) => f.tone === 'bad') ? 2 : findings.length ? 1 : 0);
   const compared =
-    result && history
-      ? result.open
+    examined && history
+      ? examined.open
           .map((looked) => ({
             ...looked,
             findings: [
@@ -243,14 +330,39 @@ export function HistoryPanel({
           .sort((a, b) => weight(b.findings) - weight(a.findings))
       : [];
   const flagged = compared.filter((c) => c.findings.length > 0).length;
-  const paidFailed = result?.paid.filter((p) => p.evidence.failed).length ?? 0;
+  /** How the paid invoices that gave no rate con text divide by cause, to show what is wrong. */
+  const paidUnread = (why: 'download' | 'scan' | 'none') => examined?.paid.filter((p) => p.evidence.why === why).length ?? 0;
   const stateOf = (domain: string) =>
     approved.includes(domain)
       ? { text: '✓ Approved', tone: 'text-green' }
       : rejected.includes(domain)
         ? { text: '✗ Rejected', tone: 'text-red' }
         : { text: 'Not approved', tone: 'text-yellow' };
-  const th = 'px-3 py-1.5 text-left text-[10px] font-medium uppercase tracking-widest text-label';
+  const taught =
+    teaching && examined ? [...examined.open, ...examined.paid].find((l) => l.invoice.invoiceKey === teaching.key) : undefined;
+
+  const taughtDocuments = taught?.documents;
+  const taughtPages = useMemo(
+    () => (taughtDocuments?.kind === 'doc' ? markInvoicePages(taughtDocuments.pages, invoicePages) : []),
+    [taughtDocuments, invoicePages]
+  );
+
+  /** Opens the teach window on an invoice that has pages after its first. */
+  const teachButton = ({ invoice, documents }: Looked) =>
+    documents.kind === 'doc' && documents.pages.length > 1 ? (
+      <button
+        type="button"
+        aria-label={`Teach with invoice ${invoice.invoiceNo}`}
+        // The window is opened in the click itself, or the browser may block it.
+        onClick={() => setTeaching({ key: invoice.invoiceKey, popup: openPopup() })}
+        className="border border-border px-2 py-0.5 text-xs text-accent hover:border-accent"
+      >
+        Teach
+      </button>
+    ) : null;
+
+  const logoMark = (logo: boolean | null) =>
+    logo == null ? <span className="text-muted">—</span> : logo ? <span className="text-green">✓</span> : <span className="text-yellow">✗</span>;
 
   return (
     <div className="space-y-4">
@@ -337,7 +449,7 @@ export function HistoryPanel({
         </div>
       )}
 
-      {result && history && (
+      {result && examined && history && (
         <>
           {result.limited && (
             <p role="alert" className="bg-tag-overdue px-4 py-3 text-sm text-tag-overdue-fg">
@@ -352,12 +464,23 @@ export function HistoryPanel({
             <StatCard
               label="Paid invoices"
               value={result.totals.paid}
-              sub={`${history.read} rate cons read${paidFailed ? ` · ${paidFailed} failed` : ''}`}
+              sub={[
+                `${history.read} rate cons read`,
+                paidUnread('download') ? `${paidUnread('download')} failed to download` : '',
+                paidUnread('scan') ? `${paidUnread('scan')} scans` : '',
+                paidUnread('none') ? `${paidUnread('none')} with no rate con` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             />
             <StatCard label="Open invoices" value={result.totals.open} sub={`${compared.length} compared`} />
             <StatCard label="Differ from paid" value={flagged} sub="open invoices to look at" valueClassName={flagged ? 'text-red' : 'text-green'} />
           </div>
-          <p className="text-xs text-muted">Paid means nothing is left owing in the portal.</p>
+          <p className="text-xs text-muted">
+            Paid means no balance is left in the portal, and only the last {PAID_MONTHS} months count
+            {result.totals.older > 0 && ` (${result.totals.older} older paid invoice${result.totals.older === 1 ? ' is' : 's are'} left out)`}. Press Teach on any invoice to show where the amount, load #,
+            stops or logo are; every invoice here is read again at once.
+          </p>
 
           <Section title={`Usual on paid invoices · ${result.broker}`}>
             <div className="grid gap-4 md:grid-cols-3">
@@ -381,6 +504,13 @@ export function HistoryPanel({
               </div>
               <div className="space-y-3">
                 <div>
+                  <div className={labelClass}>Amount</div>
+                  <p className="text-xs text-ink">
+                    Read on {history.amounts.read} of {history.read} paid
+                    <span className="text-muted"> · {history.amounts.matching} equal to the billing</span>
+                  </p>
+                </div>
+                <div>
                   <div className={labelClass}>Load # format</div>
                   {history.formats.length === 0 && <p className="text-xs text-muted">No load numbers.</p>}
                   {history.formats.slice(0, 4).map((f) => (
@@ -392,9 +522,11 @@ export function HistoryPanel({
                 <div>
                   <div className={labelClass}>Logo</div>
                   <p className="text-xs text-ink">
-                    {history.logo.checked
-                      ? `Found on ${history.logo.seen} of ${history.logo.checked} paid`
-                      : 'No logo saved for this broker, so none was looked for.'}
+                    {!logos.some((l) => l.brokerKey === key)
+                      ? 'None saved yet. Press Teach and mark it under Broker.'
+                      : history.logo.checked
+                        ? `Found on ${history.logo.seen} of ${history.logo.checked} paid`
+                        : 'Looking…'}
                   </p>
                 </div>
               </div>
@@ -411,34 +543,35 @@ export function HistoryPanel({
                 {history.read === 0 && (
                   <p className="px-4 py-2 text-xs text-yellow">No paid rate con could be read, so domains cannot be compared.</p>
                 )}
-                <table className="w-full min-w-[680px] text-xs" data-no-sort>
+                <table className="w-full min-w-[720px] text-xs" data-no-sort>
                   <thead>
                     <tr className="border-b border-border bg-surface">
-                      {['Invoice', 'Date', 'Load #', 'Amount', 'Compared with paid'].map((h) => (
-                        <th key={h} className={th}>
+                      {['Invoice', 'Date', 'Load #', 'Billed', 'Compared with paid', ''].map((h, i) => (
+                        <th key={i} className={th}>
                           {h}
                         </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {compared.map(({ invoice, findings }) => (
-                      <tr key={invoice.invoiceKey} className="row-hover border-b border-border align-top last:border-b-0">
-                        <td className="px-3 py-1.5 font-semibold text-ink">#{invoice.invoiceNo}</td>
-                        <td className="px-3 py-1.5 tabular-nums text-muted">{invoice.invoiceDate ?? ''}</td>
-                        <td className="px-3 py-1.5 tabular-nums text-ink">{invoice.poId}</td>
-                        <td className="px-3 py-1.5 tabular-nums text-ink">{money(invoice.amount)}</td>
+                    {compared.map((looked) => (
+                      <tr key={looked.invoice.invoiceKey} className="row-hover border-b border-border align-top last:border-b-0">
+                        <td className="px-3 py-1.5 font-semibold text-ink">#{looked.invoice.invoiceNo}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-muted">{looked.invoice.invoiceDate ?? ''}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-ink">{looked.invoice.poId}</td>
+                        <td className="px-3 py-1.5 tabular-nums text-ink">{money(looked.invoice.amount)}</td>
                         <td className="px-3 py-1.5">
-                          {findings.length === 0 ? (
+                          {looked.findings.length === 0 ? (
                             <Badge variant="ok">✓ Like paid invoices</Badge>
                           ) : (
-                            findings.map((f) => (
+                            looked.findings.map((f) => (
                               <div key={f.text} className={`break-words ${f.tone === 'bad' ? 'font-semibold text-red' : 'text-yellow'}`}>
                                 {f.tone === 'bad' ? '✗' : '!'} {f.text}
                               </div>
                             ))
                           )}
                         </td>
+                        <td className="px-3 py-1.5 text-right">{teachButton(looked)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -446,7 +579,85 @@ export function HistoryPanel({
               </div>
             )}
           </Section>
+
+          {examined.paid.length > 0 && (
+            <Section title="Paid invoices read" count={examined.paid.length} noPadding>
+              <div className="max-h-[420px] overflow-auto">
+                <table className="w-full min-w-[720px] text-xs" data-no-sort>
+                  <thead>
+                    <tr className="border-b border-border bg-surface">
+                      {['Invoice', 'Load #', 'Billed', 'Amount on RC', 'Email domains', 'Logo', ''].map((h, i) => (
+                        <th key={i} className={th}>
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {examined.paid.map((looked) => {
+                      const { evidence } = looked;
+                      const amount = evidence.amount;
+                      return (
+                        <tr key={looked.invoice.invoiceKey} className="row-hover border-b border-border align-top last:border-b-0">
+                          <td className="px-3 py-1.5 font-semibold text-ink">#{looked.invoice.invoiceNo}</td>
+                          <td className="px-3 py-1.5 tabular-nums text-ink">{looked.invoice.poId}</td>
+                          <td className="px-3 py-1.5 tabular-nums text-ink">{money(looked.invoice.amount)}</td>
+                          <td className="px-3 py-1.5 tabular-nums">
+                            {!amount ? (
+                              <span className="text-muted">
+                                {evidence.why === 'download' ? 'Download failed' : evidence.why === 'scan' ? 'Scan' : 'No rate con'}
+                              </span>
+                            ) : amount.read == null ? (
+                              <span className="text-yellow">Not found</span>
+                            ) : Math.round(amount.read * 100) === Math.round(amount.billed * 100) ? (
+                              <span className="text-green">✓ {money(amount.read)}</span>
+                            ) : (
+                              <span className="text-yellow">≠ {money(amount.read)}</span>
+                            )}
+                          </td>
+                          <td className="break-all px-3 py-1.5 font-mono text-ink">{evidence.domains.map((d) => d.domain).join(', ')}</td>
+                          <td className="px-3 py-1.5">{logoMark(evidence.logo)}</td>
+                          <td className="px-3 py-1.5 text-right">{teachButton(looked)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          )}
         </>
+      )}
+
+      {result && teaching && taught?.documents.kind === 'doc' && (
+        <TeachModal
+          key={teaching.key}
+          broker={result.broker}
+          carrier={result.carrier}
+          invoicePages={invoicePages}
+          onInvoicePages={(pages) => onInvoicePages(result.carrier, pages)}
+          portalLoad={taught.invoice.poId}
+          invoiceNo={taught.invoice.invoiceNo}
+          pages={taughtPages}
+          reading={taught.reading ?? undefined}
+          rules={rules}
+          loadFile={async (name) => {
+            const files = await fetchInvoiceDocuments({
+              accountId: result.accountId,
+              invoice: { invoiceKey: taught.invoice.invoiceKey, invoiceNo: taught.invoice.invoiceNo },
+              want: (f) => f.file_name === name,
+              reuse: true,
+            });
+            const blob = files.find((f) => f.file_name === name)?.blob;
+            if (!blob) throw new Error('That file is no longer on the invoice.');
+            return bytesOf(blob);
+          }}
+          onChanged={onRulesChanged}
+          logos={logos.filter((l) => l.brokerKey === key)}
+          onLogosChanged={onLogosChanged}
+          popup={teaching.popup}
+          onClose={() => setTeaching(null)}
+        />
       )}
     </div>
   );

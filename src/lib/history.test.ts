@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compare, splitInvoices, summarise, type Evidence } from '@/lib/history';
+import { compare, paidSince, splitInvoices, summarise, type Evidence } from '@/lib/history';
 import type { PortalInvoice } from '@/lib/portalUpload';
 
 // Made-up brokers and numbers.
@@ -31,10 +31,25 @@ describe('a broker’s invoices', () => {
       invoice(3, 'ZORVEX LOGISTICS LLC', 0, '2026-03-01'),
       invoice(4, 'ZORVEX LOGISTICS WEST LLC', 0, '2026-03-01'),
     ];
-    const split = splitInvoices(found, 'Zorvex Logistics LLC');
+    const split = splitInvoices(found, 'Zorvex Logistics LLC', new Date('2026-04-15T12:00:00Z'));
     expect(split.paid.map((i) => i.invoiceKey)).toEqual([3, 1]);
     expect(split.open.map((i) => i.invoiceKey)).toEqual([2]);
     expect(split.others).toEqual(['ZORVEX LOGISTICS WEST LLC']);
+  });
+
+  it('leaves out paid invoices older than six months, but never open ones', () => {
+    const today = new Date('2026-12-01T12:00:00Z');
+    expect(paidSince(today)).toBe('2026-06-01');
+    const found = [
+      invoice(1, 'ZORVEX', 0, '2026-05-31'),
+      invoice(2, 'ZORVEX', 0, '2026-06-01'),
+      invoice(3, 'ZORVEX', 900, '2025-01-01'),
+      { ...invoice(4, 'ZORVEX', 0, '2026-11-01'), invoiceDate: null },
+    ];
+    const split = splitInvoices(found, 'Zorvex', today);
+    expect(split.paid.map((i) => i.invoiceKey).sort()).toEqual([2, 4]);
+    expect(split.older).toBe(1);
+    expect(split.open.map((i) => i.invoiceKey)).toEqual([3]);
   });
 });
 
@@ -73,12 +88,30 @@ describe('history of paid invoices', () => {
     expect(compare(evidence(9, ['zorvex.com', 'brandnew.net']), history)).toEqual([
       { tone: 'warn', text: 'brandnew.net was never on a paid invoice' },
     ]);
-    expect(compare(evidence(9, [], { read: false }), history)).toEqual([{ tone: 'warn', text: 'The rate con could not be read' }]);
-    expect(compare(evidence(9, [], { read: false, failed: true }), history)[0].text).toContain('could not be downloaded');
+    expect(compare(evidence(9, [], { read: false }), history)[0].text).toContain('No page after the invoice');
+    expect(compare(evidence(9, [], { read: false, why: 'scan' }), history)[0].text).toContain('is a scan');
+    expect(compare(evidence(9, [], { read: false, why: 'download' }), history)[0].text).toContain('could not be downloaded');
   });
 
   it('does not question a domain a person approved', () => {
     expect(compare(evidence(9, ['brandnew.net']), history, ['brandnew.net'])).toEqual([]);
+  });
+
+  it('sets what was billed against the rate con', () => {
+    const billed = (read: number | null) => compare(evidence(9, ['zorvex.com'], { amount: { billed: 900, read } }), history);
+    expect(billed(900)).toEqual([]);
+    expect(billed(850)).toEqual([{ tone: 'bad', text: 'Billed $900.00, rate con $850.00 (billed $50.00 more)' }]);
+    expect(billed(950)[0].tone).toBe('warn');
+    expect(billed(null)[0].text).toContain('No amount found');
+    const paid = [900, 800, null].map((read, i) => evidence(i, [], { amount: { billed: 900, read } }));
+    expect(summarise(paid, []).amounts).toEqual({ read: 2, matching: 1 });
+  });
+
+  it('blames the reading, not the invoice, when paid amounts rarely agree', () => {
+    const paid = [500, 500, 900].map((read, i) => evidence(i, ['zorvex.com'], { amount: { billed: 900, read } }));
+    const found = compare(evidence(9, ['zorvex.com'], { amount: { billed: 900, read: 500 } }), summarise(paid, []));
+    expect(found.map((f) => f.tone)).toEqual(['warn']);
+    expect(found[0].text).toContain('equal to the billing on 1 of 3 paid');
   });
 
   it('claims nothing about domains without any history', () => {
