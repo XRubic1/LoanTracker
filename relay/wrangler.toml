@@ -1,0 +1,10 @@
+name = "opsdesk-file-relay"
+main = "worker.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# Web addresses the app is opened from (no path, comma-separated). Change the first if yours differs.
+ALLOWED_ORIGINS = "https://xrubic1.github.io,http://localhost:5173"
+
+# The secret is not kept here. Set it with: npx wrangler secret put FILE_RELAY_SECRET

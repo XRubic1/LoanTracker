@@ -15,7 +15,7 @@ import {
 import { pdfPageText } from '@/lib/pdfText';
 import { loadRules } from '@/lib/rateConRulesDb';
 import {
-  fetchBatchInvoicePackage,
+  fetchInvoiceDocuments,
   fetchPortalUploads,
   findPortalBatch,
   searchPortalInvoices,
@@ -35,16 +35,13 @@ type Result =
   | { kind: 'skipped'; reason: string }
   | { kind: 'failed'; reason: string };
 
-function bytesFromBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
+const isPdf = (file: { file_name: string }) => /\.pdf$/i.test(file.file_name);
 
-/** Read the text of one invoice's PDF documents. */
-async function readInvoice(files: { file_name: string; data: string }[]): Promise<Result> {
-  const pdfs = files.filter((f) => /\.pdf$/i.test(f.file_name));
+const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
+
+/** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
+async function readInvoice(files: { file_name: string; blob: Blob | null }[]): Promise<Result> {
+  const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
   const pages: ReadPage[] = [];
   /** Files that gave no pages: not PDFs, or PDFs that would not open. */
@@ -52,7 +49,8 @@ async function readInvoice(files: { file_name: string; data: string }[]): Promis
   let unreadable = 0;
   for (const file of pdfs) {
     try {
-      const read = await pdfPageText(bytesFromBase64(file.data));
+      if (!file.blob) throw new Error('Not downloaded');
+      const read = await pdfPageText(await bytesOf(file.blob));
       read.forEach((p, index) => pages.push({ file: file.file_name, page: index + 1, ...p }));
     } catch {
       unreadable += 1;
@@ -122,7 +120,7 @@ export function BatchesPage() {
   /** Goes up whenever a run is stopped or replaced, so late answers are dropped. */
   const run = useRef(0);
   const running = finding || progress != null;
-  const [batch, setBatch] = useState<{ accountId: number; transKey: number } | null>(null);
+  const [batch, setBatch] = useState<{ accountId: number } | null>(null);
   const [rules, setRules] = useState<RuleBook>({});
   const [rulesError, setRulesError] = useState<string | null>(null);
   /** The invoice open in the teach popup. */
@@ -180,7 +178,7 @@ export function BatchesPage() {
       const found = await findPortalBatch({ accountId: account.id, batchNo });
       if (mine !== run.current) return;
       setInvoices(found.invoices);
-      setBatch({ accountId: account.id, transKey: found.batch.trans_key });
+      setBatch({ accountId: account.id });
       setFinding(false);
       // Pick up rules a teammate taught since the page was opened.
       void refreshRules();
@@ -196,12 +194,12 @@ export function BatchesPage() {
             .then(({ invoices: matches }) => matches.find((m) => m.invoiceKey === row.invoice_key)?.poId ?? '')
             .catch(() => '');
           try {
-            const pkg = await fetchBatchInvoicePackage({
+            const files = await fetchInvoiceDocuments({
               accountId: account.id,
-              transKey: found.batch.trans_key,
-              invoiceKey: row.invoice_key,
+              invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
+              want: isPdf,
             });
-            result = await readInvoice(pkg.files);
+            result = await readInvoice(files);
           } catch (err) {
             result = { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' };
           }
@@ -487,14 +485,15 @@ export function BatchesPage() {
           reading={readings[teaching.invoice_key]}
           rules={rules}
           loadFile={async (name) => {
-            const pkg = await fetchBatchInvoicePackage({
+            const files = await fetchInvoiceDocuments({
               accountId: batch.accountId,
-              transKey: batch.transKey,
-              invoiceKey: teaching.invoice_key,
+              invoice: { invoiceKey: teaching.invoice_key, invoiceNo: teaching.invoice_no },
+              want: (f) => f.file_name === name,
+              reuse: true,
             });
-            const file = pkg.files.find((f) => f.file_name === name);
-            if (!file) throw new Error('That file is no longer on the invoice.');
-            return bytesFromBase64(file.data);
+            const blob = files.find((f) => f.file_name === name)?.blob;
+            if (!blob) throw new Error('That file is no longer on the invoice.');
+            return bytesOf(blob);
           }}
           onChanged={refreshRules}
           onClose={() => setTeaching(null)}

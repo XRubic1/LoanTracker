@@ -3,7 +3,7 @@ import JSZip from 'jszip';
 import { mergeIntoOnePdf } from '@/lib/mergeInvoicePdf';
 import {
   downloadPortalInvoiceFile,
-  fetchBatchInvoicePackage,
+  fetchInvoicePackage,
   findPortalBatch,
   listPortalInvoiceFiles,
   logBatchDownload,
@@ -43,18 +43,11 @@ function missingSummary(missing: MissingInvoice[]): string {
 interface PendingFile {
   /** Path inside the invoice's slot: a PDF name, or folder/file name. */
   path: string;
-  data: Blob | Uint8Array;
+  data: Blob;
   size: number;
 }
 
 const safeName = (text: string) => text.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-
-function bytesFromBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 /** One invoice in the batch. Opening it shows its documents, as the portal's invoice page does. */
 function BatchInvoiceRow({
@@ -206,28 +199,28 @@ export function BatchDownloadPanel({ accounts, onDownloaded }: { accounts: Porta
         cursor += 1;
         if (!row) return;
         try {
-          const pkg = await fetchBatchInvoicePackage({ accountId, transKey: info.trans_key, invoiceKey: row.invoice_key });
-          const label = `Invoice_${safeName(pkg.invoice_no)}${row.customer ? `_${safeName(row.customer)}` : ''}`;
-          if (pkg.files.length === 0) {
-            missing.push({ invoiceKey: row.invoice_key, invoiceNo: pkg.invoice_no, customer: row.customer, amount: row.amount, reason: 'no documents on the invoice' });
+          const files = await fetchInvoicePackage({
+            accountId,
+            invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
+          });
+          const label = `Invoice_${safeName(row.invoice_no)}${row.customer ? `_${safeName(row.customer)}` : ''}`;
+          if (files.length === 0) {
+            missing.push({ invoiceKey: row.invoice_key, invoiceNo: row.invoice_no, customer: row.customer, amount: row.amount, reason: 'no documents on the invoice' });
           } else if (combine || singlePdf) {
-            const merged = await mergeIntoOnePdf(
-              pkg.files.map((f) => ({ fileName: f.file_name, blob: new Blob([bytesFromBase64(f.data)]) }))
-            );
+            const merged = await mergeIntoOnePdf(files);
             if (merged.pages > 0) {
               collected[index].push({ path: `${label}.pdf`, data: merged.blob, size: merged.blob.size });
-              documents += pkg.files.length - merged.skipped.length;
+              documents += files.length - merged.skipped.length;
               invoicesWithDocs += 1;
             } else {
-              missing.push({ invoiceKey: row.invoice_key, invoiceNo: pkg.invoice_no, customer: row.customer, amount: row.amount, reason: 'its documents are not PDFs or images that can be combined' });
+              missing.push({ invoiceKey: row.invoice_key, invoiceNo: row.invoice_no, customer: row.customer, amount: row.amount, reason: 'its documents are not PDFs or images that can be combined' });
             }
-            for (const name of merged.skipped) problems.push(`Invoice ${pkg.invoice_no}: left out ${name}`);
+            for (const name of merged.skipped) problems.push(`Invoice ${row.invoice_no}: left out ${name}`);
           } else {
-            for (const f of pkg.files) {
-              const bytes = bytesFromBase64(f.data);
-              collected[index].push({ path: `${label}/${f.file_name}`, data: bytes, size: bytes.length });
+            for (const f of files) {
+              collected[index].push({ path: `${label}/${f.fileName}`, data: f.blob, size: f.blob.size });
             }
-            documents += pkg.files.length;
+            documents += files.length;
             invoicesWithDocs += 1;
           }
         } catch (err) {

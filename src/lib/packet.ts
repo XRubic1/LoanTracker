@@ -22,7 +22,7 @@ export async function fetchNewestNoa(accountId: number): Promise<MergeInput> {
   try {
     const { documents } = await listNoaDocuments(accountId);
     if (!documents[0]) throw new Error('No NOA found for this client.');
-    return await fetchNoaFile(accountId, documents[0].doc_key);
+    return await fetchNoaFile(accountId, documents[0].doc_key, documents[0]);
   } catch (err) {
     throw new Error(
       `Could not get the NOA: ${err instanceof Error ? err.message : 'download failed'} Untick "Include NOA" to continue without it.`

@@ -7,6 +7,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
+import { createRelayLink } from '../../../src/lib/fileRelay.ts';
 import {
   base64,
   createBatch,
@@ -42,6 +43,17 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+}
+
+/**
+ * With the file relay set up, the app gets a link to each document, so the file itself never passes
+ * through Supabase. Without it, nothing is added and the app downloads through this function.
+ */
+async function relayLink(fileUrl: string): Promise<{ url?: string }> {
+  const relay = Deno.env.get('FILE_RELAY_URL') ?? '';
+  const secret = Deno.env.get('FILE_RELAY_SECRET') ?? '';
+  if (!relay && !secret) return {};
+  return { url: await createRelayLink(relay, secret, fileUrl) };
 }
 
 // --- password encryption (AES-GCM) ---
@@ -331,11 +343,15 @@ Deno.serve(async (req) => {
       if (action === 'noa_list') {
         const documents = await listNoaDocuments(session);
         return json({
-          documents: documents.map((d) => ({
-            doc_key: d.docKey,
-            description: d.description,
-            date: d.droppedAt ? new Date(d.droppedAt).toISOString() : null,
-          })),
+          documents: await Promise.all(
+            documents.map(async (d) => ({
+              doc_key: d.docKey,
+              description: d.description,
+              date: d.droppedAt ? new Date(d.droppedAt).toISOString() : null,
+              extension: (new URL(d.url).pathname.split('.').pop() ?? 'pdf').toLowerCase(),
+              ...(await relayLink(d.url)),
+            }))
+          ),
         });
       }
 
@@ -725,7 +741,11 @@ Deno.serve(async (req) => {
         }
 
         if (action === 'invoice_files') {
-          return json({ files: available.map((f) => ({ image_key: f.imageKey, file_name: f.fileName })) });
+          return json({
+            files: await Promise.all(
+              available.map(async (f) => ({ image_key: f.imageKey, file_name: f.fileName, ...(await relayLink(f.url)) }))
+            ),
+          });
         }
 
         const wanted = available.find((f) => f.imageKey === Number(body.imageKey));

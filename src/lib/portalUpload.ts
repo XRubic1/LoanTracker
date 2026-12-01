@@ -1,4 +1,6 @@
 import { getSupabase } from '@/lib/supabase';
+import { createDocumentCache, type DocumentQuery, type DocumentRef, type ListedDocument } from './documentCache';
+import { fetchFromRelay } from './fileRelay';
 import { prepareForPortal } from './shrinkForPortal';
 
 export interface PortalAccount {
@@ -143,12 +145,9 @@ export async function uploadInvoiceFiles(input: { accountId: number; invoice: Po
   };
 }
 
-export interface PortalInvoiceFileInfo {
-  image_key: number;
-  file_name: string;
-}
+export type PortalInvoiceFileInfo = ListedDocument;
 
-export const listPortalInvoiceFiles = (input: { accountId: number; invoice: PortalInvoice }) =>
+export const listPortalInvoiceFiles = (input: DocumentRef) =>
   call<{ files: PortalInvoiceFileInfo[] }>({
     action: 'invoice_files',
     accountId: input.accountId,
@@ -165,14 +164,8 @@ export const checkInvoiceUploaded = (input: { accountId: number; invoice: Portal
     invoiceNo: input.invoice.invoiceNo,
   });
 
-/** Fetch one document from the portal. */
-export async function fetchPortalInvoiceFile(input: {
-  accountId: number;
-  invoice: PortalInvoice;
-  file: PortalInvoiceFileInfo;
-  /** Set when the file is one piece of a combined PDF that is logged separately. */
-  skipLog?: boolean;
-}): Promise<Blob> {
+/** Fetch one document from the portal as it is (not base64). History is written separately. */
+async function requestInvoiceFile(input: DocumentRef, imageKey: number): Promise<Blob> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
   const { data, error } = await supabase.functions.invoke('portal-upload', {
@@ -181,8 +174,8 @@ export async function fetchPortalInvoiceFile(input: {
       accountId: input.accountId,
       invoiceKey: input.invoice.invoiceKey,
       invoiceNo: input.invoice.invoiceNo,
-      imageKey: input.file.image_key,
-      skipLog: input.skipLog === true,
+      imageKey,
+      skipLog: true,
     },
   });
   if (error) throw new Error((await errorMessage(error)) ?? 'The download failed.');
@@ -210,13 +203,20 @@ export async function downloadPortalInvoiceFile(input: {
   invoice: PortalInvoice;
   file: PortalInvoiceFileInfo;
 }): Promise<void> {
-  saveBlob(await fetchPortalInvoiceFile(input), input.file.file_name);
+  const [file] = await fetchInvoicePackage({
+    accountId: input.accountId,
+    invoice: input.invoice,
+    imageKeys: [input.file.image_key],
+    log: true,
+  });
+  if (!file) throw new Error('That document is no longer on the invoice.');
+  saveBlob(file.blob, file.fileName);
 }
 
 /** Record a combined-PDF download in the history as one entry. */
 export const logCombinedDownload = (input: {
   accountId: number;
-  invoice: PortalInvoice;
+  invoice: DocumentRef['invoice'];
   fileNames: string[];
   /** Replaces the standard history text. */
   message?: string;
@@ -251,15 +251,6 @@ export const lookupBroker = (input: { accountId: number; invoice: PortalInvoice 
 export const findPortalBatch = (input: { accountId: number; batchNo: string }) =>
   call<{ batch: PortalPurchaseBatch; invoices: PortalBatchInvoiceRow[] }>({ action: 'batch_find', ...input });
 
-export interface BatchInvoicePackage {
-  invoice_no: string;
-  customer: string;
-  files: { file_name: string; data: string }[];
-}
-
-export const fetchBatchInvoicePackage = (input: { accountId: number; transKey: number; invoiceKey: number }) =>
-  call<BatchInvoicePackage>({ action: 'batch_invoice_package', ...input });
-
 export const logBatchDownload = (input: { accountId: number; batchNo: number; message: string }) =>
   call<{ ok: true }>({ action: 'batch_download_log', ...input });
 
@@ -274,35 +265,121 @@ export interface PortalNoa {
   doc_key: number;
   description: string;
   date: string | null;
+  /** The next two come with the file relay: its link, and the file type. */
+  url?: string;
+  extension?: string;
 }
 
 export const listNoaDocuments = (accountId: number) =>
   call<{ documents: PortalNoa[] }>({ action: 'noa_list', accountId });
 
-/** The chosen Notice of Assignment as its own file. */
-export async function fetchNoaFile(accountId: number, docKey: number): Promise<{ fileName: string; blob: Blob }> {
-  const result = await call<{ extension: string; data: string }>({ action: 'noa_file', accountId, docKey });
-  return { fileName: `Notice_of_Assignment.${result.extension}`, blob: blobFromBase64(result.data) };
+const noaFiles = new Map<string, Promise<{ fileName: string; blob: Blob }>>();
+
+async function requestNoaFile(accountId: number, docKey: number, listed?: PortalNoa) {
+  // A relay link only lasts a few minutes, so an older list is asked for again.
+  const doc = listed ?? (await listNoaDocuments(accountId)).documents.find((d) => d.doc_key === docKey);
+  if (!doc) throw new Error('That NOA is no longer in the portal.');
+  if (!doc.url) {
+    const result = await call<{ extension: string; data: string }>({ action: 'noa_file', accountId, docKey });
+    return { fileName: `Notice_of_Assignment.${result.extension}`, blob: blobFromBase64(result.data) };
+  }
+  const extension = doc.extension ?? 'pdf';
+  const blob = await fetchFromRelay(doc.url, 'the NOA');
+  // An expired portal session can answer with a web page; make sure a PDF really is a PDF.
+  if (extension === 'pdf' && (await blob.slice(0, 4).text()) !== '%PDF') {
+    throw new Error('The portal did not send the NOA file.');
+  }
+  return { fileName: `Notice_of_Assignment.${extension}`, blob };
 }
 
-/** All requested documents of one invoice in a single request (much faster than one request per file). */
+/**
+ * The chosen Notice of Assignment as its own file. Downloaded once, then kept until the page is reloaded.
+ * Pass `listed` only when the list was asked for just now.
+ */
+export function fetchNoaFile(
+  accountId: number,
+  docKey: number,
+  listed?: PortalNoa
+): Promise<{ fileName: string; blob: Blob }> {
+  const key = `${accountId}:${docKey}`;
+  let file = noaFiles.get(key);
+  if (!file) {
+    file = requestNoaFile(accountId, docKey, listed);
+    noaFiles.set(key, file);
+    // A failed download is tried again next time.
+    file.catch(() => noaFiles.delete(key));
+  }
+  return file;
+}
+
+/** Room for a large batch, so checking it and then downloading it does not fetch it twice. */
+const DOCUMENT_CACHE_BYTES = 600 * 1024 * 1024;
+const RELAY_AT_ONCE = 4;
+
+const documents = createDocumentCache(
+  {
+    list: async (ref) => (await listPortalInvoiceFiles(ref)).files,
+    download: async (ref, wanted) => {
+      // With the file relay set up, documents come from there and none pass through Supabase.
+      if (wanted.some((doc) => doc.url)) {
+        const files: { fileName: string; blob: Blob }[] = [];
+        for (let i = 0; i < wanted.length; i += RELAY_AT_ONCE) {
+          const group = wanted.slice(i, i + RELAY_AT_ONCE).map(async (doc) => {
+            if (!doc.url) throw new Error(`There is no download link for ${doc.file_name}.`);
+            return { fileName: doc.file_name, blob: await fetchFromRelay(doc.url, doc.file_name) };
+          });
+          files.push(...(await Promise.all(group)));
+        }
+        return files;
+      }
+      // A single document comes as it is, which is smaller than base64.
+      if (wanted.length === 1) {
+        return [{ fileName: wanted[0].file_name, blob: await requestInvoiceFile(ref, wanted[0].image_key) }];
+      }
+      const result = await call<{ files: { file_name: string; data: string }[] }>({
+        action: 'invoice_package',
+        accountId: ref.accountId,
+        invoiceKey: ref.invoice.invoiceKey,
+        invoiceNo: ref.invoice.invoiceNo,
+        imageKeys: wanted.map((f) => f.image_key),
+        log: false,
+      });
+      return result.files.map((f) => ({ fileName: f.file_name, blob: blobFromBase64(f.data) }));
+    },
+  },
+  DOCUMENT_CACHE_BYTES
+);
+
+/** The invoice's document list, with the bytes of the wanted ones. Only what is not already here is downloaded. */
+export const fetchInvoiceDocuments = (input: DocumentRef & DocumentQuery) =>
+  documents.get({ accountId: input.accountId, invoice: input.invoice }, { want: input.want, reuse: input.reuse });
+
+/** All requested documents of one invoice. */
 export async function fetchInvoicePackage(input: {
   accountId: number;
-  invoice: PortalInvoice;
+  invoice: DocumentRef['invoice'];
   /** Leave out to get every document on the invoice. */
   imageKeys?: number[];
   /** Write a history entry for these files. */
   log?: boolean;
 }): Promise<{ fileName: string; blob: Blob }[]> {
-  const result = await call<{ files: { file_name: string; data: string }[] }>({
-    action: 'invoice_package',
+  const keys = input.imageKeys;
+  const found = await fetchInvoiceDocuments({
     accountId: input.accountId,
-    invoiceKey: input.invoice.invoiceKey,
-    invoiceNo: input.invoice.invoiceNo,
-    imageKeys: input.imageKeys,
-    log: input.log === true,
+    invoice: input.invoice,
+    want: keys ? (doc) => keys.includes(doc.image_key) : undefined,
   });
-  return result.files.map((f) => ({ fileName: f.file_name, blob: blobFromBase64(f.data) }));
+  const files = found.flatMap((doc) => (doc.blob ? [{ fileName: doc.file_name, blob: doc.blob }] : []));
+  // Written from here so that a document already downloaded still shows in the history.
+  if (input.log && files.length) {
+    await logCombinedDownload({
+      accountId: input.accountId,
+      invoice: input.invoice,
+      fileNames: files.map((f) => f.fileName),
+      message: files.length === 1 ? 'Downloaded.' : `Downloaded ${files.length} documents.`,
+    }).catch(() => {});
+  }
+  return files;
 }
 
 export interface RevisedInvoice {

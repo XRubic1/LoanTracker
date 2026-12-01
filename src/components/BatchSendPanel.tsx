@@ -5,7 +5,7 @@ import { StampModal } from '@/components/StampModal';
 import { buildEmailDraft, hasBrokerAddress, paperworkEmail, paperworkRecipients, splitEmails } from '@/lib/emailDraft';
 import { buildPaperworkPacket, fetchNewestNoa, type PaperworkPacket } from '@/lib/packet';
 import {
-  fetchBatchInvoicePackage,
+  fetchInvoicePackage,
   findPortalBatch,
   logCombinedDownload,
   lookupBroker,
@@ -39,13 +39,6 @@ interface RowState {
 
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-function bytesFromBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
 
 /**
  * Pick a carrier's batch, then stamp its invoices and make a separate email draft (or PDF) for each one.
@@ -118,11 +111,14 @@ export function BatchSendPanel({ accounts, onDownloaded }: { accounts: PortalAcc
     placement: StampPlacement | null
   ): Promise<PaperworkPacket> => {
     if (accountId === '' || !batch) throw new Error('Find the batch first.');
-    const pkg = await fetchBatchInvoicePackage({ accountId, transKey: batch.info.trans_key, invoiceKey: row.invoice_key });
+    const documents = await fetchInvoicePackage({
+      accountId,
+      invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
+    });
     const packet = await buildPaperworkPacket({
       invoiceNo: row.invoice_no,
       customer: row.customer,
-      documents: pkg.files.map((f) => ({ fileName: f.file_name, blob: new Blob([bytesFromBase64(f.data)]) })),
+      documents,
       noa,
       stamp: placement,
     });

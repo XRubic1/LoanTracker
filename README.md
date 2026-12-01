@@ -53,6 +53,36 @@ Do not commit `.env` (with real keys) to version control.
    - Use `pg_cron` + `net.http_post` to call the function URL with header `x-cron-secret: <CRON_SECRET>`
 5. Grant team members the **API** tab via **Users → Tab access** to view logs and approve cancellation suggestions.
 
+### File relay (keeps documents out of Supabase egress)
+
+Without it, every document the Download and Batches tabs fetch passes through the `portal-upload` function. With it, the function only sends a short-lived link and a Cloudflare Worker (`relay/`) passes the file from the portal to the browser. Uploads still go through the function.
+
+Do the steps in this order. The app keeps working after each one.
+
+1. Make a secret of 32 or more random characters and keep it private. It goes in the two places below and nowhere else (never in `.env` or a `VITE_` variable). In PowerShell:
+   ```powershell
+   [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+   ```
+2. Check `ALLOWED_ORIGINS` in `relay/wrangler.toml` matches where the app is opened, then deploy the Worker and give it the secret:
+   ```powershell
+   cd relay
+   npx wrangler login
+   npx wrangler deploy
+   npx wrangler secret put FILE_RELAY_SECRET
+   ```
+   Note the `https://….workers.dev` address that `deploy` prints.
+3. Deploy the web app, so it knows how to use the links.
+4. In **Supabase Dashboard → Edge Functions → Secrets**, add `FILE_RELAY_URL` (the Worker address) and `FILE_RELAY_SECRET`, then deploy the function:
+   ```powershell
+   npx supabase functions deploy portal-upload --project-ref <your-project-ref>
+   ```
+
+Do step 4 at a quiet time: once both secrets are set, downloads depend on the Worker, with no automatic fallback. A wrong or half-set pair makes downloads (and document lists) fail. Deploying the function replaces the live one with the copy in your checkout, so make sure it is up to date.
+
+**Check it:** right away, download one document with the browser's Network tab open. The file should come from the `workers.dev` address, and the `portal-upload` responses should be small. A browser tab opened before step 3 still downloads through Supabase until it is reloaded.
+
+**Turn it off:** remove `FILE_RELAY_URL` and `FILE_RELAY_SECRET` from the function secrets. The app goes back to downloading through the function.
+
 ### 3. Install and run
 
 ```bash
