@@ -376,8 +376,14 @@ export function RecentUploads({
                 <div className="flex flex-col items-end gap-1 text-xs text-muted">
                   <div className="flex gap-1.5">
                     {entry.processed && <Badge variant="ok">Processed</Badge>}
-                    <Badge variant={entry.status === 'success' ? 'ok' : 'overdue'}>
-                      {entry.status === 'success' ? (entry.batch_no?.startsWith('Download') ? 'Downloaded' : 'Uploaded') : 'Failed'}
+                    <Badge variant={entry.status === 'success' ? 'ok' : entry.status === 'pending' ? 'due' : 'overdue'}>
+                      {entry.status === 'success'
+                        ? entry.batch_no?.startsWith('Download')
+                          ? 'Downloaded'
+                          : 'Uploaded'
+                        : entry.status === 'pending'
+                          ? 'Unconfirmed'
+                          : 'Failed'}
                     </Badge>
                   </div>
                   <span className="text-ink">By {entry.uploaded_by || 'unknown'}</span>

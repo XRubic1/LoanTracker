@@ -1,4 +1,12 @@
 /** TruFunding ClientWeb portal: login, batches, file upload, process. Same calls the portal's own page makes. */
+import {
+  INVOICE_IMAGE_PATH,
+  INVOICE_INPUT_PATH,
+  invoiceImageBody,
+  invoiceInputBody,
+  PORTAL_JSON_HEADERS,
+  portalJson,
+} from './portalPayload.ts';
 
 /** Constant the portal's own web app sends with every call. */
 const PORTAL_CODE = 'dnCFStezzga';
@@ -52,8 +60,8 @@ async function request(url: string, init: RequestInit): Promise<Response> {
 async function postJson(base: string, path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const response = await request(`${base}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json' },
-    body: JSON.stringify({ data: JSON.stringify(body) }),
+    headers: PORTAL_JSON_HEADERS,
+    body: portalJson(body),
   });
   const text = await response.text();
   let data: Record<string, unknown> = {};
@@ -241,19 +249,15 @@ export async function uploadInvoiceImage(
   invoiceKey: number,
   file: File
 ): Promise<Record<string, unknown>> {
-  const result = await postJson(session.base, '/api/UploadInvoiceImages', {
-    username: session.username,
-    token: session.apiKey,
-    applicationId: 'TRUFUNDING',
-    action: 'UPLOAD_IMAGE',
-    refKey: invoiceKey,
-    note: 'upload image',
-    dataInput: JSON.stringify({
-      base64String: base64(new Uint8Array(await file.arrayBuffer())),
-      FileName: file.name,
-      FileType: file.type,
-    }),
-  });
+  const result = await postJson(
+    session.base,
+    INVOICE_IMAGE_PATH,
+    invoiceImageBody(session, invoiceKey, {
+      name: file.name,
+      type: file.type,
+      base64: base64(new Uint8Array(await file.arrayBuffer())),
+    })
+  );
   if (String(result.StatusResponse) !== '1') {
     throw new Error(String(result.InfoResponse || `The portal rejected ${file.name}.`));
   }
@@ -266,8 +270,15 @@ export interface PortalInvoiceFile {
   url: string;
 }
 
-/** Documents attached to an invoice, as the invoice page lists them. */
-export async function listInvoiceFiles(session: PortalSession, invoiceKey: number): Promise<PortalInvoiceFile[]> {
+/**
+ * Documents attached to an invoice, as the invoice page lists them. With `strict`, an answer that is not a
+ * list is an error instead of "no documents", for callers that count them.
+ */
+export async function listInvoiceFiles(
+  session: PortalSession,
+  invoiceKey: number,
+  strict = false
+): Promise<PortalInvoiceFile[]> {
   const query = JSON.stringify({
     InvoiceKey: invoiceKey,
     username: session.username,
@@ -280,7 +291,10 @@ export async function listInvoiceFiles(session: PortalSession, invoiceKey: numbe
   );
   if (!response.ok) throw new Error(`Could not list the invoice documents (${response.status}).`);
   const data = (await response.json().catch(() => null)) as unknown;
-  if (!Array.isArray(data)) return [];
+  if (!Array.isArray(data)) {
+    if (strict) throw new Error('The portal did not return the invoice document list.');
+    return [];
+  }
 
   const files: PortalInvoiceFile[] = [];
   for (const row of data as Record<string, unknown>[]) {
@@ -604,8 +618,19 @@ export async function createSchedule(session: PortalSession, invoiceInputIds: nu
   return String(result.InfoResponse ?? 'Processed');
 }
 
-/** Names of the documents already attached to an unprocessed (created) invoice. */
-export async function listInvoiceInputFiles(session: PortalSession, invoiceInputId: number): Promise<string[]> {
+/**
+ * Names of the documents already attached to an unprocessed (created) invoice. With `strict`, a list that
+ * cannot be read is an error instead of "no documents".
+ */
+export async function listInvoiceInputFiles(
+  session: PortalSession,
+  invoiceInputId: number,
+  strict = false
+): Promise<string[]> {
+  const unreadable = (): string[] => {
+    if (strict) throw new Error('The portal did not return the document list of that invoice.');
+    return [];
+  };
   const query = JSON.stringify({
     InvoiceInputId: invoiceInputId,
     username: session.username,
@@ -617,11 +642,12 @@ export async function listInvoiceInputFiles(session: PortalSession, invoiceInput
     `${session.base}/api/InvoiceInputFeedUrl_trufunding?source=clInvoiceInput&data=${encodeURIComponent(query)}`,
     { headers: { Accept: 'application/json' } }
   );
-  if (!response.ok) return [];
+  if (!response.ok) return unreadable();
   const data = (await response.json().catch(() => null)) as unknown;
-  if (!Array.isArray(data)) return [];
+  if (!Array.isArray(data)) return unreadable();
   const row = (data as Record<string, unknown>[]).find((r) => Number(r.InvoiceInputId) === invoiceInputId);
-  const images = row && Array.isArray(row.Invoice_LIST_images) ? (row.Invoice_LIST_images as Record<string, unknown>[]) : [];
+  if (!row) return unreadable();
+  const images = Array.isArray(row.Invoice_LIST_images) ? (row.Invoice_LIST_images as Record<string, unknown>[]) : [];
   return images.map((i) => String(i.FileName ?? '')).filter(Boolean);
 }
 
@@ -630,17 +656,12 @@ export async function uploadToInvoiceInput(session: PortalSession, invoiceInputI
   const shipmentNum = Math.floor(Date.now() / 1000);
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
-    const result = await postJson(session.base, '/api/FactorsoftUploadforCreateInvoice', {
-      user: session.username,
-      token: session.apiKey,
-      ShipmentNum: shipmentNum,
-      FileName: file.name,
-      extra_info: file.type,
-      sequence_number: i + 1,
-      total_files: files.length,
-      base64String: base64(new Uint8Array(await file.arrayBuffer())),
-      InvoiceInputId: invoiceInputId,
-    });
+    const document = { name: file.name, type: file.type, base64: base64(new Uint8Array(await file.arrayBuffer())) };
+    const result = await postJson(
+      session.base,
+      INVOICE_INPUT_PATH,
+      invoiceInputBody(session, invoiceInputId, shipmentNum, document, i + 1, files.length)
+    );
     if (String(result.StatusResponse) !== '1') {
       throw new Error(String(result.InfoResponse || `The portal rejected ${file.name}.`));
     }

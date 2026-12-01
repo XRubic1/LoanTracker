@@ -49,6 +49,36 @@ async function linkKey(secret: string): Promise<CryptoKey> {
   return await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
+/**
+ * Encrypt a value so only a holder of the secret can read or make it. `purpose` is bound into the
+ * token, so one made for one use is refused for every other. Download links have none.
+ */
+export async function seal(secret: string, value: unknown, purpose?: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const params: AesGcmParams = { name: 'AES-GCM', iv };
+  if (purpose) params.additionalData = new TextEncoder().encode(purpose);
+  const payload = new TextEncoder().encode(JSON.stringify(value));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt(params, await linkKey(secret), payload));
+  const token = new Uint8Array(iv.length + cipher.length);
+  token.set(iv);
+  token.set(cipher, iv.length);
+  return toToken(token);
+}
+
+/** What a token holds, or null when it is forged, altered or made for another purpose. */
+export async function unseal(secret: string, token: string, purpose?: string): Promise<unknown> {
+  const key = await linkKey(secret);
+  try {
+    const bytes = fromToken(token);
+    const params: AesGcmParams = { name: 'AES-GCM', iv: bytes.slice(0, 12) };
+    if (purpose) params.additionalData = new TextEncoder().encode(purpose);
+    const plain = await crypto.subtle.decrypt(params, key, bytes.slice(12));
+    return JSON.parse(new TextDecoder().decode(plain)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 /** A link to one portal document, good for a few minutes. */
 export async function createRelayLink(
   relayUrl: string,
@@ -60,31 +90,14 @@ export async function createRelayLink(
   if (link.protocol !== 'https:') throw new Error('FILE_RELAY_URL must be an https address.');
   const target = portalFileUrl(fileUrl);
   if (!target) throw new Error('That file is not a portal document.');
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const payload = new TextEncoder().encode(JSON.stringify({ u: target, e: now + LINK_LIFETIME_MS }));
-  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await linkKey(secret), payload));
-  const token = new Uint8Array(iv.length + cipher.length);
-  token.set(iv);
-  token.set(cipher, iv.length);
-  link.searchParams.set('t', toToken(token));
+  link.searchParams.set('t', await seal(secret, { u: target, e: now + LINK_LIFETIME_MS }));
   return link.href;
 }
 
 /** The document a link points to, or null when the link is forged, altered or expired. */
 export async function openRelayToken(secret: string, token: string, now = Date.now()): Promise<string | null> {
-  const key = await linkKey(secret);
-  try {
-    const bytes = fromToken(token);
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: bytes.slice(0, 12) },
-      key,
-      bytes.slice(12)
-    );
-    const { u, e } = JSON.parse(new TextDecoder().decode(plain)) as { u?: unknown; e?: unknown };
-    return typeof u === 'string' && typeof e === 'number' && e > now ? portalFileUrl(u) : null;
-  } catch {
-    return null;
-  }
+  const { u, e } = ((await unseal(secret, token)) ?? {}) as { u?: unknown; e?: unknown };
+  return typeof u === 'string' && typeof e === 'number' && e > now ? portalFileUrl(u) : null;
 }
 
 /** Everything the Worker does. The file is streamed through, never stored or logged. */

@@ -7,7 +7,15 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
-import { createRelayLink } from '../../../src/lib/fileRelay.ts';
+import { createRelayLink, seal, unseal } from '../../../src/lib/fileRelay.ts';
+import {
+  createUploadTicket,
+  judgeUpload,
+  MAX_UPLOAD_BYTES,
+  openReceipt,
+  pendingBlocks,
+  type UploadTicket,
+} from '../../../src/lib/relayUpload.ts';
 import {
   base64,
   createBatch,
@@ -54,6 +62,43 @@ async function relayLink(fileUrl: string): Promise<{ url?: string }> {
   const secret = Deno.env.get('FILE_RELAY_SECRET') ?? '';
   if (!relay && !secret) return {};
   return { url: await createRelayLink(relay, secret, fileUrl) };
+}
+
+/** Uploads have their own switch, so they can go back through this function while downloads stay on the relay. */
+function uploadRelay(): { url: string; secret: string } | null {
+  const url = Deno.env.get('FILE_RELAY_URL') ?? '';
+  const secret = Deno.env.get('FILE_RELAY_SECRET') ?? '';
+  const on = (Deno.env.get('FILE_RELAY_UPLOADS') ?? '').trim().toLowerCase() === 'on';
+  return on && secret && url.startsWith('https://') ? { url, secret } : null;
+}
+
+const JOB_PURPOSE = 'upload-job';
+const UNCONFIRMED = 'The upload could not be confirmed. Check the invoice in the portal before trying again.';
+
+/** What `upload_finish` needs to know about an upload sent through the relay. Travels sealed with the app. */
+interface UploadJob {
+  rowId: number;
+  /** Also in the ticket, and returned in the relay's receipt. */
+  uploadId: string;
+  kind: UploadTicket['kind'];
+  accountId: number;
+  userId: string;
+  /** The invoice key, or the unprocessed invoice's id. */
+  target: number;
+  invoiceNo: string;
+  fileName: string;
+  fileSize: number;
+  /** Documents the portal showed before the upload: image keys, or file names for a revised invoice. */
+  before: (number | string)[];
+}
+
+/** The chosen file's name, type and size as the app reports them, or null when unusable. */
+function uploadFileDetails(body: Record<string, unknown>) {
+  const fileName = String(body.fileName ?? '').trim().slice(0, 200);
+  const fileType = String(body.fileType ?? '').slice(0, 100);
+  const fileSize = Number(body.fileSize);
+  const usable = fileName && Number.isInteger(fileSize) && fileSize > 0 && fileSize <= MAX_UPLOAD_BYTES;
+  return usable ? { fileName, fileType, fileSize } : null;
 }
 
 // --- password encryption (AES-GCM) ---
@@ -315,7 +360,10 @@ Deno.serve(async (req) => {
       action === 'revised_upload' ||
       action === 'batch_find' ||
       action === 'batch_invoice_package' ||
-      action === 'batch_download_log'
+      action === 'batch_download_log' ||
+      action === 'invoice_upload_prepare' ||
+      action === 'revised_upload_prepare' ||
+      action === 'upload_finish'
     ) {
       const accountId = Number(form ? form.get('accountId') : body.accountId);
       const { data: account } = await admin
@@ -394,6 +442,99 @@ Deno.serve(async (req) => {
           return json({ error: 'Enter an invoice number, a customer name or a PO number.' }, 400);
         }
         return json({ invoices: await searchInvoices(session, { invoice, debtorName, poId }) });
+      }
+
+      // ---- uploads through the file relay ----
+      /** The history row is written before the file is sent, so an upload that is never reported still shows. */
+      const startUpload = async (batchNo: string, fileName: string, message: string): Promise<number> => {
+        const { data, error } = await admin
+          .from('portal_upload_log')
+          .insert({
+            owner_id: caller.ownerId,
+            account_id: acct.id,
+            account_label: acct.label,
+            batch_no: batchNo,
+            file_names: [fileName],
+            processed: false,
+            status: 'pending',
+            message,
+            uploaded_by: caller.email,
+          })
+          .select('id')
+          .single();
+        if (error) throw new Error(`The upload could not be recorded, so it was not started (${error.message}).`);
+        return data.id as number;
+      };
+
+      if (action === 'upload_finish') {
+        const secret = Deno.env.get('FILE_RELAY_SECRET') ?? '';
+        const job = (await unseal(secret, String(body.job ?? ''), JOB_PURPOSE)) as UploadJob | null;
+        if (!job || job.accountId !== acct.id || job.userId !== caller.userId) {
+          return json({ error: 'That upload is not known.' }, 400);
+        }
+        const invoice = job.kind === 'invoice';
+        const done = invoice
+          ? `Uploaded 1 file to invoice ${job.invoiceNo}.`
+          : `Uploaded 1 document to invoice #${job.invoiceNo}.`;
+        const { data: row } = await admin
+          .from('portal_upload_log')
+          .select('status, message')
+          .eq('id', job.rowId)
+          .maybeSingle();
+        if (!row) return json({ error: UNCONFIRMED }, 502);
+        // Asked again after it was settled: answer as before.
+        if (row.status === 'success') return json({ invoice_no: job.invoiceNo, message: done });
+        if (row.status === 'failed') return json({ error: row.message }, 502);
+
+        // Only the relay can make this, so the app cannot claim the portal said something it did not.
+        const reply = await openReceipt(secret, String(body.receipt ?? ''), job.uploadId);
+
+        // The portal's own list says whether the document arrived.
+        let after: (number | string)[];
+        let added: (number | string)[];
+        try {
+          after = invoice
+            ? (await listInvoiceFiles(session, job.target, true)).map((f) => f.imageKey)
+            : await listInvoiceInputFiles(session, job.target, true);
+          added = invoice ? after.filter((key) => !job.before.includes(key)) : after.slice(job.before.length);
+        } catch {
+          return json({ error: UNCONFIRMED }, 502);
+        }
+
+        const outcome = judgeUpload({ reply, appeared: added.length > 0 });
+        const problem = String(body.problem ?? '').slice(0, 200);
+        const text =
+          outcome === 'success'
+            ? done
+            : outcome === 'failed'
+              ? reply?.message || `The portal rejected ${job.fileName}.`
+              : `${problem ? `${problem} ` : ''}${UNCONFIRMED}`;
+        // The markers are what block a repeat upload to the invoice.
+        const markers = !invoice || outcome === 'failed'
+          ? ''
+          : outcome === 'success'
+            ? ` (ref ${job.target})`
+            : ` (ref ${job.target}) (before ${job.before.length})`;
+        await admin
+          .from('portal_upload_log')
+          .update({ status: outcome, message: `${text}${markers}` })
+          .eq('id', job.rowId)
+          .eq('status', 'pending');
+        if (outcome !== 'success') return json({ error: text }, 502);
+        return json({
+          invoice_no: job.invoiceNo,
+          message: text,
+          debug: {
+            requestId: job.rowId,
+            through: 'file relay',
+            sent: [
+              { name: job.fileName, bytes: job.fileSize, portalStatus: reply?.status ?? '', portalInfo: reply?.message ?? '' },
+            ],
+            portalBeforeCount: job.before.length,
+            portalAfterCount: after.length,
+            portalAdded: added,
+          },
+        });
       }
 
       // ---- revised invoices ----
@@ -530,6 +671,50 @@ Deno.serve(async (req) => {
             amount,
           },
         });
+      }
+
+      if (action === 'revised_upload_prepare') {
+        const relay = uploadRelay();
+        if (!relay) return json({ relay: false });
+        const row = (await openRevised()).find((r) => r.id === Number(body.id));
+        if (!row) return json({ error: 'That revised invoice is no longer waiting.' }, 404);
+        const inputId = Number(row.invoice_input_id);
+        const stillWaiting = (await listPendingInvoiceInputs(session)).some((p) => p.invoiceInputId === inputId);
+        if (!stillWaiting) return json({ error: "That invoice is no longer on the portal's schedule list." }, 409);
+        const file = uploadFileDetails(body);
+        if (!file) return json({ error: 'Choose one file of 16 MB or less.' }, 400);
+
+        // No ticket unless the list can be read: it is how the upload is confirmed.
+        const before = await listInvoiceInputFiles(session, inputId, true);
+        const uploadId = crypto.randomUUID();
+        const ticket = await createUploadTicket(relay.secret, {
+          id: uploadId,
+          kind: 'revised',
+          origin: session.base,
+          username: session.username,
+          apiKey: session.apiKey,
+          target: inputId,
+          shipmentNum: Math.floor(Date.now() / 1000),
+          ...file,
+        });
+        const rowId = await startUpload(
+          `Revised · Documents ${row.new_invoice_no}`,
+          file.fileName,
+          'Upload started, not confirmed yet.'
+        );
+        const job: UploadJob = {
+          rowId,
+          uploadId,
+          kind: 'revised',
+          accountId: acct.id,
+          userId: caller.userId,
+          target: inputId,
+          invoiceNo: row.new_invoice_no,
+          fileName: file.fileName,
+          fileSize: file.fileSize,
+          before,
+        };
+        return json({ relay: true, url: relay.url, ticket, job: await seal(relay.secret, job, JOB_PURPOSE) });
       }
 
       if (action === 'revised_upload') {
@@ -764,19 +949,39 @@ Deno.serve(async (req) => {
       const uploadedFromHere = async (invoiceKey: number, invoiceNo: string) => {
         const { data } = await admin
           .from('portal_upload_log')
-          .select('message, created_at, uploaded_by')
+          .select('message, created_at, uploaded_by, status')
           .eq('account_id', acct.id)
-          .eq('status', 'success')
+          .in('status', ['success', 'pending'])
           .eq('batch_no', `Invoice ${invoiceNo}`)
           .order('created_at', { ascending: false })
           .limit(50);
-        return (
-          (data ?? []).find((row) => {
-            const text = String(row.message ?? '');
-            return text.includes(`(ref ${invoiceKey})`) || !/(ref d+)/.test(text);
-          }) ?? null
+        const rows = (data ?? []) as {
+          message: string | null;
+          created_at: string;
+          uploaded_by: string | null;
+          status: string;
+        }[];
+        const finished = rows.find((row) => {
+          const text = String(row.message ?? '');
+          return row.status === 'success' && (text.includes(`(ref ${invoiceKey})`) || !/(ref d+)/.test(text));
+        });
+        if (finished) return { ...finished, inProgress: false };
+        // Uploads through the relay that were never confirmed.
+        const open = rows.filter(
+          (row) => row.status === 'pending' && String(row.message ?? '').includes(`(ref ${invoiceKey})`)
         );
+        if (open.length === 0) return null;
+        const filesNow = (await listInvoiceFiles(session, invoiceKey, true)).length;
+        for (const row of open) {
+          const why = pendingBlocks(row, filesNow);
+          if (why) return { ...row, inProgress: why === 'in-progress' };
+        }
+        return null;
       };
+      const blockedMessage = (invoiceNo: string, inProgress: boolean) =>
+        inProgress
+          ? `An upload to invoice ${invoiceNo} was started a few minutes ago and is not confirmed. Check the invoice, and wait 5 minutes before trying again.`
+          : `Invoice ${invoiceNo} was already uploaded from OpsDesk. Uploading again is blocked. Upload more paperwork from Cadence.`;
 
       if (action === 'invoice_uploaded') {
         const invoiceKey = Number(body.invoiceKey);
@@ -784,6 +989,55 @@ Deno.serve(async (req) => {
         if (!invoiceKey || !invoiceNo) return json({ error: 'Find the invoice first.' }, 400);
         const prior = await uploadedFromHere(invoiceKey, invoiceNo);
         return json({ uploaded: Boolean(prior), at: prior?.created_at ?? null, by: prior?.uploaded_by ?? null });
+      }
+
+      if (action === 'invoice_upload_prepare') {
+        const relay = uploadRelay();
+        if (!relay) return json({ relay: false });
+        const invoiceKey = Number(body.invoiceKey);
+        const invoiceNo = String(body.invoiceNo ?? '').trim();
+        if (!invoiceKey || !invoiceNo) return json({ error: 'Find the invoice first.' }, 400);
+        const file = uploadFileDetails(body);
+        if (!file) return json({ error: 'Choose one file of 16 MB or less.' }, 400);
+
+        // The invoice must really belong to this login: look it up again before allowing an upload.
+        const found = (await searchInvoices(session, { invoice: invoiceNo })).find((i) => i.invoiceKey === invoiceKey);
+        if (!found) return json({ error: `Invoice ${invoiceNo} was not found for ${acct.label}.` }, 404);
+        const already = await uploadedFromHere(invoiceKey, found.invoiceNo);
+        if (already) {
+          return json({ error: blockedMessage(found.invoiceNo, already.inProgress), uploaded: true }, 409);
+        }
+
+        // No ticket unless the list can be read: it is how the upload is confirmed.
+        const before = (await listInvoiceFiles(session, invoiceKey, true)).map((f) => f.imageKey);
+        const uploadId = crypto.randomUUID();
+        const ticket = await createUploadTicket(relay.secret, {
+          id: uploadId,
+          kind: 'invoice',
+          origin: session.base,
+          username: session.username,
+          apiKey: session.apiKey,
+          target: invoiceKey,
+          ...file,
+        });
+        const rowId = await startUpload(
+          `Invoice ${found.invoiceNo}`,
+          file.fileName,
+          `Upload started, not confirmed yet. (ref ${invoiceKey}) (before ${before.length})`
+        );
+        const job: UploadJob = {
+          rowId,
+          uploadId,
+          kind: 'invoice',
+          accountId: acct.id,
+          userId: caller.userId,
+          target: invoiceKey,
+          invoiceNo: found.invoiceNo,
+          fileName: file.fileName,
+          fileSize: file.fileSize,
+          before,
+        };
+        return json({ relay: true, url: relay.url, ticket, job: await seal(relay.secret, job, JOB_PURPOSE) });
       }
 
       if (action === 'invoice_upload') {
@@ -801,13 +1055,7 @@ Deno.serve(async (req) => {
 
         const already = await uploadedFromHere(invoiceKey, found.invoiceNo);
         if (already) {
-          return json(
-            {
-              error: `Invoice ${found.invoiceNo} was already uploaded from OpsDesk. Uploading again is blocked. Upload more paperwork from Cadence.`,
-              uploaded: true,
-            },
-            409
-          );
+          return json({ error: blockedMessage(found.invoiceNo, already.inProgress), uploaded: true }, 409);
         }
 
         const names = imageFiles.map((f) => f.name);

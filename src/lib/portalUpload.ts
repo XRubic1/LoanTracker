@@ -1,6 +1,7 @@
 import { getSupabase } from '@/lib/supabase';
 import { createDocumentCache, type DocumentQuery, type DocumentRef, type ListedDocument } from './documentCache';
 import { fetchFromRelay } from './fileRelay';
+import { sendToRelay } from './relayUpload';
 import { prepareForPortal } from './shrinkForPortal';
 
 export interface PortalAccount {
@@ -20,7 +21,8 @@ export interface PortalUploadLogEntry {
   batch_no: string | null;
   file_names: string[];
   processed: boolean;
-  status: 'success' | 'failed';
+  /** `pending`: sent through the file relay, with no confirmed result. */
+  status: 'success' | 'failed' | 'pending';
   message: string | null;
   uploaded_by: string | null;
   created_at: string;
@@ -85,7 +87,7 @@ async function call<T>(body: Record<string, unknown> | FormData): Promise<T> {
   const { data, error } = await supabase.functions.invoke('portal-upload', { body });
   const payload = data as (T & { error?: string }) | null;
   if (payload?.error) throw new Error(payload.error);
-  if (error) throw new Error((await errorMessage(error)) ?? 'The upload service is not reachable.');
+  if (error) throw new Error((await errorMessage(error)) ?? UNREACHABLE);
   return payload as T;
 }
 
@@ -127,15 +129,78 @@ export const searchPortalInvoices = (input: {
   poId?: string;
 }) => call<{ invoices: PortalInvoice[] }>({ action: 'invoice_search', ...input });
 
+const UNREACHABLE = 'The upload service is not reachable.';
+
+/**
+ * Send one file to the portal through the file relay. Null when the relay is not on for uploads, and the
+ * caller then uploads through the function. The file is sent once and never again by itself.
+ */
+async function uploadThroughRelay<T>(
+  accountId: number,
+  prepare: Record<string, unknown>,
+  file: File
+): Promise<T | null> {
+  let plan: { relay: boolean; url: string; ticket: string; job: string };
+  try {
+    plan = await call({
+      ...prepare,
+      accountId,
+      fileName: file.name,
+      fileType: file.type,
+      fileSize: file.size,
+    });
+  } catch (err) {
+    // A function from before the relay uploads; nothing has been sent.
+    if (err instanceof Error && err.message === 'Unknown action.') return null;
+    throw err;
+  }
+  if (!plan.relay) return null;
+
+  let receipt: string | undefined;
+  let problem: string | undefined;
+  try {
+    receipt = (await sendToRelay(plan.url, plan.ticket, file)).receipt;
+  } catch (err) {
+    problem = err instanceof Error ? err.message : 'The upload failed.';
+  }
+  // Asking for the result again is safe: it only checks, and never sends the file.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await call<T>({ action: 'upload_finish', accountId, job: plan.job, receipt, problem });
+    } catch (err) {
+      if (!(err instanceof Error) || err.message !== UNREACHABLE) throw err;
+      if (attempt === 3) {
+        throw new Error('The upload could not be confirmed. Check the invoice in the portal before trying again.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+    }
+  }
+}
+
 export async function uploadInvoiceFiles(input: { accountId: number; invoice: PortalInvoice; files: File[] }) {
   const prepared = await prepareForPortal(input.files);
-  const form = new FormData();
-  form.append('action', 'invoice_upload');
-  form.append('accountId', String(input.accountId));
-  form.append('invoiceKey', String(input.invoice.invoiceKey));
-  form.append('invoiceNo', input.invoice.invoiceNo);
-  for (const file of prepared.files) form.append('files', file, file.name);
-  const result = await call<{ invoice_no: string; message: string; debug?: unknown }>(form);
+  type Uploaded = { invoice_no: string; message: string; debug?: unknown };
+  let result =
+    prepared.files.length === 1
+      ? await uploadThroughRelay<Uploaded>(
+          input.accountId,
+          {
+            action: 'invoice_upload_prepare',
+            invoiceKey: input.invoice.invoiceKey,
+            invoiceNo: input.invoice.invoiceNo,
+          },
+          prepared.files[0]
+        )
+      : null;
+  if (!result) {
+    const form = new FormData();
+    form.append('action', 'invoice_upload');
+    form.append('accountId', String(input.accountId));
+    form.append('invoiceKey', String(input.invoice.invoiceKey));
+    form.append('invoiceNo', input.invoice.invoiceNo);
+    for (const file of prepared.files) form.append('files', file, file.name);
+    result = await call<Uploaded>(form);
+  }
   const debug = { client: prepared.trace, server: result.debug };
   console.info('Invoice upload debug', debug);
   return {
@@ -423,6 +488,14 @@ export const processRevisedInvoices = (input: { accountId: number; ids: number[]
 
 export async function uploadRevisedDocuments(input: { accountId: number; id: number; files: File[] }) {
   const prepared = await prepareForPortal(input.files);
+  if (prepared.files.length === 1) {
+    const sent = await uploadThroughRelay<{ message: string }>(
+      input.accountId,
+      { action: 'revised_upload_prepare', id: input.id },
+      prepared.files[0]
+    );
+    if (sent) return { uploaded: 1 };
+  }
   const form = new FormData();
   form.append('action', 'revised_upload');
   form.append('accountId', String(input.accountId));

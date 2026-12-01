@@ -1,0 +1,19 @@
+{
+  "source": "truPortal.ts at commit 2990cf8, before the request builders moved",
+  "invoice": {
+    "url": "https://clients.trufunding.net/api/UploadInvoiceImages",
+    "headers": {
+      "Content-Type": "application/json;charset=UTF-8",
+      "Accept": "application/json"
+    },
+    "body": "{\"data\":\"{\\\"username\\\":\\\"user \\\\\\\"a\\\\\\\"\\\",\\\"token\\\":\\\"portal-key\\\",\\\"applicationId\\\":\\\"TRUFUNDING\\\",\\\"action\\\":\\\"UPLOAD_IMAGE\\\",\\\"refKey\\\":4600,\\\"note\\\":\\\"upload image\\\",\\\"dataInput\\\":\\\"{\\\\\\\"base64String\\\\\\\":\\\\\\\"JVBERgD/\\\\\\\",\\\\\\\"FileName\\\\\\\":\\\\\\\"POD \\\\\\\\\\\\\\\"1\\\\\\\\\\\\\\\".pdf\\\\\\\",\\\\\\\"FileType\\\\\\\":\\\\\\\"application/pdf\\\\\\\"}\\\"}\"}"
+  },
+  "revised": {
+    "url": "https://clients.trufunding.net/api/FactorsoftUploadforCreateInvoice",
+    "headers": {
+      "Content-Type": "application/json;charset=UTF-8",
+      "Accept": "application/json"
+    },
+    "body": "{\"data\":\"{\\\"user\\\":\\\"user \\\\\\\"a\\\\\\\"\\\",\\\"token\\\":\\\"portal-key\\\",\\\"ShipmentNum\\\":1700000000,\\\"FileName\\\":\\\"POD \\\\\\\"1\\\\\\\".pdf\\\",\\\"extra_info\\\":\\\"application/pdf\\\",\\\"sequence_number\\\":1,\\\"total_files\\\":1,\\\"base64String\\\":\\\"JVBERgD/\\\",\\\"InvoiceInputId\\\":912}\"}"
+  }
+}

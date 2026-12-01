@@ -55,7 +55,7 @@ Do not commit `.env` (with real keys) to version control.
 
 ### File relay (keeps documents out of Supabase egress)
 
-Without it, every document the Download and Batches tabs fetch passes through the `portal-upload` function. With it, the function only sends a short-lived link and a Cloudflare Worker (`relay/`) passes the file from the portal to the browser. Uploads still go through the function.
+Without it, every document passes through the `portal-upload` function. With it, a Cloudflare Worker (`relay/`) passes documents between the portal and the browser. For downloads the function only sends a short-lived link. Uploads are a separate switch (see below).
 
 Do the steps in this order. The app keeps working after each one.
 
@@ -82,6 +82,17 @@ Do step 4 at a quiet time: once both secrets are set, downloads depend on the Wo
 **Check it:** right away, download one document with the browser's Network tab open. The file should come from the `workers.dev` address, and the `portal-upload` responses should be small. A browser tab opened before step 3 still downloads through Supabase until it is reloaded.
 
 **Turn it off:** remove `FILE_RELAY_URL` and `FILE_RELAY_SECRET` from the function secrets. The app goes back to downloading through the function.
+
+#### Uploads through the relay
+
+Covers invoice documents and revised-invoice documents. The function still checks who may upload and blocks a second upload to an invoice, then gives the app a two-minute ticket. The ticket is encrypted and holds the portal key the Worker needs; the portal password stays in Supabase. Afterwards the function looks at the portal's document list to record the result. An upload with no confirmed result shows as **Unconfirmed** and is never retried automatically.
+
+1. Deploy the Worker (`cd relay`, `npx wrangler deploy`), then test one download.
+2. Deploy the function: `npx supabase functions deploy portal-upload --project-ref <your-project-ref>`.
+3. Deploy the web app.
+4. Add the function secret `FILE_RELAY_UPLOADS` with the value `on`, then upload one document you meant to upload anyway and check it in the portal. Portal uploads cannot be undone from OpsDesk.
+
+**Turn uploads off:** remove `FILE_RELAY_UPLOADS`. Downloads stay on the relay.
 
 ### 3. Install and run
 
