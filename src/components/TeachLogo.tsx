@@ -155,9 +155,29 @@ export function LogoPanel({
 
 /** Laid over the page image while marking: drag to draw the box. */
 export function LogoMarker({ marking }: { marking: Marking }) {
+  return <BoxMarker on={marking.on} box={marking.box} onBox={marking.setBox} picture={marking.picture} />;
+}
+
+/**
+ * Laid over the page image: drag to draw a box, kept as fractions of the page. `others` are boxes drawn before,
+ * shown fainter. Used for logos and for areas holding stops.
+ */
+export function BoxMarker({
+  on,
+  box,
+  onBox,
+  picture,
+  others = [],
+}: {
+  on: boolean;
+  box: LogoBox | null;
+  onBox: (box: LogoBox | null) => void;
+  picture?: { current: HTMLImageElement | null };
+  others?: LogoBox[];
+}) {
   const from = useRef<{ x: number; y: number } | null>(null);
   const [drawing, setDrawing] = useState<LogoBox | null>(null);
-  if (!marking.on) return null;
+  if (!on) return null;
   const point = (e: React.PointerEvent<HTMLDivElement>) => {
     const area = e.currentTarget.getBoundingClientRect();
     const share = (value: number) => Math.max(0, Math.min(1, value));
@@ -169,7 +189,7 @@ export function LogoMarker({ marking }: { marking: Marking }) {
     w: Math.abs(a.x - b.x),
     h: Math.abs(a.y - b.y),
   });
-  const shown = drawing ?? marking.box;
+  const shown = drawing ?? box;
   return (
     <div
       data-logo-marker
@@ -178,25 +198,32 @@ export function LogoMarker({ marking }: { marking: Marking }) {
         if (e.button !== 0) return;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        marking.picture.current = e.currentTarget.parentElement?.querySelector('img') ?? null;
+        if (picture) picture.current = e.currentTarget.parentElement?.querySelector('img') ?? null;
         from.current = point(e);
-        marking.setBox(null);
+        onBox(null);
       }}
       onPointerMove={(e) => {
         if (from.current) setDrawing(between(from.current, point(e)));
       }}
       onPointerUp={(e) => {
         if (!from.current) return;
-        const box = between(from.current, point(e));
+        const made = between(from.current, point(e));
         from.current = null;
         setDrawing(null);
-        marking.setBox(box.w >= SMALLEST.w && box.h >= SMALLEST.h ? box : null);
+        onBox(made.w >= SMALLEST.w && made.h >= SMALLEST.h ? made : null);
       }}
       onPointerCancel={() => {
         from.current = null;
         setDrawing(null);
       }}
     >
+      {others.map((o, i) => (
+        <div
+          key={i}
+          className="pointer-events-none absolute border-2 border-dashed border-[#2563eb] bg-[#3b82f6]/10"
+          style={{ left: `${o.x * 100}%`, top: `${o.y * 100}%`, width: `${o.w * 100}%`, height: `${o.h * 100}%` }}
+        />
+      ))}
       {shown && (
         <div
           className="pointer-events-none absolute border-2 border-[#2563eb] bg-[#3b82f6]/20"

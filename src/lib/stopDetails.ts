@@ -3,7 +3,7 @@
  * the text sits on the page. Rate cons stack these in one column, some with a label column to the left.
  */
 import type { Stop } from '@/lib/rateCon';
-import type { Segment, TeachPage } from '@/lib/rateConRules';
+import { readValue, type Segment, type TeachPage } from '@/lib/rateConRules';
 import { parseDates, parseReferences, parseTime } from '@/lib/stopTimes';
 
 const STATES =
@@ -14,8 +14,8 @@ const CITY_LINE = new RegExp(`[A-Za-z.]\\s*,\\s*(?:${STATES})\\b|\\b(?:${STATES}
 /** Whether a line ends an address: "City, ST" or "City ST 12345". */
 export const isCityLine = (text: string) => CITY_LINE.test(text);
 
-const PICKUP = /\b(shipper|pick\s*-?\s*up|origin|load\s+at)\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b/i;
-const DELIVERY = /\b(consignee|receiver|delivery|deliver\s+to|destination|drop\s*off|consignment)\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b/i;
+const PICKUP = /\b(shipper|pick\s*-?\s*up|origin|load\s+at)\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b|(?<![\w,])PU\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
+const DELIVERY = /\b(consignee|receiver|delivery|deliver\s+to|destination|drop\s*off|consignment)\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b|\bdeliver\s*:|(?<![\w,])DEL\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
 /** A field name standing alone, with its value beside it. */
 const LABEL =
   /^(company|name|address\s*\d?|addr|location|facility|street|city\s*[,/]?\s*(st|state)?\s*[,/]?\s*(zip(\s*code)?)?|ship\s?(to|from)|shipper|consignee|receiver|pick\s*-?\s*up|delivery|deliver\s+to|origin|destination)\s*(name)?\s*[:#]?\s*\d?$/i;
@@ -82,7 +82,12 @@ function headingOf(segments: Segment[], city: Segment): { kind: Stop['type']; se
   if (!heading) return undefined;
   const pickup = PICKUP.exec(heading.text);
   const delivery = DELIVERY.exec(heading.text);
-  return { segment: heading, kind: !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery' };
+  const first: Stop['type'] = !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery';
+  // One run naming both ("Pickup | Delivery"): the column on its right half is the second kind named.
+  if (pickup && delivery && heading.w > 0 && !isCityLine(heading.text) && city.x >= heading.x + heading.w / 2) {
+    return { segment: heading, kind: first === 'pickup' ? 'delivery' : 'pickup' };
+  }
+  return { segment: heading, kind: first };
 }
 
 /**
@@ -130,6 +135,84 @@ interface Block extends Pick<Stop, 'date' | 'time' | 'refs'> {
   zip: string;
   kind?: Stop['type'];
   segments: Segment[];
+  /** The "City, ST" run, and which of the given pages it is on. */
+  city: Segment;
+  page: number;
+}
+
+/** The facility's name and street among the lines around a city; null when they are an office's. */
+function facilityOf(around: string[], city: string): { name?: string; address?: string } | null {
+  if (around.some((line) => OFFICE.test(line))) return null;
+  const lines = around.filter(usable);
+  const first = lines.findIndex((line) => STREET.test(line));
+  // The city written again above its own line is not a facility's name.
+  const names = (first < 0 ? lines : lines.slice(0, first)).filter(
+    (line) => !STREET.test(line) && line.toLowerCase() !== city.toLowerCase()
+  );
+  const streets = lines.filter((line) => STREET.test(line));
+  return { name: names[0], address: streets.length ? streets.join(', ') : undefined };
+}
+
+/** A box on a page, as fractions of the page from its top-left corner. */
+export interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The runs of text lying at least half inside an area. */
+export function segmentsInArea(segments: Segment[], area: Area): Segment[] {
+  return segments.filter((s) => {
+    const width = Math.min(s.x + s.w, area.x + area.w) - Math.max(s.x, area.x);
+    const height = Math.min(s.y + s.h, area.y + area.h) - Math.max(s.y, area.y);
+    return s.w > 0 && s.h > 0 && width > 0 && height > 0 && (width * height) / (s.w * s.h) >= 0.5;
+  });
+}
+
+/** Text runs as rows of text, top to bottom, each read left to right. */
+export function rowsOf(segments: Segment[]): string[] {
+  const rows: Segment[][] = [];
+  for (const segment of [...segments].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const row = rows.find((r) => Math.abs(r[0].y - segment.y) < segment.h * 0.7);
+    if (row) row.push(segment);
+    else rows.push([segment]);
+  }
+  return rows.map((row) => row.sort((a, b) => a.x - b.x).map((s) => s.text).join(' '));
+}
+
+/**
+ * The stops written in a marked area, whatever heading words are or are not near them: every city line in it
+ * is one stop of the given kind, with the facility and street written above it in the area, and the date,
+ * time and reference numbers from the rest of the text.
+ */
+export function stopsInArea(segments: Segment[], area: Area, type: Stop['type']): { stop: Stop; city: Segment }[] {
+  const inside = segmentsInArea(segments, area);
+  const cities = inside.filter((s) => isCityLine(s.text)).sort((a, b) => a.y - b.y || a.x - b.x);
+  const used = new Set<Segment>(cities);
+  const made = cities.flatMap((city) => {
+    const found = readValue(type, city.text);
+    if (!found) return [];
+    const above = linesAbove(inside, city);
+    above.forEach((s) => used.add(s));
+    const before = tidy(city.text.slice(0, found.at).replace(/^.*\bzip(\s*code)?\b|^.*city\s*\/\s*st[a-z]*/i, '').replace(/^[A-Za-z #/]{0,25}\d?\s*:/, ''));
+    const inline = before
+      .split(/\s*[,|]\s*/)
+      .map(tidy)
+      .filter((part) => part.length > 1 && !LABEL.test(part) && !NOT_ADDRESS.test(part));
+    const facility = facilityOf([...above.map((s) => tidy(s.text)), ...inline], found.value.split(/,\s*/)[0]) ?? {};
+    const [, place, zip] = /^(.*?, [A-Z]{2})(?: (\d{5}))?$/.exec(found.value) ?? [];
+    return [{ city, stop: { type, place: place ?? found.value, zip: zip ?? '', ...facility } as Stop }];
+  });
+  // What is left (dates, times, references) belongs to the nearest stop.
+  const rest = inside.filter((s) => !used.has(s));
+  return made.map((m) => {
+    const mine = rest.filter((s) => {
+      const near = (c: Segment) => Math.abs(s.x - c.x) * 0.5 + Math.abs(s.y - c.y);
+      return made.every((o) => near(m.city) <= near(o.city));
+    });
+    return { ...m, stop: { ...m.stop, ...appointment(rowsOf(mine).filter((row) => !HEADING.test(row.trim()))) } };
+  });
 }
 
 /** Every place on the pages where a stop's city is written, with what stands around it. */
@@ -139,7 +222,7 @@ function blocksFor(stop: Stop, pages: TeachPage[]): Block[] {
   const escaped = city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   const written = new RegExp(`(?<![A-Za-z])${escaped}\\s*,?\\s*${state}\\b\\.?\\s*(\\d{5})?`, 'i');
   const blocks: Block[] = [];
-  for (const page of pages) {
+  for (const [pageIndex, page] of pages.entries()) {
     for (const segment of page.segments) {
       const match = written.exec(segment.text);
       if (!match || (stop.zip && match[1] && match[1] !== stop.zip)) continue;
@@ -156,21 +239,16 @@ function blocksFor(stop: Stop, pages: TeachPage[]): Block[] {
         .map(tidy)
         .filter((part) => part.length > 1 && !LABEL.test(part) && !NOT_ADDRESS.test(part));
       const around = [...above.map((s) => tidy(s.text)), ...inline];
-      if (around.some((line) => OFFICE.test(line))) continue;
-      const lines = around.filter(usable);
-      const first = lines.findIndex((line) => STREET.test(line));
-      // The city written again above its own line is not a facility's name.
-      const names = (first < 0 ? lines : lines.slice(0, first)).filter(
-        (line) => !STREET.test(line) && line.toLowerCase() !== city.toLowerCase()
-      );
-      const streets = lines.filter((line) => STREET.test(line));
+      const facility = facilityOf(around, city);
+      if (!facility) continue;
       const heading = headingOf(page.segments, segment);
       blocks.push({
-        name: names[0],
-        address: streets.length ? streets.join(', ') : undefined,
+        ...facility,
         zip: match[1] ?? '',
         kind: heading?.kind,
         segments: [...above, segment],
+        city: segment,
+        page: pageIndex,
         ...appointment(textBeside(page.segments, [...above, segment], segment, heading?.segment)),
       });
     }
@@ -199,13 +277,63 @@ function chosenBlocks(stop: Stop, pages: TeachPage[]): Block[] {
   return mine.slice(0, 1);
 }
 
-/** The stops with their facility name, street and zip filled in from the pages. */
-export function describeStops(stops: Stop[], pages: TeachPage[]): Stop[] {
-  return stops.flatMap((stop) => {
-    const blocks = chosenBlocks(stop, pages);
-    if (blocks.length === 0) return [stop];
-    return blocks.map((b) => ({ ...stop, zip: stop.zip || b.zip, name: b.name, address: b.address, date: b.date, time: b.time, refs: b.refs }));
-  });
+const otherKind = (type: Stop['type']): Stop['type'] => (type === 'pickup' ? 'delivery' : 'pickup');
+const sameStop = (a: Stop, b: Stop) =>
+  a.type === b.type && a.place === b.place && (a.name ?? '') === (b.name ?? '') && (a.address ?? '') === (b.address ?? '');
+
+/**
+ * The stops with their facility name, street and zip filled in from the pages. A stop whose own heading on the
+ * page says the other kind (two columns under one "Pickup | Delivery" row, say) is made that kind. Stops of the
+ * `fixed` kinds, which a person taught, are never changed or given to.
+ */
+export function describeStops(stops: Stop[], pages: TeachPage[], fixed: Stop['type'][] = []): Stop[] {
+  const made: { stop: Stop; flipped: boolean }[] = [];
+  for (const stop of stops) {
+    let kept = stop;
+    let flipped = false;
+    let blocks = chosenBlocks(stop, pages);
+    if (blocks.length === 0 && !fixed.includes(stop.type)) {
+      const opposite: Stop = { ...stop, type: otherKind(stop.type) };
+      const there = chosenBlocks(opposite, pages);
+      if (there.length > 0) {
+        if (!fixed.includes(opposite.type)) {
+          kept = opposite;
+          blocks = there;
+          flipped = true;
+        } else if (stops.some((s) => s.type === opposite.type && s.place === stop.place)) {
+          // Already a taught stop of the other kind: this one is the same place read the wrong way round.
+          continue;
+        }
+      }
+    }
+    if (blocks.length === 0) {
+      // A kind that was taught keeps its stops even where the heading above says otherwise: the writing is still theirs.
+      const [any] = blocksFor(kept, pages).sort((a, b) => score(b, kept.type) - score(a, kept.type));
+      if (any) blocks = [any];
+    }
+    if (blocks.length === 0) made.push({ stop: kept, flipped });
+    else {
+      for (const b of blocks) {
+        made.push({
+          stop: { ...kept, zip: kept.zip || b.zip, name: b.name, address: b.address, date: b.date, time: b.time, refs: b.refs },
+          flipped,
+        });
+      }
+    }
+  }
+  if (!made.some((m) => m.flipped)) return made.map((m) => m.stop);
+  // A stop made the other kind may already be there from another reading of the same address.
+  const kept = made.filter((m, i) => !m.flipped || !made.some((o, j) => j !== i && (!o.flipped || j < i) && sameStop(o.stop, m.stop)));
+  return kept.map((m) => m.stop).sort((a, b) => Number(a.type === 'delivery') - Number(b.type === 'delivery'));
+}
+
+/**
+ * Where a stop's "City, ST" line is written, and on which of the pages, whatever kind the heading above it
+ * says. Undefined when it is not on the pages.
+ */
+export function stopCityLine(stop: Stop, pages: TeachPage[]): { segment: Segment; page: number } | undefined {
+  const [best] = blocksFor(stop, pages).sort((a, b) => score(b, stop.type) - score(a, stop.type));
+  return best ? { segment: best.city, page: best.page } : undefined;
 }
 
 /** The runs of text that make up these stops, to mark them on the page. */

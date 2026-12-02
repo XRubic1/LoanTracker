@@ -50,6 +50,11 @@ export interface Rule {
   value?: string;
   /** Amounts only: the value is the total of a table column headed by `label`, wherever the column ends. */
   column?: boolean;
+  /**
+   * Fields with several values only: what this place reads is taken OUT of the field's result (a stop that is
+   * not one, or belongs to the other kind) instead of added to it.
+   */
+  exclude?: boolean;
   /** Further places to look, taught besides this one. */
   more?: Rule[];
 }
@@ -103,14 +108,19 @@ export const ruleDomains = (rule: Rule | undefined) => [
  * kept behind them. Removing places is done by forgetting the rule. Null when there is nothing to save.
  */
 export function combineRule(taught: Rule[], previous: Rule | undefined): Rule | null {
-  const seen = new Set<string>();
-  const places = [...taught, ...placesOf(previous)].filter((p) => {
-    const key = JSON.stringify(
+  const where = (p: Rule) =>
+    JSON.stringify(
       p.value ??
         (p.column ? ['column', p.label] : p.label ? [p.label, p.inline, p.dx.toFixed(3), p.dy.toFixed(3)] : [p.page, p.x.toFixed(3), p.y.toFixed(3)])
     );
-    if (seen.has(key)) return false;
-    seen.add(key);
+  const key = (p: Rule) => `${p.exclude ? 'exclude' : 'include'}:${where(p)}`;
+  // Teaching a spot the other way round (included after excluded, or the reverse) cancels the earlier place.
+  const reversed = new Set(taught.map((p) => `${p.exclude ? 'include' : 'exclude'}:${where(p)}`));
+  const seen = new Set<string>();
+  const places = [...taught, ...placesOf(previous).filter((p) => !reversed.has(key(p)))].filter((p) => {
+    const k = key(p);
+    if (seen.has(k)) return false;
+    seen.add(k);
     return true;
   });
   if (places.length === 0) return null;
@@ -284,15 +294,36 @@ export const joinValues = (field: RuleField, values: string[]) => values.join(fi
  */
 export function applyRule(field: RuleField, rule: Rule, pages: TeachPage[]): string | null {
   if (MANY.includes(field)) {
-    const all = [...new Set(placesOf(rule).flatMap((place) => readPlace(field, place, pages)))];
+    const out = excludedValues(field, rule, pages);
+    const all = [
+      ...new Set(
+        placesOf(rule)
+          .filter((place) => !place.exclude)
+          .flatMap((place) => readPlace(field, place, pages))
+      ),
+    ].filter((v) => !isExcluded(field, v, out));
     return all.length ? joinValues(field, all) : null;
   }
-  for (const place of placesOf(rule)) {
+  for (const place of placesOf(rule).filter((p) => !p.exclude)) {
     const [value] = readPlace(field, place, pages);
     if (value != null) return value;
   }
   return null;
 }
+
+/** What the rule's exclude places read on these pages: values that are not wanted. */
+export function excludedValues(field: RuleField, rule: Rule | undefined, pages: TeachPage[]): string[] {
+  return [...new Set(placesOf(rule).filter((p) => p.exclude).flatMap((place) => readPlace(field, place, pages)))];
+}
+
+/** Stops are compared by "City, ST", without the zip, which is not always written. */
+const sameThing = (field: RuleField, a: string, b: string) => {
+  const plain = (v: string) => (field === 'pickup' || field === 'delivery' ? v.replace(/\s+\d{5}$/, '') : v).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return plain(a) === plain(b);
+};
+
+/** Whether a value is one the rule's exclude places read. */
+export const isExcluded = (field: RuleField, value: string, excluded: string[]) => excluded.some((e) => sameThing(field, e, value));
 
 /** A stored rule, if it has the right shape. Further places that do not are left out. */
 export function parseRule(raw: unknown): Rule | null {
@@ -300,6 +331,7 @@ export function parseRule(raw: unknown): Rule | null {
   const numbers = [r?.dx, r?.dy, r?.x, r?.y, r?.page];
   if (!r || !numbers.every((n) => Number.isFinite(n)) || !(r.label === null || typeof r.label === 'string')) return null;
   if (r.value !== undefined && typeof r.value !== 'string') return null;
+  if (r.exclude !== undefined && typeof r.exclude !== 'boolean') return null;
   const { more, ...first } = r as Rule;
   const rest = Array.isArray(more) ? more.map(parseRule).filter((p): p is Rule => p != null) : [];
   return rest.length ? { ...first, more: rest } : first;

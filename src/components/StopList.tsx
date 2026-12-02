@@ -23,7 +23,16 @@ export function PaperworkNote({ work }: { work: Paperwork }) {
 const kindName = { pickup: 'Pickup', delivery: 'Delivery' } as const;
 
 /** Each stop with its facility, street, city and zip, numbered when there are several of a kind. */
-export function StopList({ stops, taught = [] }: { stops: Stop[]; taught?: string[] }) {
+export function StopList({
+  stops,
+  taught = [],
+  actions,
+}: {
+  stops: Stop[];
+  taught?: string[];
+  /** Buttons shown under each stop. */
+  actions?: (stop: Stop) => React.ReactNode;
+}) {
   return (
     <ol className="space-y-2">
       {stops.map((stop, index) => {
@@ -56,6 +65,7 @@ export function StopList({ stops, taught = [] }: { stops: Stop[]; taught?: strin
                 <span className="block break-all text-muted">{stop.refs.slice(0, 4).map((r) => `${r.label} ${r.value}`).join(' · ')}</span>
               )}
               {retailer && <span className="block font-semibold text-yellow">⚠ {retailer}: additional documents</span>}
+              {actions && <span className="mt-0.5 flex flex-wrap gap-x-3">{actions(stop)}</span>}
             </span>
           </li>
         );

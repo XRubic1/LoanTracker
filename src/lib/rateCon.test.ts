@@ -138,6 +138,23 @@ describe('rate confirmation', () => {
   });
 });
 
+describe('stop headings', () => {
+  const lines = (...rest: string[]) =>
+    page(2, ['Acme Brokerage LLC', 'Carrier Rate Confirmation', 'Carrier: Blue Road Transport LLC', 'Total $1,000.00', ...rest].join('\n'));
+  const kinds = (...rest: string[]) => read(lines(...rest)).stops.map((s) => `${s.type} ${s.place}`);
+
+  it('knows PU, DEL, Pickup: and Deliver:', () => {
+    expect(kinds('PU:', 'Dayton, OH 45402', 'DEL:', 'Reno, NV 89501')).toEqual(['pickup Dayton, OH', 'delivery Reno, NV']);
+    expect(kinds('PU 1 | Dayton, OH 45402', 'DEL 1 | Reno, NV 89501')).toEqual(['pickup Dayton, OH', 'delivery Reno, NV']);
+    expect(kinds('Pickup: Dayton, OH 45402', 'Deliver: Reno, NV 89501')).toEqual(['pickup Dayton, OH', 'delivery Reno, NV']);
+    expect(kinds('SO 5', 'Reno, NV 89501')).toEqual(['delivery Reno, NV']);
+  });
+
+  it('does not take the word "Del" in a city for a heading', () => {
+    expect(kinds('Shipper', 'Del Rio, TX 78840')).toEqual(['pickup Del Rio, TX']);
+  });
+});
+
 describe('company names', () => {
   it('matches different spellings of one company only', () => {
     expect(sameCompany('BLUE ROAD TRANSPORT LLC', 'Blue Road Transport, Inc.')).toBe(true);
