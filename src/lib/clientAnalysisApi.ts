@@ -1,4 +1,5 @@
 import { getSupabase } from '@/lib/supabase';
+import type { ConcentrationClient } from '@/lib/brokerConcentration';
 import type { AnalysisSettings, DailyRow, ManualField, MonthRow, OverviewDay, OverviewMonth } from '@/lib/clientAnalysis';
 
 export interface AnalysisAccount {
@@ -141,4 +142,28 @@ export async function loadOverview(): Promise<OverviewData> {
       invoice_count: numeric(m.invoice_count),
     })),
   };
+}
+
+/** Today's balances and debtors for one client, without the months and history (quick). */
+export const snapshotAnalysis = (accountId: number) => call<{ ok: true }>({ action: 'snapshot', accountId });
+
+/** Every client's newest snapshot of its largest debtors, for the broker concentration list. */
+export async function loadConcentration(): Promise<ConcentrationClient[]> {
+  const raw = await call<{
+    clients: { id: number; label: string; snapshot: Record<string, unknown> | null }[];
+  }>({ action: 'concentration' });
+  return raw.clients.map((c) => ({
+    id: c.id,
+    label: c.label,
+    snapshot: c.snapshot
+      ? {
+          day: String(c.snapshot.day),
+          ar_balance: Number(c.snapshot.ar_balance),
+          top_debtors: ((c.snapshot.top_debtors as { name: string; balance: number }[] | null) ?? []).map((d) => ({
+            name: d.name,
+            balance: Number(d.balance),
+          })),
+        }
+      : null,
+  }));
 }

@@ -324,6 +324,38 @@ Deno.serve(async (req) => {
       return json({ accounts, daily, months: months ?? [] });
     }
 
+    // The largest debtors (brokers) of every client, from each client's latest snapshot.
+    if (action === 'concentration') {
+      const { data: list } = await admin
+        .from('portal_upload_accounts')
+        .select('id, label')
+        .eq('owner_id', caller.ownerId)
+        .order('label');
+      const accounts = (list ?? []) as { id: number; label: string }[];
+      if (accounts.length === 0) return json({ clients: [] });
+
+      const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const { data: rows, error } = await admin
+        .from('client_analysis_daily')
+        .select('account_id, day, ar_balance, top_debtors, collected_at')
+        .in('account_id', accounts.map((a) => a.id))
+        .gte('day', since)
+        .order('day', { ascending: false })
+        .limit(5000);
+      if (error) return json({ error: error.message }, 500);
+
+      // Days filled in from history have no debtor list; take each client's newest real snapshot.
+      const latest = new Map<number, Record<string, unknown>>();
+      for (const row of (rows ?? []) as Record<string, unknown>[]) {
+        const debtors = row.top_debtors as unknown[] | null;
+        if (!Array.isArray(debtors) || debtors.length === 0) continue;
+        if (!latest.has(Number(row.account_id))) latest.set(Number(row.account_id), row);
+      }
+      return json({
+        clients: accounts.map((a) => ({ id: a.id, label: a.label, snapshot: latest.get(a.id) ?? null })),
+      });
+    }
+
     const accountId = Number(body.accountId);
     const { data: found } = Number.isInteger(accountId)
       ? await admin
@@ -361,6 +393,13 @@ Deno.serve(async (req) => {
         latest: latest.data ?? null,
         settings: settings.data ?? { advance_rate: 98, hold_accounts: 0, active_debtors: null },
       });
+    }
+
+    // Just today's balances and debtors for one client (quick), without the months and history.
+    if (action === 'snapshot') {
+      const problems = await refreshAccount(admin, account, { snapshot: true, months: [] });
+      if (problems.length) return json({ error: problems.join(' ') }, 502);
+      return json({ ok: true });
     }
 
     if (action === 'refresh') {

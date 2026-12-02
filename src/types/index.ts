@@ -220,6 +220,7 @@ export type PageId =
   | 'upload'
   | 'download'
   | 'analysis'
+  | 'concentration'
   | 'batches'
   | 'worksheet'
   | 'clients'
