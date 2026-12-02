@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FloatingWindow } from '@/components/FloatingWindow';
 import { PopupWindow } from '@/components/PopupWindow';
-import { LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
+import { BoxMarker, LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
 import { StopList } from '@/components/StopList';
 import {
   brokerDomainGuess,
@@ -16,6 +16,7 @@ import {
   applyRule,
   brokerKey,
   combineRule,
+  excludedValues,
   FIELD_NAMES,
   placesOf,
   readValue,
@@ -26,13 +27,38 @@ import {
 } from '@/lib/rateConRules';
 import type { BrokerLogo } from '@/lib/logoMatch';
 import { MOST_INVOICE_PAGES } from '@/lib/invoiceLength';
-import { inReadingOrder } from '@/lib/rateCon';
+import { inReadingOrder, type Stop } from '@/lib/rateCon';
 import { forgetRule, saveRule } from '@/lib/rateConRulesDb';
 import { rasterizePdf } from '@/lib/rasterizePdf';
-import { cityLineBelow, isCityLine, stopSegments } from '@/lib/stopDetails';
+import {
+  cityLineBelow,
+  isCityLine,
+  rowsOf,
+  segmentsInArea,
+  stopCityLine,
+  stopSegments,
+  stopsInArea,
+  type Area,
+} from '@/lib/stopDetails';
 
 /** The order the steps are taken in. */
 const FIELDS: RuleField[] = ['load', 'amount', 'broker', 'carrier', 'pickup', 'delivery', 'domain'];
+
+const FIT_KEY = 'opsdesk.teachFit';
+type Fit = 'page' | 'width';
+const storedFit = (): Fit => {
+  try {
+    return window.localStorage.getItem(FIT_KEY) === 'width' ? 'width' : 'page';
+  } catch {
+    return 'page';
+  }
+};
+
+/** An area marked on one of the pages, with the stops it holds. */
+interface MarkedArea {
+  page: number;
+  box: Area;
+}
 
 const shown = (field: RuleField, value: string) =>
   field === 'amount' ? Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' }) : value;
@@ -114,7 +140,21 @@ export function TeachModal({
   const drawn = useRef(new Map<string, { key: string; url: string; ratio: number }>());
   const loader = useRef(loadFile);
   loader.current = loadFile;
-  const scroller = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  /** The page is shown whole, or as wide as the window with the rest scrolled to. */
+  const [fit, setFit] = useState<Fit>(storedFit);
+  /** The room the page has, measured in whichever window it is drawn in. */
+  const [holder, setHolder] = useState<HTMLDivElement | null>(null);
+  const [room, setRoom] = useState({ w: 0, h: 0 });
+  const holderRef = useCallback((el: HTMLDivElement | null) => {
+    scroller.current = el;
+    setHolder(el);
+  }, []);
+  /** Selecting an area that holds stops: the box being drawn, and those kept to save together. */
+  const [selecting, setSelecting] = useState(false);
+  const [areaBox, setAreaBox] = useState<Area | null>(null);
+  const [areas, setAreas] = useState<MarkedArea[]>([]);
+  const areaPicture = useRef<HTMLImageElement | null>(null);
 
   const done = step >= FIELDS.length;
   const field = FIELDS[Math.min(step, FIELDS.length - 1)];
@@ -190,11 +230,32 @@ export function TeachModal({
     return () => cache.forEach((i) => URL.revokeObjectURL(i.url));
   }, []);
 
-  // Bring the marked text into view.
+  // The window may be a separate browser window, whose own ResizeObserver must watch the element.
+  useEffect(() => {
+    if (!holder) return;
+    const view = holder.ownerDocument.defaultView as (Window & typeof globalThis) | null;
+    const Observer = view?.ResizeObserver ?? window.ResizeObserver;
+    const measure = () => setRoom({ w: holder.clientWidth, h: holder.clientHeight });
+    measure();
+    const watch = new Observer(measure);
+    watch.observe(holder);
+    return () => watch.disconnect();
+  }, [holder]);
+
+  const chooseFit = (next: Fit) => {
+    setFit(next);
+    try {
+      window.localStorage.setItem(FIT_KEY, next);
+    } catch {
+      // Without storage the choice lasts until the window is closed.
+    }
+  };
+
+  // Bring the marked text into view (only when the page is wider than the window and scrolls).
   const marked = spots.find((s) => s.page === index)?.segment;
   useEffect(() => {
     const box = scroller.current;
-    if (!box || image?.key !== pageKey) return;
+    if (!box || fit !== 'width' || image?.key !== pageKey) return;
     // The window the page is drawn in: the main one may be covered, and then it pauses these frames.
     const view = box.ownerDocument.defaultView ?? window;
     const frame = view.requestAnimationFrame(() => {
@@ -202,7 +263,7 @@ export function TeachModal({
       if (picture) box.scrollTop = marked ? Math.max(0, marked.y * picture.clientHeight - box.clientHeight / 3) : 0;
     });
     return () => view.cancelAnimationFrame(frame);
-  }, [image, pageKey, marked, field]);
+  }, [image, pageKey, marked, field, fit]);
 
   // A different invoice length shows different pages, so anything picked on the old ones is let go. Opening
   // the window is not a change: it stays on the page of the value read.
@@ -223,7 +284,15 @@ export function TeachModal({
     setPicks([]);
     setDoubt(null);
     setMessage(null);
+    stopSelecting();
   };
+
+  /** Leave area selection, letting go of every box drawn. */
+  function stopSelecting() {
+    setSelecting(false);
+    setAreaBox(null);
+    setAreas([]);
+  }
 
   /** One clicked place moves on to the next field; several picked ones stay on this one. */
   const save = async (places: Rule[], several = false) => {
@@ -240,6 +309,7 @@ export function TeachModal({
       const count = placesOf(rule).length;
       // Picks are kept until here, so a refused or failed save loses none of them.
       setPicks([]);
+      stopSelecting();
       if (!several) setStep(step + 1);
       setMessage({
         ok: true,
@@ -339,6 +409,128 @@ export function TeachModal({
     }
   };
 
+  // ---- places saved for this field, and what to do about a listed stop ----
+
+  /** What each saved place of this field reads on these pages. */
+  const chips = useMemo(
+    () =>
+      done
+        ? []
+        : placesOf(saved[field]).map((place, at) => ({
+            at,
+            exclude: !!place.exclude,
+            reads: place.exclude ? excludedValues(field, place, candidates) : (applyRule(field, place, candidates)?.split(field === 'domain' ? ',' : ' | ') ?? []),
+          })),
+    // `saved` is rebuilt on every render; the rules it comes from are what change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [done, field, rules, candidates]
+  );
+
+  const failed = (err: unknown, fallback: string) => setMessage({ ok: false, text: err instanceof Error ? err.message : fallback });
+
+  /** Saves a field's rule from the places left, or forgets it when none is. */
+  const store = async (which: RuleField, places: Rule[]) => {
+    const rule = combineRule(places, undefined);
+    if (rule) await saveRule(broker, which, rule);
+    else await forgetRule(broker, which);
+  };
+
+  const removePlace = async (at: number) => {
+    setSaving(true);
+    try {
+      await store(field, placesOf(saved[field]).filter((_, i) => i !== at));
+      await onChanged();
+      setLast(null);
+      setMessage({ ok: true, text: 'That place was removed.' });
+    } catch (err) {
+      failed(err, 'Could not remove the place');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** The place that reads this stop and no other, anchored on its heading when that is its alone. */
+  const stopPlace = (stop: Stop, which: RuleField): Rule | null => {
+    const found = stopCityLine(stop, candidates);
+    const rule = found && teachRule(which, candidates[found.page], found.segment);
+    if (!found || !rule) return null;
+    // A heading shared with other stops would take them along, so such a stop is told apart by its spot.
+    const reads = applyRule(which, rule, candidates)?.split(' | ') ?? [];
+    if (rule.label && reads.length > 1) {
+      return { label: null, inline: false, dx: 0, dy: 0, x: found.segment.x, y: found.segment.y, page: candidates[found.page].position };
+    }
+    return rule;
+  };
+
+  /** "Not a stop", or "It's a delivery": remembered for this broker by where the stop is written. */
+  const reviseStop = async (stop: Stop, move: boolean) => {
+    if (!isStop) return;
+    const other: RuleField = field === 'pickup' ? 'delivery' : 'pickup';
+    const place = stopPlace(stop, field);
+    if (!place) {
+      setMessage({ ok: false, text: 'That stop could not be found on the pages.' });
+      return;
+    }
+    setSaving(true);
+    try {
+      await store(field, [{ ...place, exclude: true }, ...placesOf(saved[field])]);
+      if (move) {
+        const places = [place];
+        // A taught kind replaces what was read, so what is already read of the other kind is taught with it.
+        if (!saved[other]) {
+          for (const s of reading?.rateCon.stops.filter((x) => x.type === other) ?? []) {
+            const existing = stopPlace(s, other);
+            if (existing) places.push(existing);
+          }
+        }
+        await store(other, [...places, ...placesOf(saved[other])]);
+      }
+      await onChanged();
+      setLast(null);
+      setMessage({ ok: true, text: move ? `${stop.place} is now a ${other}.` : `${stop.place} is no longer read as a stop.` });
+    } catch (err) {
+      failed(err, 'Could not save');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ---- selecting an area ----
+
+  const everyArea: MarkedArea[] = areaBox ? [...areas, { page: index, box: areaBox }] : areas;
+  /** The stops in each area, read from the text lying in it. */
+  const areaStops = everyArea.map((a) => stopsInArea(candidates[a.page]?.segments ?? [], a.box, field === 'delivery' ? 'delivery' : 'pickup'));
+  const areaBoxStops = areaBox ? areaStops[areaStops.length - 1] : [];
+  const areaRows = areaBox && page ? rowsOf(segmentsInArea(page.segments, areaBox)) : [];
+  const areaTotal = areaStops.reduce((n, s) => n + s.length, 0);
+
+  const keepArea = () => {
+    if (!areaBox || areaBoxStops.length === 0) return;
+    setAreas((current) => [...current, { page: index, box: areaBox }]);
+    setAreaBox(null);
+  };
+
+  const saveAreas = () => {
+    const picked = areaStops.flatMap((found, i) => found.map((f) => ({ segment: f.city, page: everyArea[i].page })));
+    if (picked.length > 0) teach(picked, true);
+  };
+
+  // Escape lets go of the boxes, in the window the page is drawn in.
+  useEffect(() => {
+    if (!selecting || !holder) return;
+    const doc = holder.ownerDocument;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') stopSelecting();
+    };
+    doc.addEventListener('keydown', onKey);
+    return () => doc.removeEventListener('keydown', onKey);
+    // stopSelecting only sets state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selecting, holder]);
+
+  // A box belongs to the page it was drawn on.
+  useEffect(() => setAreaBox(null), [index]);
+
   const value = done ? '' : currentValue(field, reading, broker) || (field === 'amount' && mentioned ? shown('amount', mentioned) : mentioned);
   const logoMarking = useLogoMarking({
     active: !done && field === 'broker',
@@ -362,6 +554,7 @@ export function TeachModal({
     goTo(step + 1);
   };
   const button = 'border border-border bg-panel px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50';
+  const small = 'border border-border bg-panel px-2 py-0.5 text-xs text-accent hover:border-accent disabled:opacity-50';
   const quiet = 'text-xs text-muted underline hover:text-red';
   const several = picks.length > 0;
 
@@ -389,7 +582,7 @@ export function TeachModal({
       </ol>
 
       {/* Never more than half the window, so the page below stays in view however many are picked. */}
-      <div className="max-h-[50%] shrink-0 overflow-y-auto border-b border-border bg-surface px-4 py-3">
+      <div className="max-h-[50%] shrink-0 overflow-y-auto border-b border-border bg-surface px-3 py-1.5">
         {done ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className="min-w-0 flex-1 text-sm text-green">✓ All fields are done.</p>
@@ -409,14 +602,29 @@ export function TeachModal({
                 )}
               </div>
               {stops.length > 0 ? (
-                <div className="my-1">
-                  <div className="mb-1 text-sm font-semibold text-ink">
+                <div className="my-0.5">
+                  <div className="mb-0.5 text-sm font-semibold text-ink">
                     {stops.length} {stops.length === 1 ? field : field === 'pickup' ? 'pickups' : 'deliveries'} read
                   </div>
-                  <StopList stops={stops} />
+                  <StopList
+                    stops={stops}
+                    actions={(stop) => {
+                      const link = 'text-[11px] text-muted underline hover:text-ink disabled:opacity-50';
+                      return (
+                        <>
+                          <button type="button" disabled={saving} onClick={() => void reviseStop(stop, true)} className={link}>
+                            {field === 'pickup' ? 'It’s a delivery' : 'It’s a pickup'}
+                          </button>
+                          <button type="button" disabled={saving} onClick={() => void reviseStop(stop, false)} className={link}>
+                            Not a stop
+                          </button>
+                        </>
+                      );
+                    }}
+                  />
                 </div>
               ) : (
-                <div className={`break-words text-lg font-semibold ${value ? 'text-ink' : 'text-muted'}`}>
+                <div className={`break-words text-base font-semibold ${value ? 'text-ink' : 'text-muted'}`}>
                   {value || 'Not found'}
                 </div>
               )}
@@ -433,6 +641,17 @@ export function TeachModal({
                 {saved[field] && placesOf(saved[field]).length > 1 && ` ${placesOf(saved[field]).length} places remembered.`}
               </div>
             </div>
+            {isStop && !several && (
+              <button
+                type="button"
+                disabled={saving}
+                aria-pressed={selecting}
+                onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+                className={selecting ? 'border border-accent bg-panel px-2 py-1 text-xs text-accent' : button}
+              >
+                {selecting ? 'Done selecting' : 'Select area'}
+              </button>
+            )}
             {saved[field] && !several && (
               <button type="button" disabled={saving} onClick={() => void forget()} className={quiet}>
                 Forget rule
@@ -460,6 +679,86 @@ export function TeachModal({
           </div>
         )}
         {!done && field === 'broker' && <LogoPanel marking={logoMarking} logos={logos} seen={reading?.logo} />}
+        {chips.length > 0 && (
+          <ul className="mt-1 flex flex-wrap gap-1" aria-label="Saved places">
+            {chips.map((chip) => (
+              <li key={chip.at} className="flex items-center border border-border bg-panel text-[11px]">
+                <span
+                  className={`max-w-[200px] truncate px-1.5 py-0.5 ${chip.exclude ? 'text-red line-through' : 'text-ink'}`}
+                  title={chip.reads.length ? chip.reads.join(' | ') : 'Reads nothing on this invoice'}
+                >
+                  {chip.reads.length ? chip.reads.map((r) => shown(field, r)).join(' · ') : chip.exclude ? 'nothing here' : 'reads nothing here'}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove place ${chip.at + 1}`}
+                  disabled={saving}
+                  onClick={() => void removePlace(chip.at)}
+                  className="px-1 py-0.5 text-muted hover:text-red"
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {isStop && selecting && (
+          <div className="mt-1 space-y-1 border border-border bg-panel p-1.5 text-xs" aria-label="Selected areas">
+            {areas.length > 0 && (
+              <ul className="flex flex-wrap gap-1">
+                {areas.map((a, i) => (
+                  <li key={i} className="flex items-center border border-[#2563eb] text-[11px]">
+                    <button type="button" onClick={() => setIndex(a.page)} className="px-1.5 py-0.5 text-ink" title="Show its page">
+                      {areaStops[i].length} {areaStops[i].length === 1 ? 'stop' : 'stops'}
+                      {candidates.length > 1 && <span className="text-muted"> · page {a.page + 1}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove area ${i + 1}`}
+                      onClick={() => setAreas((current) => current.filter((_, j) => j !== i))}
+                      className="px-1 py-0.5 text-muted hover:text-red"
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!areaBox ? (
+              <div className="text-muted">
+                Drag a box around the {field === 'pickup' ? 'pickups' : 'deliveries'} on the page. Esc cancels.
+              </div>
+            ) : areaBoxStops.length === 0 ? (
+              <div className="text-yellow">
+                No city, state and zip found in that area. Drag again to adjust it.
+                {areaRows.length > 0 && <span className="block truncate text-muted">{areaRows.join(' / ')}</span>}
+              </div>
+            ) : (
+              <div>
+                <div className="mb-0.5 text-muted">
+                  Found {areaBoxStops.length} {areaBoxStops.length === 1 ? field : field === 'pickup' ? 'pickups' : 'deliveries'}:
+                </div>
+                <StopList stops={areaBoxStops.map((f) => f.stop)} />
+                <div className="mt-0.5 truncate text-[11px] text-muted" title={areaRows.join(' / ')}>
+                  {areaRows.join(' / ')}
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={saving || areaTotal === 0} onClick={saveAreas} className="btn-primary px-3 py-1 text-xs">
+                Save {areaTotal > 0 ? areaTotal : ''} {areaTotal === 1 ? 'stop' : 'stops'}
+              </button>
+              {areaBoxStops.length > 0 && (
+                <button type="button" onClick={keepArea} className={button}>
+                  Add another area
+                </button>
+              )}
+              <button type="button" onClick={stopSelecting} className={quiet}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         {several && (
           <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Picked">
             {picks.map((p) => (
@@ -518,15 +817,15 @@ export function TeachModal({
       </div>
 
       {/* Which pages are the carrier's invoice is a setting of the carrier, not of this broker. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-1.5 text-xs text-muted">
-        <label className="flex items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-xs text-muted">
+        <label className="flex items-center gap-1.5">
           {carrier} invoice is
           <select
             aria-label="Invoice pages"
             value={invoicePages}
             disabled={saving}
             onChange={(e) => void onInvoicePages(Number(e.target.value))}
-            className="border border-border bg-panel px-2 py-1 text-xs text-ink"
+            className="border border-border bg-panel px-1.5 py-0.5 text-xs text-ink"
           >
             {Array.from({ length: MOST_INVOICE_PAGES }, (_, i) => i + 1).map((n) => (
               <option key={n} value={n}>
@@ -537,34 +836,54 @@ export function TeachModal({
         </label>
         {/* Not offered on the last page, where it would leave nothing to read. */}
         {packetPage > 0 && packetPage <= MOST_INVOICE_PAGES && packetPage < pages.length && (
-          <button type="button" disabled={saving} onClick={() => void onInvoicePages(packetPage)} className={button}>
+          <button type="button" disabled={saving} onClick={() => void onInvoicePages(packetPage)} className={small}>
             This page is still the invoice
           </button>
         )}
-        {packetPage > 0 && <span className="ml-auto tabular-nums">Packet page {packetPage}</span>}
+        {candidates.length > 1 && (
+          <span className="flex items-center gap-1.5">
+            <button type="button" aria-label="Previous page" disabled={index === 0} onClick={() => setIndex(index - 1)} className={small}>
+              ‹
+            </button>
+            <span className="tabular-nums">
+              Page {index + 1} of {candidates.length}
+            </span>
+            <button
+              type="button"
+              aria-label="Next page"
+              disabled={index >= candidates.length - 1}
+              onClick={() => setIndex(index + 1)}
+              className={small}
+            >
+              ›
+            </button>
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-2">
+          <span role="group" aria-label="Page size" className="flex">
+            {(
+              [
+                ['page', 'Fit page'],
+                ['width', 'Fit width'],
+              ] as const
+            ).map(([mode, text]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={fit === mode}
+                onClick={() => chooseFit(mode)}
+                className={`border px-2 py-0.5 ${fit === mode ? 'border-accent text-accent' : 'border-border text-muted hover:text-ink'}`}
+              >
+                {text}
+              </button>
+            ))}
+          </span>
+          {packetPage > 0 && <span className="tabular-nums">Packet page {packetPage}</span>}
+        </span>
       </div>
 
-      {candidates.length > 1 && (
-        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-border px-4 py-1.5 text-xs text-muted">
-          <button type="button" disabled={index === 0} onClick={() => setIndex(index - 1)} className={button}>
-            ‹ Previous
-          </button>
-          <span className="tabular-nums">
-            Page {index + 1} of {candidates.length}
-          </span>
-          <button
-            type="button"
-            disabled={index >= candidates.length - 1}
-            onClick={() => setIndex(index + 1)}
-            className={button}
-          >
-            Next ›
-          </button>
-        </div>
-      )}
-
-      {/* The page fills what is left and scrolls on its own; a wider window shows it larger. */}
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto bg-surface">
+      {/* The page fills what is left: whole in Fit page, or as wide as the window and scrolled in Fit width. */}
+      <div ref={holderRef} className={`min-h-0 flex-1 bg-surface ${fit === 'page' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         {!page ? (
           <p className="p-4 text-sm text-red">
             No page is left after the invoice. If the invoice is shorter, change its page count above.
@@ -572,7 +891,10 @@ export function TeachModal({
         ) : image?.key !== pageKey ? (
           <p className="py-10 text-center text-sm text-muted">Loading the page…</p>
         ) : (
-          <div className="relative w-full select-none bg-white">
+          <div
+            className={`relative select-none bg-white ${fit === 'page' ? 'mx-auto' : 'w-full'}`}
+            style={fit === 'page' && room.w > 0 && room.h > 0 ? { width: Math.max(1, Math.floor(Math.min(room.w, room.h / image.ratio))) } : undefined}
+          >
             <img src={image.url} alt={`Page ${index + 1} of the rate confirmation`} draggable={false} className="block w-full" />
             {page.segments.map((s, i) => {
               const isMarked =
@@ -585,7 +907,7 @@ export function TeachModal({
                   aria-label={s.text}
                   aria-pressed={isMarked}
                   disabled={saving || done}
-                  hidden={logoMarking.on}
+                  hidden={logoMarking.on || selecting}
                   onClick={(e) => click(s, e.ctrlKey || e.metaKey)}
                   className={`absolute rounded-sm border ${
                     picks.some((p) => p.segment === s)
@@ -599,6 +921,13 @@ export function TeachModal({
               );
             })}
             <LogoMarker marking={logoMarking} />
+            <BoxMarker
+              on={selecting && isStop}
+              box={areaBox}
+              onBox={setAreaBox}
+              picture={areaPicture}
+              others={areas.filter((a) => a.page === index).map((a) => a.box)}
+            />
           </div>
         )}
       </div>

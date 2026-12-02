@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { Stop } from '@/lib/rateCon';
 import type { Segment, TeachPage } from '@/lib/rateConRules';
-import { cityLineBelow, describeStops, extraDocuments, isCityLine, retailerOf, stopSegments } from '@/lib/stopDetails';
+import {
+  cityLineBelow,
+  describeStops,
+  extraDocuments,
+  isCityLine,
+  retailerOf,
+  segmentsInArea,
+  stopCityLine,
+  stopSegments,
+  stopsInArea,
+} from '@/lib/stopDetails';
 
 // Made-up facilities, laid out the ways real rate confirmations write their stops.
 const at = (text: string, x: number, y: number, w = 0.25): Segment => ({ text, x, y, w, h: 0.01 });
@@ -148,6 +158,105 @@ describe('stop details', () => {
     const city = at('City, State, Zip MILL CREEK, NC 28000', 0.06, 0.605, 0.4);
     expect(cityLineBelow([name, at('10 SAMPLE PARKWAY', 0.16, 0.59), city], name)).toBe(city);
     expect(isCityLine('WALMART DC 9999')).toBe(false);
+  });
+});
+
+describe('pickup and delivery headed over two columns', () => {
+  // The automatic reading takes both columns for pickups when one row names both kinds.
+  const both = [stop('pickup', 'Dayton, OH', '45402'), stop('pickup', 'Austin, TX', '73301')];
+  const columns = (...heading: Segment[]) =>
+    sheet(
+      ...heading,
+      at('RIVER MILL FOODS', 0.05, 0.43),
+      at('Dayton, OH 45402', 0.05, 0.45),
+      at('LAKE DEPOT', 0.55, 0.43),
+      at('Austin, TX 73301', 0.55, 0.45)
+    );
+  const split = () => columns(at('Pickup', 0.05, 0.4, 0.1), at('Delivery', 0.55, 0.4, 0.1));
+
+  it('gives each column the kind of the heading over it', () => {
+    expect(describeStops(both, [split()]).map((s) => [s.type, s.place, s.name])).toEqual([
+      ['pickup', 'Dayton, OH', 'RIVER MILL FOODS'],
+      ['delivery', 'Austin, TX', 'LAKE DEPOT'],
+    ]);
+  });
+
+  it('splits one heading that names both kinds', () => {
+    const page = columns(at('Pickup | Delivery', 0.05, 0.4, 0.9));
+    expect(describeStops(both, [page]).map((s) => s.type)).toEqual(['pickup', 'delivery']);
+  });
+
+  it('reads shipper and consignee blocks side by side, and the short headings PU and DEL', () => {
+    const shipper = columns(at('Shipper', 0.05, 0.4, 0.1), at('Consignee', 0.55, 0.4, 0.1));
+    expect(describeStops(both, [shipper]).map((s) => s.type)).toEqual(['pickup', 'delivery']);
+    const short = columns(at('PU', 0.05, 0.4, 0.05), at('DEL', 0.55, 0.4, 0.05));
+    expect(describeStops(both, [short]).map((s) => s.type)).toEqual(['pickup', 'delivery']);
+  });
+
+  it('leaves taught kinds alone', () => {
+    expect(describeStops(both, [split()], ['pickup']).map((s) => s.type)).toEqual(['pickup', 'pickup']);
+    // Austin is already a taught delivery, so the pickup read of it is dropped.
+    const stops = [...both, stop('delivery', 'Austin, TX', '73301')];
+    expect(describeStops(stops, [split()], ['delivery']).map((s) => [s.type, s.place])).toEqual([
+      ['pickup', 'Dayton, OH'],
+      ['delivery', 'Austin, TX'],
+    ]);
+  });
+
+  it('makes no second stop when the other reading is already there', () => {
+    const stops = [...both, stop('delivery', 'Austin, TX', '73301')];
+    expect(describeStops(stops, [split()]).map((s) => [s.type, s.place])).toEqual([
+      ['pickup', 'Dayton, OH'],
+      ['delivery', 'Austin, TX'],
+    ]);
+  });
+
+  it("finds a stop's city line whatever heading is over it", () => {
+    const found = stopCityLine(both[1], [split()]);
+    expect(found?.segment.text).toBe('Austin, TX 73301');
+    expect(found?.page).toBe(0);
+    expect(stopCityLine(stop('pickup', 'Nowhere, KS'), [split()])).toBeUndefined();
+  });
+});
+
+describe('stops in a marked area', () => {
+  const page = [
+    at('Notes', 0.05, 0.3),
+    at('RIVER MILL FOODS', 0.05, 0.4),
+    at('12 Mill Road', 0.05, 0.414),
+    at('Dayton, OH 45402', 0.05, 0.428),
+    at('11/20/2026 - 8:00 AM', 0.05, 0.442, 0.3),
+    at('PO # 5550001', 0.05, 0.456),
+    at('LAKE DEPOT', 0.05, 0.6),
+    at('9 Dock Way', 0.05, 0.614),
+    at('Austin, TX 73301', 0.05, 0.628),
+  ];
+
+  it('makes every city line one stop of the asked kind, with its name, street and appointment', () => {
+    const found = stopsInArea(page, { x: 0.02, y: 0.38, w: 0.5, h: 0.2 }, 'delivery');
+    expect(found).toHaveLength(1);
+    expect(found[0].stop).toMatchObject({
+      type: 'delivery',
+      place: 'Dayton, OH',
+      zip: '45402',
+      name: 'RIVER MILL FOODS',
+      address: '12 Mill Road',
+      date: '2026-11-20',
+      time: '8:00 AM',
+      refs: [{ label: 'PO', value: '5550001' }],
+    });
+    expect(found[0].city.text).toBe('Dayton, OH 45402');
+  });
+
+  it('reads several stops, each with the text nearest to it', () => {
+    const found = stopsInArea(page, { x: 0.02, y: 0.38, w: 0.5, h: 0.3 }, 'pickup');
+    expect(found.map((f) => f.stop.place)).toEqual(['Dayton, OH', 'Austin, TX']);
+    expect(found[1].stop).toMatchObject({ name: 'LAKE DEPOT', address: '9 Dock Way', date: undefined });
+  });
+
+  it('counts only text lying mostly inside, and finds nothing without a city line', () => {
+    expect(segmentsInArea(page, { x: 0.02, y: 0.4, w: 0.5, h: 0.0075 }).map((s) => s.text)).toEqual(['RIVER MILL FOODS']);
+    expect(stopsInArea(page, { x: 0.02, y: 0.28, w: 0.5, h: 0.05 }, 'pickup')).toEqual([]);
   });
 });
 

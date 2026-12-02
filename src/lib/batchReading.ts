@@ -13,6 +13,8 @@ import {
 import {
   applyRule,
   brokerKey,
+  excludedValues,
+  isExcluded,
   readValue,
   ruleDomains,
   type Rule,
@@ -282,7 +284,14 @@ export function readBatchInvoice(
   if (found.carrier != null) rateCon.carrier = found.carrier;
   for (const type of ['pickup', 'delivery'] as const) {
     const value = found[type];
-    if (value == null) continue;
+    if (value == null) {
+      // Stops a person said are not one (or are the other kind) go from what was read automatically.
+      const out = excludedValues(type, mine[type], candidates);
+      if (out.length) {
+        rateCon.stops = rateCon.stops.filter((s) => s.type !== type || !isExcluded(type, `${s.place} ${s.zip}`.trim(), out));
+      }
+      continue;
+    }
     const taughtStops = value.split(' | ').map((one) => {
       const stop = /^(.*?, [A-Z]{2})(?: (\d{5}))?$/.exec(one);
       return { type, place: stop?.[1] ?? one, zip: stop?.[2] ?? '' };
@@ -294,7 +303,12 @@ export function readBatchInvoice(
 
   const chosen = valuePages(pages);
   // Automatic and taught stops alike get the facility name and street written with them.
-  rateCon.stops = describeStops(rateCon.stops, candidates);
+  // A kind a person taught is left as taught: no stop is moved into it or out of it.
+  rateCon.stops = describeStops(
+    rateCon.stops,
+    candidates,
+    (['pickup', 'delivery'] as const).filter((type) => found[type] != null)
+  );
   const wanted = ruleDomains(mine.domain);
   const asNumber = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
   return {

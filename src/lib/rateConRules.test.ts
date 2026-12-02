@@ -3,6 +3,7 @@ import {
   applyRule,
   brokerKey,
   combineRule,
+  excludedValues,
   parseRule,
   placesOf,
   readValue,
@@ -177,6 +178,39 @@ describe('several places', () => {
   it('reads back a stored rule with its further places', () => {
     const one = { label: null, inline: false, dx: 0, dy: 0, x: 0.1, y: 0.2, page: 1 };
     expect(placesOf(parseRule({ ...one, more: [one, { label: 4 }] })!)).toHaveLength(2);
+  });
+});
+
+describe('exclude places', () => {
+  const taught = sheet(
+    1,
+    at('Shipper', 0.05, 0.2), at('Dayton, OH 45402', 0.05, 0.22),
+    at('Shipper', 0.05, 0.5), at('Reno, NV 89501', 0.05, 0.52)
+  );
+  // A place with no label, so it reads only the one stop, unlike the heading the stops are read by.
+  const reno = { label: null, inline: false, dx: 0, dy: 0, x: 0.05, y: 0.52, page: 1, exclude: true };
+
+  it('takes what an exclude place reads out of the result', () => {
+    const all = teachRule('pickup', taught, taught.segments[1])!;
+    expect(applyRule('pickup', all, [taught])).toBe('Dayton, OH 45402 | Reno, NV 89501');
+    const rule = combineRule([reno], all)!;
+    expect(applyRule('pickup', rule, [taught])).toBe('Dayton, OH 45402');
+    // Nothing is taught by an exclude place alone.
+    expect(applyRule('pickup', reno, [taught])).toBeNull();
+    expect(excludedValues('pickup', reno, [taught])).toEqual(['Reno, NV 89501']);
+  });
+
+  it('is told apart from an include place, and cancelled by the opposite choice', () => {
+    const include = { ...reno, exclude: undefined };
+    expect(placesOf(combineRule([include], reno))).toHaveLength(1);
+    expect(placesOf(combineRule([include], reno))[0].exclude).toBeUndefined();
+    expect(placesOf(combineRule([reno], reno))).toHaveLength(1);
+  });
+
+  it('is kept when stored', () => {
+    expect(parseRule(reno)?.exclude).toBe(true);
+    expect(parseRule({ ...reno, exclude: 'yes' })).toBeNull();
+    expect(placesOf(parseRule({ ...reno, more: [reno] })!).every((p) => p.exclude)).toBe(true);
   });
 });
 
