@@ -136,10 +136,10 @@ function daysBetween(from: string, to: string): string[] {
  * Fill in the closing A/R balance for days that have no row yet. Only finished days are read, and a day that
  * already has a row (a real snapshot) is never replaced.
  */
-async function fillHistory(admin: Admin, session: PortalSession, accountId: number, from: string, to: string) {
+async function fillHistory(admin: Admin, session: PortalSession, accountId: number, from: string, to: string): Promise<number> {
   const last = new Date(Date.parse(todayEt() + 'T00:00:00Z') - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const end = to < last ? to : last;
-  if (from > end) return;
+  if (from > end) return 0;
   const wanted = daysBetween(from, end);
   const { data } = await admin
     .from('client_analysis_daily')
@@ -149,21 +149,22 @@ async function fillHistory(admin: Admin, session: PortalSession, accountId: numb
     .lte('day', end);
   const have = new Set(((data ?? []) as { day: string }[]).map((r) => r.day));
   const missing = wanted.filter((d) => !have.has(d));
-  if (missing.length === 0) return;
+  if (missing.length === 0) return 0;
   const balances = await getBalanceHistory(session, missing);
-  if (balances.length === 0) return;
+  if (balances.length === 0) return 0;
   const { error } = await admin.from('client_analysis_daily').upsert(
     balances.map((b) => ({ account_id: accountId, day: b.day, ar_balance: b.balance })),
     { onConflict: 'account_id,day', ignoreDuplicates: true }
   );
   if (error) throw new Error(error.message);
+  return balances.length;
 }
 
 /** One client: log in once, then take the snapshot and refresh the months asked for. Returns problems, if any. */
 async function refreshAccount(
   admin: Admin,
   account: AccountRow,
-  work: { snapshot: boolean; months: Month[]; history?: { from: string; to: string } }
+  work: { snapshot: boolean; months: Month[]; history?: { from: string; to: string }; stats?: { months: number; days: number } }
 ): Promise<string[]> {
   const problems: string[] = [];
   let session: PortalSession;
@@ -179,18 +180,21 @@ async function refreshAccount(
       problems.push(`Balances: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
-  if (work.history) {
-    try {
-      await fillHistory(admin, session, account.id, work.history.from, work.history.to);
-    } catch (err) {
-      problems.push(`Balance history: ${err instanceof Error ? err.message : 'failed'}`);
-    }
-  }
+  // Months first: they are quick, and the long balance history must not cost them if it runs out of time.
   for (const month of work.months) {
     try {
       await saveMonth(admin, session, account.id, month);
+      if (work.stats) work.stats.months += 1;
     } catch (err) {
       problems.push(`${monthKey(month).slice(0, 7)}: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+  if (work.history) {
+    try {
+      const days = await fillHistory(admin, session, account.id, work.history.from, work.history.to);
+      if (work.stats) work.stats.days += days;
+    } catch (err) {
+      problems.push(`Balance history: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
   return problems;
@@ -365,13 +369,15 @@ Deno.serve(async (req) => {
       // last month's comparison are there straight away. Days and months already read are not read again.
       const from = new Date(Date.now() - 150 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const earlier = await monthsToCatchUp(admin, accountId, thisMonth, 5);
+      const stats = { months: 0, days: 0 };
       const problems = await refreshAccount(admin, account, {
         snapshot: true,
         months: [thisMonth, previous(thisMonth), ...earlier],
         history: { from, to: todayEt() },
+        stats,
       });
       if (problems.length) return json({ error: problems.join(' ') }, 502);
-      return json({ ok: true });
+      return json({ ok: true, ...stats });
     }
 
     if (action === 'backfill') {

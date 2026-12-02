@@ -141,15 +141,15 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
   const latest = data?.daily[data.daily.length - 1];
   const health = useMemo(() => (data ? assess(data.daily, data.months, asOf) : null), [data, asOf]);
 
-  const run = async (name: string, work: () => Promise<unknown>, done: string) => {
+  const run = async (name: string, work: () => Promise<unknown>, done: string | ((result: unknown) => string)) => {
     if (accountId == null) return;
     setBusy(name);
     setNote(null);
     setError(null);
     try {
-      await work();
+      const result = await work();
       await load(accountId);
-      setNote(done);
+      setNote(typeof done === 'function' ? done(result) : done);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'That did not work');
     } finally {
@@ -189,7 +189,14 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
         <button
           type="button"
           disabled={busy != null || accountId == null}
-          onClick={() => void run('refresh', () => refreshAnalysis(accountId as number), 'Updated from the portal.')}
+          onClick={() =>
+            void run('refresh', () => refreshAnalysis(accountId as number), (r) => {
+              const done = r as { months?: number; days?: number };
+              return done.months == null
+                ? 'Updated, but the function on Supabase is an old version that only reads two months. Deploy client-analysis again to go back 5 months.'
+                : `Updated: read ${done.months} month${done.months === 1 ? '' : 's'} and ${done.days ?? 0} day${done.days === 1 ? '' : 's'} of balances.`;
+            })
+          }
           className="rounded-lg btn-primary px-4 py-2 text-sm disabled:opacity-60"
         >
           {busy === 'refresh' ? 'Updating…' : 'Update now'}
