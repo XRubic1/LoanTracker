@@ -24,7 +24,7 @@ import type { AutoApproval, PageSample } from '@/lib/learningTypes';
 import { fetchCarrierBrokers, searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { brokerKey } from '@/lib/rateConRules';
-import { readPortalInvoice } from '@/lib/readInvoiceDocs';
+import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
 
 const inputClass =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -112,12 +112,8 @@ export function AutoLearnPanel({
         return splitInvoices(invoices, broker.name).paid;
       },
       learn: async (broker, invoice) => {
-        const { result, portalLoad, viaSupabase } = await readPortalInvoice(account.id, {
-          invoice_key: invoice.invoiceKey,
-          invoice_no: invoice.invoiceNo,
-          customer: broker.name,
-          amount: invoice.amount,
-        });
+        // The broker search already returned the portal's load number, so only the documents are fetched.
+        const { result, viaSupabase } = await readInvoiceFiles(account.id, { invoiceKey: invoice.invoiceKey, invoiceNo: invoice.invoiceNo });
         if (result.kind === 'failed') {
           // The documents went through Supabase even though they failed: still reported, so the run can stop.
           if (viaSupabase) throw new ViaSupabaseError(result.reason);
@@ -133,7 +129,7 @@ export function AutoLearnPanel({
           };
         }
         const pages = markInvoicePages(result.pages, length);
-        const load = portalLoad || invoice.poId;
+        const load = invoice.poId;
         const reading = readBatchInvoice(pages, broker.name, carrier, latest.current.rules, load);
         return {
           viaSupabase,

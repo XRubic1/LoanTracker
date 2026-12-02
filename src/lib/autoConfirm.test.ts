@@ -137,3 +137,14 @@ describe('a service on every rate con', () => {
     ]);
   });
 });
+
+describe('a domain already seen with another broker', () => {
+  it('is not approved, even though that broker has not confirmed it', () => {
+    const sighting = (value: string) => ({ ...fact(QUILL, value), invoices: 4 });
+    expect(run(reads(ZORVEX, 10, ['zorvexfreight.example']), [sighting('zorvexfreight.example')])).toEqual([]);
+    // Facts for the broker itself do not block it.
+    expect(run(reads(ZORVEX, 10, ['zorvexfreight.example']), [{ ...fact(ZORVEX, 'zorvexfreight.example'), invoices: 4 }])).toHaveLength(1);
+    // A domain a person rejected for another broker stays out as well.
+    expect(run(reads(ZORVEX, 10, ['zorvexfreight.example']), [{ ...sighting('zorvexfreight.example'), status: 'rejected' as FactStatus }])).toEqual([]);
+  });
+});
