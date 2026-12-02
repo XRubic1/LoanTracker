@@ -554,6 +554,12 @@ export function TeachModal({
         return;
       }
     }
+    // Confirming a value read from the text teaches the place it was read from, so it is read there next time.
+    // Stops are left to be taught by a click or an area, since one place would replace all of them.
+    if (!isStop && field !== 'domain' && value && spot && !saved[field] && readValue(field, spot.segment.text) != null) {
+      teach([{ segment: spot.segment, page: spot.page }], false);
+      return;
+    }
     goTo(step + 1);
   };
   const button = 'border border-border bg-panel px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50';
