@@ -22,6 +22,8 @@ import { mergeCarrierBrokers, splitInvoices } from '@/lib/history';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import type { AutoApproval, PageSample } from '@/lib/learningTypes';
 import { fetchCarrierBrokers, searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
+import { recordExtractions } from '@/lib/extractionDb';
+import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { brokerKey } from '@/lib/rateConRules';
 import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
@@ -37,6 +39,8 @@ interface Kept {
   batchNo: number;
   sightings: Sighting[];
   samples: PageSample[];
+  /** What the reader got out of the rate con, for the extraction rate. */
+  extraction: ExtractionRow;
 }
 
 const mark = (status: BrokerOutcome['status']) => (status === 'done' ? '✓' : status === 'partly' ? '!' : '✗');
@@ -120,11 +124,12 @@ export function AutoLearnPanel({
           throw new Error(result.reason);
         }
         const batchNo = Number(invoice.batchNo) || 0;
+        const who = { accountId: account.id, invoiceKey: invoice.invoiceKey, brokerKey: brokerKey(broker.name), brokerName: broker.name };
         const length = latest.current.invoiceLengths[carrierKey(carrier)] ?? 1;
         if (result.kind === 'skipped') {
           return {
             viaSupabase,
-            kept: { batchNo, sightings: [], samples: [] },
+            kept: { batchNo, sightings: [], samples: [], extraction: extractionOf(who, null) },
             read: ledgerRow({ accountId: account.id, invoice, brokerName: broker.name, carrierName: carrier, pages: null }),
           };
         }
@@ -137,6 +142,7 @@ export function AutoLearnPanel({
             batchNo,
             sightings: sightingsFrom({ pages, brokerName: broker.name, carrierName: carrier, portalLoad: load, reading }),
             samples: samplesFrom({ pages, brokerKey: brokerKey(broker.name), invoicePages: length, billedAmount: invoice.amount, portalLoad: load }),
+            extraction: extractionOf(who, reading),
           },
           read: ledgerRow({ accountId: account.id, invoice, brokerName: broker.name, carrierName: carrier, pages }),
         };
@@ -153,6 +159,7 @@ export function AutoLearnPanel({
         // Page samples and the broker list are extras: their failure does not hold the run back.
         // One call per invoice: the profile counts the invoices a phrase or layout was seen on.
         for (const l of learned) await recordSamples(l.kept.samples).catch(() => {});
+        await recordExtractions(learned.map((l) => l.kept.extraction)).catch(() => {});
         await recordBrokers([broker.name]).catch(() => {});
         await saveReads(learned.map((l) => ({ ...l.read, batchNo: l.kept.batchNo })));
       },

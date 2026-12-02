@@ -24,6 +24,8 @@ import {
   type RuleBook,
 } from '@/lib/batchReading';
 import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
+import { recordExtractions } from '@/lib/extractionDb';
+import { extractionOf } from '@/lib/extractionRate';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
@@ -282,6 +284,7 @@ export function BatchesPage() {
 
   const reset = () => {
     run.current += 1;
+    extractionSaved.current.clear();
     setInvoices(null);
     setResults({});
     setLoads({});
@@ -405,6 +408,9 @@ export function BatchesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoices, results, logos, invoicePages, logoRound]);
 
+  /** Invoices whose extraction was saved for this batch, so a run is counted once. */
+  const extractionSaved = useRef(new Set<number>());
+
   /** What each invoice reads as, with the rules as they stand. */
   const textReadings = useMemo(() => {
     const out: Record<number, Reading> = {};
@@ -437,6 +443,22 @@ export function BatchesPage() {
     }
     return out;
   }, [invoices, results, textReadings, loads]);
+  // When a check has finished, how well the reader did on each invoice is saved, for the extraction rate.
+  useEffect(() => {
+    if (progress != null || finding || !invoices || accountId === '') return;
+    const rows = invoices.flatMap((row) => {
+      if (extractionSaved.current.has(row.invoice_key)) return [];
+      const result = results[row.invoice_key];
+      // Documents that could not be downloaded were not read, so they say nothing about the reader.
+      if (!result || result.kind === 'failed') return [];
+      const who = { accountId, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
+      return [extractionOf(who, textReadings[row.invoice_key] ?? null)];
+    });
+    if (rows.length === 0) return;
+    for (const row of rows) extractionSaved.current.add(row.invoiceKey);
+    void recordExtractions(rows).catch(() => {});
+  }, [progress, finding, invoices, results, textReadings, accountId]);
+
   const brokers = useMemo(() => {
     const out: Record<number, BrokerCheck> = {};
     for (const row of invoices ?? []) {

@@ -5,6 +5,8 @@ import type { RuleBook } from '@/lib/batchReading';
 import type { Review } from '@/hooks/useBrokerKnowledge';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerRows, type BrokerRow } from '@/lib/brokerRows';
+import { EXTRACTION_SQL_FILE, loadExtractionSummary } from '@/lib/extractionDb';
+import { percent, type ExtractionCounts, type ExtractionSummary } from '@/lib/extractionRate';
 import { describeProfile, type RateConProfile, type UsualPhrase } from '@/lib/rateConProfile';
 import { loadProfile, RATE_CON_PROFILE_SQL_FILE } from '@/lib/rateConProfileDb';
 
@@ -60,6 +62,8 @@ export function RateConProfilePanel({
   onIgnoreEverywhere?: (domain: string) => Promise<boolean>;
 }) {
   const [profile, setProfile] = useState<RateConProfile | null>(null);
+  const [extraction, setExtraction] = useState<ExtractionSummary | null>(null);
+  const [extractionError, setExtractionError] = useState<string | null>(null);
   /** Brokers whose other waiting domains are shown. */
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (key: string) =>
@@ -111,11 +115,23 @@ export function RateConProfilePanel({
   const refresh = useCallback(async () => {
     setBusy(true);
     setError(null);
+    // Asked together with the profile; if it is not set up yet the rest of the page still shows.
+    const extra = loadExtractionSummary().then(
+      (summary) => {
+        setExtraction(summary);
+        setExtractionError(null);
+      },
+      (err: unknown) => {
+        setExtraction(null);
+        setExtractionError(err instanceof Error ? err.message : 'Could not load the extraction rate');
+      }
+    );
     try {
       setProfile(await loadProfile());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load the rate con profile');
     }
+    await extra;
     setBusy(false);
   }, []);
   useEffect(() => {
@@ -182,6 +198,7 @@ export function RateConProfilePanel({
               <Stat label="Scans with no text" value={pct(summary.scanShare)} />
               <Stat label="Brokers seen" value={summary.brokers.length} />
             </div>
+            <ExtractionRate summary={extraction} error={extractionError} />
             <div className="grid gap-4 sm:grid-cols-3">
               <PhraseList title="Most common headings" items={summary.headings} />
               <PhraseList title="Most common fields" items={summary.fields} />
@@ -197,6 +214,7 @@ export function RateConProfilePanel({
                     <tr className="text-left text-muted">
                       <th className="py-1 font-normal">Broker</th>
                       <th className="py-1 font-normal">Default domain</th>
+                      <th className="py-1 text-right font-normal" title="Rate cons read completely: amount, load number, pickup and delivery">Extracted</th>
                       <th className="py-1 text-right font-normal">Rate cons</th>
                       <th className="py-1 text-right font-normal">Layouts</th>
                     </tr>
@@ -250,6 +268,7 @@ export function RateConProfilePanel({
                               <span className="text-muted">none yet</span>
                             )}
                           </td>
+                          <td className="py-1 text-right tabular-nums">{extractedCell(extraction?.byBroker[b.brokerKey])}</td>
                           <td className="py-1 text-right tabular-nums">{b.rateCons}</td>
                           <td className="py-1 text-right tabular-nums">{b.layouts}</td>
                         </tr>
@@ -271,6 +290,65 @@ function Stat({ label, value }: { label: string; value: number | string }) {
     <div>
       <div className="text-lg font-semibold tabular-nums text-ink">{value}</div>
       <div className="text-[10px] uppercase tracking-widest text-label">{label}</div>
+    </div>
+  );
+}
+
+/** "83% (10/12)" for one broker, or a dash when none of its invoices has been counted. */
+function extractedCell(counts: ExtractionCounts | undefined) {
+  if (!counts || counts.invoices === 0) return <span className="text-muted">–</span>;
+  const rate = percent(counts.complete, counts.invoices) ?? 0;
+  return (
+    <span className={rate >= 80 ? "text-green" : rate >= 50 ? "text-yellow" : "text-red"} title={`${counts.complete} of ${counts.invoices} read completely`}>
+      {rate}% <span className="text-muted">({counts.complete}/{counts.invoices})</span>
+    </span>
+  );
+}
+
+/** How often the reader got the amount, load number, pickup and delivery out of a rate confirmation. */
+function ExtractionRate({ summary, error }: { summary: ExtractionSummary | null; error: string | null }) {
+  const total = summary?.total;
+  const fields: { label: string; count: number }[] = total
+    ? [
+        { label: "Readable text found", count: total.textFound },
+        { label: "Rate (amount)", count: total.amount },
+        { label: "Load number", count: total.load },
+        { label: "Pickup", count: total.pickup },
+        { label: "Delivery", count: total.delivery },
+        { label: "Broker name", count: total.broker },
+      ]
+    : [];
+  return (
+    <div>
+      <h4 className="mb-1 text-[10px] font-medium uppercase tracking-widest text-label">Extraction rate</h4>
+      {error ? (
+        <p className="text-xs text-muted">
+          {error}
+          {error.includes(EXTRACTION_SQL_FILE) && " Then press Refresh."}
+        </p>
+      ) : !total || total.invoices === 0 ? (
+        <p className="text-xs text-muted">None yet. It fills in as batches are checked and Auto-learn runs read invoices.</p>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-end gap-x-8 gap-y-2">
+            <Stat label="Read completely" value={`${percent(total.complete, total.invoices)}%`} />
+            <p className="max-w-[420px] text-xs text-muted">
+              {total.complete} of {total.invoices} invoices had the amount, load number, a pickup and a delivery all read. Scans with no text and
+              rate cons the reader could not understand count against it. Invoices whose documents would not download are not counted.
+            </p>
+          </div>
+          <ul className="grid max-w-[520px] gap-x-6 gap-y-0.5 text-xs text-ink sm:grid-cols-2">
+            {fields.map((f) => (
+              <li key={f.label} className="flex justify-between gap-3">
+                <span>{f.label}</span>
+                <span className="tabular-nums text-muted">
+                  {percent(f.count, total.invoices)}% ({f.count}/{total.invoices})
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
