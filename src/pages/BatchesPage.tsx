@@ -451,7 +451,7 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       // Documents that could not be downloaded were not read, so they say nothing about the reader.
       if (!result || result.kind === 'failed') return [];
-      const who = { accountId, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
+      const who = { accountId, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer, invoiceNo: row.invoice_no, clientName: carrierName };
       return [extractionOf(who, textReadings[row.invoice_key] ?? null)];
     });
     if (rows.length === 0) return;
@@ -596,6 +596,8 @@ export function BatchesPage() {
         <RateConProfilePanel
           facts={facts}
           rules={rules}
+          accounts={accounts ?? []}
+          invoiceLengths={invoiceLengths}
           review={review}
           busy={saving}
           onIgnoreEverywhere={(domain) => changeIgnored(domain, true)}
