@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest';
+import { labelOf, labelPages, labelSummary } from '@/lib/pageLabels';
+import type { PdfPage } from '@/lib/rateCon';
+
+const page = (n: number, text: string, file = 'doc.pdf'): PdfPage => ({ file, page: n, lines: text.split('\n').filter(Boolean) });
+
+const packet = [
+  page(1, 'Invoice #77\nBill To: Acme Brokerage LLC\nTotal $1,250.00'),
+  page(2, 'Acme Brokerage LLC\nCarrier Rate Confirmation\nCarrier: Blue Road Transport LLC\nTotal $1,250.00'),
+  page(3, 'Terms and conditions\nPayment within 30 days'),
+  page(4, 'STRAIGHT BILL OF LADING\nShipper: Warehouse One\nConsignee: 500 Dock Road'),
+  page(5, 'Signature of consignee\nReceived in good order'),
+  page(6, ''),
+];
+
+describe('page labels', () => {
+  const labels = labelPages(packet);
+  const of = (n: number) => labelOf(labels, 'doc.pdf', n);
+
+  it('marks the invoice, the rate con and the bill of lading', () => {
+    expect([1, 2, 3, 4, 5, 6].map(of)).toEqual(['Invoice', 'RC', 'RC', 'BOL', 'BOL', 'Scan']);
+  });
+
+  it('does not call a rate con that mentions a BOL a BOL', () => {
+    const [first] = packet;
+    const mention = page(2, 'Rate Confirmation\nCarrier: A\nSend the bill of lading with your invoice');
+    expect(labelOf(labelPages([first, mention]), 'doc.pdf', 2)).toBe('RC');
+  });
+
+  it('calls other delivery papers POD, and unknown pages Other', () => {
+    const pages = [packet[0], page(2, 'Proof of Delivery\nReceived by: J'), page(3, 'Photo notes')];
+    expect([2, 3].map((n) => labelOf(labelPages(pages), 'doc.pdf', n))).toEqual(['POD', 'Other']);
+  });
+
+  it('counts pages of each kind with their numbers in the packet, without the invoice', () => {
+    expect(labelSummary(packet)).toEqual([
+      { label: 'RC', count: 2, numbers: [2, 3] },
+      { label: 'BOL', count: 2, numbers: [4, 5] },
+      { label: 'Scan', count: 1, numbers: [6] },
+    ]);
+  });
+});

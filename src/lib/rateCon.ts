@@ -50,7 +50,7 @@ export interface RateCon {
   domains: EmailDomain[];
 }
 
-const TITLE =
+export const TITLE =
   /rate\s*(con\b|confirmation|agreement)|load\s*(confirmation|tender)|carrier\s*(rate\s*|load\s*)?confirmation|confirmation\s*(and|&)\s*rate|rate\s*(and|&)\s*load|carrier\s*dispatch\b|dispatch\s*(sheet|confirmation)/i;
 /** Uploaded files are often named for what they are, e.g. "LoadConfirmation123_signed". */
 const NAMED = /(load|rate)[\s_-]*conf|rate[\s_-]*con(?![a-z])/i;
@@ -62,14 +62,14 @@ const COMPANY =
 const isInvoicePage = (text: string) =>
   /bill(ed)?\s*to\b/i.test(text) && /invoice\s*(#|no\b|number|date)|\binvoice\b.*#/i.test(text);
 /** An invoice page, unless it is headed as a rate confirmation (which may explain how to bill). */
-const isInvoiceCopy = (page: PdfPage) =>
+export const isInvoiceCopy = (page: PdfPage) =>
   isInvoicePage(page.lines.join('\n')) && !TITLE.test(page.lines.slice(0, 6).join(' '));
 
 /**
  * A receipt or delivery paper says so in a heading: a short line near the top. Payment terms that merely
  * mention "upon receipt of invoice" or ask for the proof of delivery do not count.
  */
-const isDeliveryPaper = (lines: string[]) =>
+export const isDeliveryPaper = (lines: string[]) =>
   lines
     .slice(0, 8)
     .some(

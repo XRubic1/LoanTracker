@@ -9,7 +9,7 @@ import { RateConProfilePanel } from '@/components/RateConProfilePanel';
 import { Section } from '@/components/Section';
 import { openPopup } from '@/components/PopupWindow';
 import { StatCard } from '@/components/StatCard';
-import { ExtraDocumentsNote, PaperworkNote, StopList } from '@/components/StopList';
+import { ExtraDocumentsNote, PageMarks, PaperworkNote, StopList } from '@/components/StopList';
 import { checkPaperwork } from '@/lib/paperwork';
 import { HistoryPanel } from '@/components/HistoryPanel';
 import { TeachModal } from '@/components/TeachModal';
@@ -888,6 +888,11 @@ export function BatchesPage() {
                           {read && (read.extraDocs.stops.length > 0 || read.extraDocs.mentioned.length > 0) && (
                             <div className="mt-2">
                               <ExtraDocumentsNote docs={read.extraDocs} />
+                            </div>
+                          )}
+                          {result?.kind === 'doc' && (
+                            <div className="mt-2">
+                              <PageMarks pages={result.pages} />
                             </div>
                           )}
                           {paperwork[row.invoice_key] && (

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FloatingWindow } from '@/components/FloatingWindow';
 import { PopupWindow } from '@/components/PopupWindow';
 import { BoxMarker, LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
-import { StopList } from '@/components/StopList';
+import { PageTag, StopList } from '@/components/StopList';
+import { labelOf, labelPages } from '@/lib/pageLabels';
 import {
   brokerDomainGuess,
   findSpots,
@@ -192,6 +193,8 @@ export function TeachModal({
   );
   const stopMarks = useMemo(() => stopSegments(stops, candidates), [stops, candidates]);
   const page = candidates[index];
+  const pageLabels = useMemo(() => labelPages(pages), [pages]);
+  const shownLabel = page ? labelOf(pageLabels, page.file, page.page) : undefined;
   const pageKey = page ? `${page.file}:${page.page}` : '';
 
   // Each step opens on the page that holds what was read. Saving within a step leaves the page alone.
@@ -848,6 +851,7 @@ export function TeachModal({
             <span className="tabular-nums">
               Page {index + 1} of {candidates.length}
             </span>
+            {shownLabel && <PageTag label={shownLabel} />}
             <button
               type="button"
               aria-label="Next page"

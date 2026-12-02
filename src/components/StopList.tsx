@@ -1,8 +1,43 @@
 /** A load's stops in full, and the notice for stops that need more paperwork. */
-import type { Stop } from '@/lib/rateCon';
+import { LABEL_NAME, labelSummary, type PageLabel } from '@/lib/pageLabels';
+import type { PdfPage, Stop } from '@/lib/rateCon';
 import { retailerOf, type ExtraDocuments } from '@/lib/stopDetails';
 import { showDate } from '@/lib/stopTimes';
 import { paperworkNotes, type Paperwork } from '@/lib/paperwork';
+
+const chipTone: Record<PageLabel, string> = {
+  Invoice: 'border-border text-muted',
+  RC: 'border-accent text-accent',
+  BOL: 'border-green text-green',
+  POD: 'border-green text-green',
+  Scan: 'border-yellow text-yellow',
+  Other: 'border-border text-muted',
+};
+
+/** One page's kind as a small tag: RC, BOL, Scan… */
+export function PageTag({ label }: { label: PageLabel }) {
+  return (
+    <span title={LABEL_NAME[label]} className={`inline-block rounded-sm border px-1 text-[10px] font-semibold leading-4 ${chipTone[label]}`}>
+      {label}
+    </span>
+  );
+}
+
+/** How many pages of each kind an invoice's documents hold, with their page numbers in the packet. */
+export function PageMarks({ pages }: { pages: PdfPage[] }) {
+  const marks = labelSummary(pages);
+  if (marks.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+      {marks.map((m) => (
+        <span key={m.label} className="inline-flex items-center gap-1" title={`${LABEL_NAME[m.label]}: page ${m.numbers.join(', ')} of the packet`}>
+          <PageTag label={m.label} />
+          <span className="tabular-nums">{m.count === 1 ? `p${m.numbers[0]}` : `${m.count} pages`}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
 
 /** What the rate con and the BOL say about each other. */
 export function PaperworkNote({ work }: { work: Paperwork }) {

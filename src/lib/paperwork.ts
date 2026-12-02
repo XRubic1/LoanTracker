@@ -3,6 +3,7 @@
  * should be on the BOL, and the BOL's dates should fall in the rate con's pickup and delivery dates.
  */
 import type { ReadPage } from '@/lib/batchReading';
+import { labelOf, labelPages } from '@/lib/pageLabels';
 import { inReadingOrder, rateConPages, type PdfPage, type Stop } from '@/lib/rateCon';
 import { parseDates, showDate, tokens } from '@/lib/stopTimes';
 
@@ -21,16 +22,13 @@ export interface Paperwork {
   pictures: number;
 }
 
-const BOL = /bill\s+of\s+lading|straight\s+bill|\bB\/L\b/i;
 const alnum = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 
 /** BOL pages: those whose heading says so, which a rate con that merely mentions a BOL does not. */
 function bolPages(pages: ReadPage[]): PdfPage[] {
-  return rateConPages(pages).filter((page) => {
-    const head = page.lines.slice(0, 8).join(' ');
-    return BOL.test(head) && !/rate\s*(con|confirmation)/i.test(head);
-  });
+  const labels = labelPages(pages);
+  return rateConPages(pages).filter((page) => labelOf(labels, page.file, page.page) === 'BOL');
 }
 
 export function checkPaperwork(pages: ReadPage[], stops: Stop[], loads: (string | null | undefined)[]): Paperwork {
