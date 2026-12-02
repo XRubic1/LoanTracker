@@ -271,9 +271,15 @@ function readPlace(field: RuleField, place: Rule, pages: TeachPage[]): string[] 
       const matches = page.segments
         .filter((s) => normaliseLabel(s.text) === place.label)
         .map((anchor) => nearest(anchor.x + place.dx, anchor.y + place.dy, 0.2, 0.05, anchor))
-        .filter((m): m is NonNullable<typeof m> => m != null);
+        .filter((m): m is NonNullable<typeof m> => m != null)
+        .map((m) => ({
+          ...m,
+          // The same label can head several boxes ("Name" for the broker's contact and the carrier). Boxes that
+          // fit alike are told apart by how near they sit to where the value was taught.
+          rank: m.distance + (page.position === place.page ? 0.25 * (Math.abs(m.segment.x - place.x) + Math.abs(m.segment.y - place.y)) : 0),
+        }));
       // A field with one value takes the closest fit; one with several takes the fit under each label.
-      if (!many) matches.sort((a, b) => a.distance - b.distance);
+      if (!many) matches.sort((a, b) => a.rank - b.rank);
       found.push(...matches.map((m) => m.value));
     } else if (page.position === place.page) {
       // With no label the place must be nearly exact, or the wrong figure could be taken.

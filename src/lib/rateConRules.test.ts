@@ -72,6 +72,25 @@ describe('teaching', () => {
     expect(applyRule('amount', rule, [sheet(2, at('$655.00', 0.7, 0.3))])).toBeNull();
   });
 
+  it('tells apart two boxes under the same label by where the value was taught', () => {
+    // "Name" heads the broker's contact first on the page and the carrier second.
+    const taught = sheet(
+      1,
+      at('Name', 0.1, 0.2, 0.05), at('John Crompton', 0.1, 0.22),
+      at('Name', 0.35, 0.4, 0.05), at('Brabus Inc', 0.35, 0.42)
+    );
+    const rule = teachRule('carrier', taught, taught.segments[3])!;
+    expect(rule.label).toBe('name');
+    expect(applyRule('carrier', rule, [taught])).toBe('Brabus Inc');
+    // On another rate con the boxes sit a little differently, still in the same order.
+    const next = sheet(
+      1,
+      at('Name', 0.1, 0.18, 0.05), at('Anna Lee', 0.1, 0.2),
+      at('Name', 0.35, 0.43, 0.05), at('Red Hill Trucking', 0.35, 0.45)
+    );
+    expect(applyRule('carrier', rule, [next])).toBe('Red Hill Trucking');
+  });
+
   it('gives nothing when the label is gone, and refuses a click with no value', () => {
     const taught = sheet(1, at('Total Pay: $900.00', 0.1, 0.5), at('Notes', 0.1, 0.6));
     const rule = teachRule('amount', taught, taught.segments[0])!;
