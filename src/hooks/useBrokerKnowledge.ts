@@ -48,7 +48,9 @@ export function useBrokerKnowledge() {
     setSaving(true);
     try {
       const reviewedBy = await reviewFact(fact, status);
-      setFacts((current) => [...current.filter((f) => !sameFact(f, fact)), { ...fact, status, reviewedBy }]);
+      // A change of status by a person clears the automatic marker; the database does the same.
+      const auto = known?.status === status && known.auto === true;
+      setFacts((current) => [...current.filter((f) => !sameFact(f, fact)), { ...fact, status, reviewedBy, auto }]);
       setError(null);
       return true;
     } catch (err) {

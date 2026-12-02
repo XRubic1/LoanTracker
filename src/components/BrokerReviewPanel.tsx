@@ -45,7 +45,11 @@ const KINDS: Record<FactKind, { title: string; placeholder: string; invalid: str
   },
 };
 
-type Draft = { text: string; replaces?: BrokerFact; error?: string };
+/** What an automatically approved domain says when pointed at. */
+const autoTitle = (fact: BrokerFact) =>
+  `Approved automatically: seen on ${fact.invoices || 'most'} of this broker’s paid invoices. Reject it if it is wrong`;
+
+type Draft ={ text: string; replaces?: BrokerFact; error?: string };
 
 export function BrokerReviewPanel({
   facts,
@@ -156,14 +160,38 @@ export function BrokerReviewPanel({
     const chip = 'inline-flex max-w-full items-center gap-1.5 border px-1.5 py-0.5 text-xs';
     return (
       <div className="flex flex-wrap items-center gap-1.5">
-        {broker.trusted.map((domain) => (
-          <span key={domain} className={`${chip} border-border`}>
-            <span className="font-semibold text-green" aria-label="Approved">
-              ✓
+        {broker.trusted.map((domain) => {
+          const auto = broker.auto.find((f) => f.value === domain);
+          return (
+            <span
+              key={domain}
+              className={`${chip} border-border`}
+              title={auto ? autoTitle(auto) : undefined}
+            >
+              <span className="font-semibold text-green" aria-label="Approved">
+                ✓
+              </span>
+              <span className="break-all font-mono text-ink">{domain}</span>
+              {auto && (
+                <>
+                  <span className="border border-border px-1 text-[10px] font-medium uppercase tracking-widest text-label">auto</span>
+                  <button type="button" disabled={busy} className="text-xs text-red underline disabled:opacity-50" onClick={() => void review(auto, 'rejected')}>
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="text-xs text-muted underline disabled:opacity-50"
+                    title="Harmless, but not this broker’s"
+                    onClick={() => void review(auto, 'ignored')}
+                  >
+                    Ignore
+                  </button>
+                </>
+              )}
             </span>
-            <span className="break-all font-mono text-ink">{domain}</span>
-          </span>
-        ))}
+          );
+        })}
         {broker.pending.map((fact) => {
           const warning = warningOf(fact);
           return (
@@ -215,8 +243,12 @@ export function BrokerReviewPanel({
     return (
       <li key={`${fact.kind}:${fact.value}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1">
         <span className="break-all font-mono text-xs text-ink">{fact.value}</span>
-        <span className={`text-xs ${status.tone}`} title={fact.reviewedBy ? `By ${fact.reviewedBy}` : undefined}>
+        <span
+          className={`text-xs ${status.tone}`}
+          title={fact.status === 'confirmed' && fact.auto ? autoTitle(fact) : fact.reviewedBy ? `By ${fact.reviewedBy}` : undefined}
+        >
           {status.text}
+          {fact.status === 'confirmed' && fact.auto && ' (auto)'}
         </span>
         <span className="text-xs tabular-nums text-muted">
           {fact.kind === 'load_format' && `${describeShape(fact.value)}${fact.example ? `, e.g. ${fact.example}` : ''} · `}

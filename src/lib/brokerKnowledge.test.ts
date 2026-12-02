@@ -16,6 +16,7 @@ import {
   type BrokerFact,
   type FactStatus,
 } from '@/lib/brokerKnowledge';
+import { brokerKey } from '@/lib/rateConRules';
 
 // Made-up brokers, carriers and numbers.
 const BROKER = 'ZORVEX LOGISTICS LLC';
@@ -268,5 +269,68 @@ describe('what an invoice teaches', () => {
 
   it('notes an imitation too, so it can be reviewed and rejected', () => {
     expect(learn('', 'sam@zorvx.com').map((s) => s.value)).toEqual(['zorvx.com']);
+  });
+});
+
+describe('wrong broker', () => {
+  const AXLE = 'AXLE LOGISTICS';
+  const owned = (value: string, status: FactStatus, name: string) => fact(value, status, { brokerKey: brokerKey(name), brokerName: name });
+  const afn = (value: string, status: FactStatus = 'confirmed', name = 'AFN LOGISTICS') => owned(value, status, name);
+  const axle = (value: string, status: FactStatus = 'confirmed') => owned(value, status, AXLE);
+  const check = (email: string, facts: BrokerFact[]) =>
+    checkBroker({
+      pages: [invoice, rateCon(email)],
+      brokerName: AXLE,
+      carrierName: CARRIER,
+      portalLoad: '5566778',
+      rateConLoad: '5566778',
+      facts,
+      rules: {},
+    });
+
+  it('warns when the rate con domain is confirmed for another broker, naming both', () => {
+    const result = check('sam@afn.com', [axle('axlelogistics.com'), afn('afn.com')]);
+    expect(result.status).toBe('suspect');
+    expect(result.wrongBroker).toEqual([
+      'Wrong broker? The rate con shows afn.com, which belongs to AFN LOGISTICS; this invoice is billed to AXLE LOGISTICS',
+    ]);
+    expect(result.problems).toContain(result.wrongBroker[0]);
+  });
+
+  it('names every broker the domain is confirmed for', () => {
+    const result = check('sam@afn.com', [afn('afn.com'), afn('afn.com', 'confirmed', 'QUILLHAUL INC')]);
+    expect(result.wrongBroker[0]).toContain('belongs to AFN LOGISTICS and QUILLHAUL INC');
+    expect(result.status).toBe('suspect');
+  });
+
+  it('does not warn when the billed broker is one of the owners', () => {
+    const result = check('sam@afn.com', [axle('afn.com'), afn('afn.com')]);
+    expect(result.wrongBroker).toEqual([]);
+    expect(result.status).toBe('verified');
+  });
+
+  it('does not warn when the billed broker\'s own domain is also on the rate con', () => {
+    const result = check('sam@afn.com pay@axlelogistics.com', [axle('axlelogistics.com'), afn('afn.com')]);
+    expect(result.wrongBroker).toEqual([]);
+    expect(result.status).toBe('verified');
+  });
+
+  it('does not warn for the same company under another spelling', () => {
+    const result = check('sam@afn.com', [afn('afn.com', 'confirmed', 'Axle Logistics, LLC')]);
+    expect(result.wrongBroker).toEqual([]);
+    expect(result.status).not.toBe('suspect');
+  });
+
+  it('does not warn when another broker only has the domain as a candidate, ignored or rejected', () => {
+    for (const status of ['candidate', 'ignored'] as const) {
+      const result = check('sam@afn.com', [afn('afn.com', status)]);
+      expect(result.wrongBroker).toEqual([]);
+      expect(result.status).not.toBe('suspect');
+    }
+  });
+
+  it('leaves the review list warning as it was', () => {
+    const facts = [axle('afn.com', 'candidate'), afn('afn.com')];
+    expect(domainWarning(facts[0], facts)).toBe('Confirmed for AFN LOGISTICS');
   });
 });

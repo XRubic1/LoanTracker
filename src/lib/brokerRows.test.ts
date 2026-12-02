@@ -38,7 +38,15 @@ describe('broker lines', () => {
     expect(names('rejected')).toEqual(['Zorvex']);
     expect(names('approved')).toEqual(['Marlow', 'Zorvex']);
     expect(names('all')).toHaveLength(4);
-    expect(FILTERS.map((f) => f.id)).toEqual(['all', 'needs', 'review', 'rejected', 'approved']);
+    expect(FILTERS.map((f) => f.id)).toEqual(['all', 'needs', 'review', 'rejected', 'approved', 'auto']);
+  });
+
+  it('lists the brokers whose domain was approved automatically, until a person changes it', () => {
+    const withAuto = (status: FactStatus) => brokerRows(known, [...facts, { ...fact('Quillhaul', 'quillhaul.com', status), auto: true }], {});
+    const auto = (list: ReturnType<typeof brokerRows>) => filterRows(list, 'auto', '').map((r) => r.name);
+    expect(auto(rows)).toEqual([]);
+    expect(auto(withAuto('confirmed'))).toEqual(['Quillhaul']);
+    expect(auto(withAuto('rejected'))).toEqual([]);
   });
 
   it('searches names and domains within a list', () => {

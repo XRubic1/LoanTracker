@@ -14,9 +14,11 @@ export interface BrokerRow {
   /** Domains seen on rate cons and not decided yet, the most seen first. */
   pending: BrokerFact[];
   rejected: BrokerFact[];
+  /** Domains the automatic rule confirmed (and a person has not since changed). */
+  auto: BrokerFact[];
 }
 
-export type BrokerFilter = 'all' | 'needs' | 'review' | 'rejected' | 'approved';
+export type BrokerFilter = 'all' | 'needs' | 'review' | 'rejected' | 'approved' | 'auto';
 
 export const FILTERS: { id: BrokerFilter; name: string; has: (row: BrokerRow) => boolean }[] = [
   { id: 'all', name: 'All', has: () => true },
@@ -24,6 +26,7 @@ export const FILTERS: { id: BrokerFilter; name: string; has: (row: BrokerRow) =>
   { id: 'review', name: 'To approve', has: (row) => row.pending.length > 0 },
   { id: 'rejected', name: 'Domain rejected', has: (row) => row.rejected.length > 0 },
   { id: 'approved', name: 'Approved', has: (row) => row.trusted.length > 0 },
+  { id: 'auto', name: 'Auto-approved', has: (row) => row.auto.length > 0 },
 ];
 
 /** Every broker once, by name, so a line stays where it is while decisions are made. */
@@ -44,6 +47,7 @@ export function brokerRows(known: KnownBroker[], facts: BrokerFact[], rules: Rul
           .filter((f) => f.status === 'candidate')
           .sort((a, b) => b.invoices - a.invoices || a.value.localeCompare(b.value)),
         rejected: domains.filter((f) => f.status === 'rejected'),
+        auto: domains.filter((f) => f.status === 'confirmed' && f.auto === true),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));

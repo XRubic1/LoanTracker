@@ -7,7 +7,7 @@
  * confirmation would otherwise teach its own address.
  */
 import type { BillingCheck, ReadPage, Reading, RuleBook } from '@/lib/batchReading';
-import { companyMentioned, valuePages } from '@/lib/rateCon';
+import { companyMentioned, sameCompany, valuePages } from '@/lib/rateCon';
 import { brokerKey, ruleDomains } from '@/lib/rateConRules';
 import {
   cleanHost,
@@ -248,7 +248,32 @@ export interface BrokerCheck {
   trusted: string[];
   /** What counts against the invoice. */
   problems: string[];
+  /** The "wrong broker?" messages among `problems`: a rate con domain that belongs to another broker. */
+  wrongBroker: string[];
   load: LoadCheck;
+}
+
+/** "A", "A and B", "A, B and C". */
+const listOf = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+/**
+ * Rate con domains that a person confirmed for other brokers, as warnings that the invoice may be billed to the
+ * wrong one. Stays quiet when the billed broker's own trusted domain is also on the rate con, and when the
+ * owner is the billed broker itself or the same company under another spelling.
+ */
+function wrongBrokerWarnings(brokerName: string, domains: DomainVerdict[], trusted: string[], facts: BrokerFact[]): string[] {
+  const key = brokerKey(brokerName);
+  if (domains.some((d) => d.status === 'verified' && trusted.includes(d.domain))) return [];
+  const warnings: string[] = [];
+  for (const { domain, status } of domains) {
+    if (status !== 'other-broker') continue;
+    const owners = facts.filter((f) => f.kind === 'domain' && f.status === 'confirmed' && f.value === domain);
+    if (owners.some((f) => f.brokerKey === key || sameCompany(f.brokerName, brokerName))) continue;
+    const names = [...new Set(owners.map((f) => f.brokerName))];
+    if (names.length === 0) continue;
+    warnings.push(`Wrong broker? The rate con shows ${domain}, which belongs to ${listOf(names)}; this invoice is billed to ${brokerName.trim()}`);
+  }
+  return warnings;
 }
 
 export function checkBroker(input: {
@@ -266,12 +291,13 @@ export function checkBroker(input: {
   const domains = findPageDomains(valuePages(pages)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught }));
   const trusted = trustedDomains(brokerName, facts, taught);
   const suspects = domains.filter((d) => SUSPECT.includes(d.status));
-  const problems = suspects.map((d) => `Email domain: ${d.domain}. ${d.detail}`);
+  const wrongBroker = wrongBrokerWarnings(brokerName, domains, trusted, facts);
+  const problems = [...suspects.map((d) => `Email domain: ${d.domain}. ${d.detail}`), ...wrongBroker];
   const verified = domains.some((d) => d.status === 'verified');
   if (!verified && trusted.length) problems.push(`Email domain: ${trusted.join(', ')} is not on the RC`);
   return {
     brokerKey: key,
-    status: suspects.length
+    status: suspects.length || wrongBroker.length
       ? 'suspect'
       : verified
         ? 'verified'
@@ -283,6 +309,7 @@ export function checkBroker(input: {
     domains,
     trusted,
     problems,
+    wrongBroker,
     load: checkLoad(input.portalLoad, input.rateConLoad, facts.filter((f) => f.brokerKey === key)),
   };
 }
