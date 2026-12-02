@@ -39,6 +39,7 @@ import {
 } from '@/lib/portalUpload';
 import { valuePages } from '@/lib/rateCon';
 import { brokerKey, ruleDomains } from '@/lib/rateConRules';
+import type { LabelExample } from '@/lib/pageLabels';
 import { bytesOf, drawLogoPages, readInvoiceFiles, type InvoiceRead } from '@/lib/readInvoiceDocs';
 
 const inputClass = 'w-full border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -111,6 +112,8 @@ export function HistoryPanel({
   onManage,
   onRulesChanged,
   onLogosChanged,
+  labelExamples,
+  onLabelsChanged,
   onInvoicePages,
 }: {
   accounts: PortalAccount[];
@@ -124,6 +127,8 @@ export function HistoryPanel({
   onManage: (broker: string) => void;
   onRulesChanged: () => Promise<void>;
   onLogosChanged: () => Promise<void>;
+  labelExamples: LabelExample[];
+  onLabelsChanged: () => Promise<void>;
   onInvoicePages: (carrier: string, pages: number) => Promise<void>;
 }) {
   const [accountId, setAccountId] = useState<number | ''>(accounts[0]?.id ?? '');
@@ -697,6 +702,8 @@ export function HistoryPanel({
           onChanged={onRulesChanged}
           logos={logos.filter((l) => l.brokerKey === key)}
           onLogosChanged={onLogosChanged}
+          labelExamples={labelExamples}
+          onLabelsChanged={onLabelsChanged}
           popup={teaching.popup}
           onClose={() => setTeaching(null)}
         />

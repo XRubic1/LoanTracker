@@ -50,6 +50,8 @@ import {
 } from '@/lib/portalUpload';
 import { memoFor, type ItemMemo } from '@/lib/perItemMemo';
 import { stopOcr } from '@/lib/ocr';
+import type { LabelExample } from '@/lib/pageLabels';
+import { loadLabelExamples } from '@/lib/pageLabelsDb';
 import { bytesOf, drawLogoPages, readPortalInvoice, type InvoiceRead } from '@/lib/readInvoiceDocs';
 
 const inputClass =
@@ -216,6 +218,8 @@ export function BatchesPage() {
   const [rulesError, setRulesError] = useState<string | null>(null);
   const [logos, setLogos] = useState<BrokerLogo[]>([]);
   const [logosError, setLogosError] = useState<string | null>(null);
+  /** Pages people labelled, so later pages like them get the same label. */
+  const [labelExamples, setLabelExamples] = useState<LabelExample[]>([]);
   const [directory, setDirectory] = useState<KnownBroker[]>([]);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
   /** The invoice open in the teach popup. */
@@ -256,6 +260,18 @@ export function BatchesPage() {
   useEffect(() => {
     void refreshLogos();
   }, [refreshLogos]);
+
+  const refreshLabels = useCallback(async () => {
+    try {
+      setLabelExamples(await loadLabelExamples());
+    } catch {
+      // Without the table, pages are labelled by their wording alone.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshLabels();
+  }, [refreshLabels]);
 
   const refreshLengths = useCallback(async () => {
     try {
@@ -477,12 +493,13 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       const reading = textReadings[row.invoice_key];
       if (result?.kind !== 'doc' || !reading) continue;
-      out[row.invoice_key] = memoFor(paperworkMemo.current, row.invoice_key, [result, reading, loads[row.invoice_key]], () =>
-        checkPaperwork(result.pages, reading.rateCon.stops, [reading.rateCon.load, loads[row.invoice_key]])
+      const taught = { examples: labelExamples, broker: row.customer };
+      out[row.invoice_key] = memoFor(paperworkMemo.current, row.invoice_key, [result, reading, loads[row.invoice_key], labelExamples], () =>
+        checkPaperwork(result.pages, reading.rateCon.stops, [reading.rateCon.load, loads[row.invoice_key]], taught)
       );
     }
     return out;
-  }, [invoices, results, textReadings, loads]);
+  }, [invoices, results, textReadings, loads, labelExamples]);
   // When a check has finished, how well the reader did on each invoice is saved, for the extraction rate.
   useEffect(() => {
     if (progress != null || finding || !invoices || accountId === '') return;
@@ -613,6 +630,8 @@ export function BatchesPage() {
               }}
               onRulesChanged={refreshRules}
               onLogosChanged={refreshLogos}
+              labelExamples={labelExamples}
+              onLabelsChanged={refreshLabels}
               onInvoicePages={setCarrierInvoicePages}
             />
           ) : (
@@ -892,7 +911,7 @@ export function BatchesPage() {
                           )}
                           {result?.kind === 'doc' && (
                             <div className="mt-2">
-                              <PageMarks pages={result.pages} />
+                              <PageMarks pages={result.pages} taught={{ examples: labelExamples, broker: row.customer }} />
                             </div>
                           )}
                           {paperwork[row.invoice_key] && (
@@ -1021,6 +1040,8 @@ export function BatchesPage() {
           billedAmount={teaching.amount}
           logos={logos.filter((l) => l.brokerKey === brokerKey(teaching.customer))}
           onLogosChanged={refreshLogos}
+          labelExamples={labelExamples}
+          onLabelsChanged={refreshLabels}
           invoiceNo={teaching.invoice_no}
           pages={taughtDoc.pages}
           reading={readings[teaching.invoice_key]}

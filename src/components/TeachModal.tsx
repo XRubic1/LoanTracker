@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FloatingWindow } from '@/components/FloatingWindow';
 import { PopupWindow } from '@/components/PopupWindow';
 import { BoxMarker, LogoMarker, LogoPanel, useLogoMarking } from '@/components/TeachLogo';
-import { PageTag, StopList } from '@/components/StopList';
-import { labelOf, labelPages } from '@/lib/pageLabels';
+import { PageLabelPicker, StopList } from '@/components/StopList';
+import { labelOf, labelPages, LABEL_NAME, type LabelExample, type PageLabel } from '@/lib/pageLabels';
+import { saveLabelExample } from '@/lib/pageLabelsDb';
 import {
   brokerDomainGuess,
   findSpots,
@@ -98,6 +99,8 @@ export function TeachModal({
   onChanged,
   logos,
   onLogosChanged,
+  labelExamples,
+  onLabelsChanged,
   popup,
   onClose,
 }: {
@@ -122,6 +125,9 @@ export function TeachModal({
   /** This broker's saved logos. */
   logos: BrokerLogo[];
   onLogosChanged: () => Promise<void>;
+  /** Pages people labelled before, and a way to reload them after another is labelled. */
+  labelExamples: LabelExample[];
+  onLabelsChanged: () => Promise<void>;
   /** The browser window to teach in, from `openPopup`; null when the browser blocked it. */
   popup: Window | null;
   onClose: () => void;
@@ -193,8 +199,27 @@ export function TeachModal({
   );
   const stopMarks = useMemo(() => stopSegments(stops, candidates), [stops, candidates]);
   const page = candidates[index];
-  const pageLabels = useMemo(() => labelPages(pages), [pages]);
+  const pageLabels = useMemo(() => labelPages(pages, { examples: labelExamples, broker }), [pages, labelExamples, broker]);
   const shownLabel = page ? labelOf(pageLabels, page.file, page.page) : undefined;
+  /** The person says what this page is; pages with the same headings and field labels get it from then on. */
+  const relabel = async (label: PageLabel) => {
+    const source = pages.find((p) => p.file === page?.file && p.page === page?.page);
+    if (!source) return;
+    setSaving(true);
+    try {
+      const learned = await saveLabelExample(broker, label, source.lines);
+      await onLabelsChanged();
+      setMessage(
+        learned
+          ? { ok: true, text: `Marked as ${LABEL_NAME[label].toLowerCase()}. Pages like it will be read the same way.` }
+          : { ok: false, text: 'This page has no headings or field labels to learn from. Tick Read scans to read it first.' }
+      );
+    } catch (err) {
+      setMessage({ ok: false, text: err instanceof Error ? err.message : 'Could not save the label' });
+    } finally {
+      setSaving(false);
+    }
+  };
   const pageKey = page ? `${page.file}:${page.page}` : '';
 
   // Each step opens on the page that holds what was read. Saving within a step leaves the page alone.
@@ -872,7 +897,6 @@ export function TeachModal({
             <span className="tabular-nums">
               Page {index + 1} of {candidates.length}
             </span>
-            {shownLabel && <PageTag label={shownLabel} />}
             <button
               type="button"
               aria-label="Next page"
@@ -884,6 +908,7 @@ export function TeachModal({
             </button>
           </span>
         )}
+        {shownLabel && <PageLabelPicker label={shownLabel} disabled={saving} onPick={(l) => void relabel(l)} />}
         <span className="ml-auto flex items-center gap-2">
           <span role="group" aria-label="Page size" className="flex">
             {(

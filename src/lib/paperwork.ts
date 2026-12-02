@@ -3,7 +3,7 @@
  * should be on the BOL, and the BOL's dates should fall in the rate con's pickup and delivery dates.
  */
 import type { ReadPage } from '@/lib/batchReading';
-import { labelOf, labelPages } from '@/lib/pageLabels';
+import { labelOf, labelPages, type LabelExample } from '@/lib/pageLabels';
 import { inReadingOrder, rateConPages, type PdfPage, type Stop } from '@/lib/rateCon';
 import { parseDates, showDate, tokens } from '@/lib/stopTimes';
 
@@ -26,13 +26,16 @@ const alnum = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 
 /** BOL pages: those whose heading says so, which a rate con that merely mentions a BOL does not. */
-function bolPages(pages: ReadPage[]): PdfPage[] {
-  const labels = labelPages(pages);
+function bolPages(pages: ReadPage[], taught?: Taught): PdfPage[] {
+  const labels = labelPages(pages, taught);
   return rateConPages(pages).filter((page) => labelOf(labels, page.file, page.page) === 'BOL');
 }
 
-export function checkPaperwork(pages: ReadPage[], stops: Stop[], loads: (string | null | undefined)[]): Paperwork {
-  const bol = bolPages(pages);
+/** What people labelled before, and the broker the pages are of. */
+type Taught = { examples: LabelExample[]; broker: string };
+
+export function checkPaperwork(pages: ReadPage[], stops: Stop[], loads: (string | null | undefined)[], taught?: Taught): Paperwork {
+  const bol = bolPages(pages, taught);
   // Pages after the invoice with no text at all: a BOL may be among them, but cannot be read.
   const pictures = inReadingOrder(pages)
     .slice(1)

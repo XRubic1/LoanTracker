@@ -1,5 +1,5 @@
 /** A load's stops in full, and the notice for stops that need more paperwork. */
-import { LABEL_NAME, labelSummary, type PageLabel } from '@/lib/pageLabels';
+import { LABEL_NAME, labelSummary, TAUGHT_LABELS, type LabelExample, type PageLabel } from '@/lib/pageLabels';
 import type { PdfPage, Stop } from '@/lib/rateCon';
 import { retailerOf, type ExtraDocuments } from '@/lib/stopDetails';
 import { showDate } from '@/lib/stopTimes';
@@ -23,9 +23,36 @@ export function PageTag({ label }: { label: PageLabel }) {
   );
 }
 
+/**
+ * The page's kind, which the person can change: what they choose is learned, so pages with the same headings
+ * and field labels get it next time.
+ */
+export function PageLabelPicker({ label, disabled, onPick }: { label: PageLabel; disabled?: boolean; onPick: (label: PageLabel) => void }) {
+  // A scan has no text to learn from, so it can only be labelled once it was read.
+  const options = label === 'Scan' ? [label] : TAUGHT_LABELS;
+  return (
+    <label className="flex items-center gap-1" title="What is this page? Your answer is learned.">
+      <span className="text-muted">This is</span>
+      <select
+        aria-label="What this page is"
+        value={label}
+        disabled={disabled || label === 'Scan'}
+        onChange={(e) => onPick(e.target.value as PageLabel)}
+        className={`rounded-sm border bg-panel px-1 py-0.5 text-[11px] font-semibold ${chipTone[label]}`}
+      >
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o === 'Scan' ? 'Scan (not read)' : `${o} · ${LABEL_NAME[o]}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** How many pages of each kind an invoice's documents hold, with their page numbers in the packet. */
-export function PageMarks({ pages }: { pages: PdfPage[] }) {
-  const marks = labelSummary(pages);
+export function PageMarks({ pages, taught }: { pages: PdfPage[]; taught?: { examples: LabelExample[]; broker: string } }) {
+  const marks = labelSummary(pages, taught);
   if (marks.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
