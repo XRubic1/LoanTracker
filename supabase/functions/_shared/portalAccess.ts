@@ -1,6 +1,6 @@
 /**
- * Saved portal logins, shared by the functions that read client figures from the portal:
- * decrypting a stored password and working out which teams a signed-in person may use.
+ * Saved portal logins, for the functions that read client figures from the portal:
+ * decrypting a stored password and working out which team a signed-in person works with.
  */
 import type { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 
@@ -36,17 +36,8 @@ export async function decryptPassword(stored: string): Promise<string> {
 export interface Caller {
   userId: string;
   email: string;
-  /** Every team under the super admin; their client logins are shared. */
-  sharedOwnerIds: string[];
-}
-
-async function allTeamOwnerIds(admin: Admin, ownerId: string): Promise<string[]> {
-  const { data } = await admin.from('companies').select('owner_id').not('owner_id', 'is', null);
-  const ids = new Set<string>([ownerId]);
-  for (const row of (data as { owner_id: string | null }[] | null) ?? []) {
-    if (row.owner_id) ids.add(row.owner_id);
-  }
-  return [...ids];
+  /** The team owner whose clients this person works with. */
+  ownerId: string;
 }
 
 export async function resolveCaller(req: Request, admin: Admin): Promise<Caller | null> {
@@ -64,6 +55,6 @@ export async function resolveCaller(req: Request, admin: Admin): Promise<Caller 
   return {
     userId: data.user.id,
     email: data.user.email ?? '',
-    sharedOwnerIds: await allTeamOwnerIds(admin, ownerId),
+    ownerId,
   };
 }

@@ -283,7 +283,7 @@ Deno.serve(async (req) => {
       const { data } = await admin
         .from('portal_upload_accounts')
         .select('id, label, client_id')
-        .in('owner_id', caller.sharedOwnerIds)
+        .eq('owner_id', caller.ownerId)
         .order('label');
       return json({ accounts: data ?? [] });
     }
@@ -293,7 +293,7 @@ Deno.serve(async (req) => {
       const { data: list } = await admin
         .from('portal_upload_accounts')
         .select('id, label')
-        .in('owner_id', caller.sharedOwnerIds)
+        .eq('owner_id', caller.ownerId)
         .order('label');
       const accounts = (list ?? []) as { id: number; label: string }[];
       const ids = accounts.map((a) => a.id);
@@ -330,7 +330,7 @@ Deno.serve(async (req) => {
           .from('portal_upload_accounts')
           .select('*')
           .eq('id', accountId)
-          .in('owner_id', caller.sharedOwnerIds)
+          .eq('owner_id', caller.ownerId)
           .maybeSingle()
       : { data: null };
     if (!found) return json({ error: 'Login not found.' }, 404);
