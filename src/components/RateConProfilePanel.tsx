@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
 import type { RuleBook } from '@/lib/batchReading';
+import type { Review } from '@/hooks/useBrokerKnowledge';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerRows, type BrokerRow } from '@/lib/brokerRows';
 import { describeProfile, type RateConProfile, type UsualPhrase } from '@/lib/rateConProfile';
@@ -42,8 +43,67 @@ export function defaultDomain(row: BrokerRow | undefined): { domain: string; sta
   return likely ? { domain: likely.value, state: 'unapproved', more: row.pending.length - 1 } : null;
 }
 
-export function RateConProfilePanel({ facts = [], rules = {} }: { facts?: BrokerFact[]; rules?: RuleBook }) {
+export function RateConProfilePanel({
+  facts = [],
+  rules = {},
+  review,
+  busy: saving = false,
+  onIgnoreEverywhere,
+}: {
+  facts?: BrokerFact[];
+  rules?: RuleBook;
+  /** Decide about a domain. Without it the panel only shows the default domains. */
+  review?: Review;
+  /** A decision is being saved. */
+  busy?: boolean;
+  /** Leave a domain out for every broker. */
+  onIgnoreEverywhere?: (domain: string) => Promise<boolean>;
+}) {
   const [profile, setProfile] = useState<RateConProfile | null>(null);
+  /** Brokers whose other waiting domains are shown. */
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggle = (key: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  /** The choices for one domain: approve or reject one that waits, or reject one that was approved automatically. */
+  const decisions = (fact: BrokerFact | undefined) => {
+    if (!review || !fact) return null;
+    const link = 'underline disabled:opacity-50';
+    if (fact.status === 'candidate') {
+      return (
+        <span className="inline-flex items-center gap-2">
+          <button type="button" disabled={saving} className={`${link} text-accent`} onClick={() => void review(fact, 'confirmed')}>
+            Approve
+          </button>
+          <button type="button" disabled={saving} className={`${link} text-red`} onClick={() => void review(fact, 'rejected')}>
+            Reject
+          </button>
+          {onIgnoreEverywhere && (
+            <button
+              type="button"
+              disabled={saving}
+              className={`${link} text-muted`}
+              title="Leave this domain out for every broker, such as a payment service"
+              onClick={() => void onIgnoreEverywhere(fact.value)}
+            >
+              Ignore everywhere
+            </button>
+          )}
+        </span>
+      );
+    }
+    if (fact.status === 'confirmed' && fact.auto) {
+      return (
+        <button type="button" disabled={saving} className={`${link} text-red`} title="Approved automatically: reject it if it is wrong" onClick={() => void review(fact, 'rejected')}>
+          Reject
+        </button>
+      );
+    }
+    return null;
+  };
   const rows = useMemo(() => new Map(brokerRows([], facts, rules).map((r) => [r.key, r])), [facts, rules]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,22 +209,43 @@ export function RateConProfilePanel({ facts = [], rules = {} }: { facts?: Broker
                         <tr key={b.brokerKey} className="border-t border-border text-ink">
                           <td className="py-1">{row?.name ?? b.brokerKey}</td>
                           <td className="py-1">
-                            {main ? (
-                              <span
-                                className={main.state === 'unapproved' ? 'text-yellow' : 'text-ink'}
-                                title={
-                                  main.state === 'unapproved'
-                                    ? 'Seen most often, but not approved yet'
-                                    : main.state === 'auto'
-                                      ? 'Approved automatically'
-                                      : 'Approved'
-                                }
-                              >
-                                <span className="break-all font-mono">{main.domain}</span>
-                                {main.state === 'unapproved' && ' (not approved)'}
-                                {main.state === 'auto' && ' (auto)'}
-                                {main.more > 0 && <span className="text-muted"> +{main.more} more</span>}
-                              </span>
+                            {main && row ? (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span
+                                    className={main.state === 'unapproved' ? 'text-yellow' : 'text-ink'}
+                                    title={
+                                      main.state === 'unapproved'
+                                        ? 'Seen most often, but not approved yet'
+                                        : main.state === 'auto'
+                                          ? 'Approved automatically'
+                                          : 'Approved'
+                                    }
+                                  >
+                                    <span className="break-all font-mono">{main.domain}</span>
+                                    {main.state === 'unapproved' && ' (not approved)'}
+                                    {main.state === 'auto' && ' (auto)'}
+                                  </span>
+                                  {decisions(row.facts.find((f) => f.kind === 'domain' && f.value === main.domain))}
+                                  {main.more > 0 &&
+                                    (main.state === 'unapproved' ? (
+                                      <button type="button" className="text-muted underline" onClick={() => toggle(b.brokerKey)}>
+                                        {open.has(b.brokerKey) ? 'hide the others' : `+${main.more} more`}
+                                      </button>
+                                    ) : (
+                                      <span className="text-muted">+{main.more} more</span>
+                                    ))}
+                                </div>
+                                {main.state === 'unapproved' &&
+                                  open.has(b.brokerKey) &&
+                                  row.pending.slice(1).map((f) => (
+                                    <div key={f.value} className="flex flex-wrap items-center gap-x-2 pl-3">
+                                      <span className="break-all font-mono text-yellow">{f.value}</span>
+                                      <span className="text-muted">seen on {f.invoices}</span>
+                                      {decisions(f)}
+                                    </div>
+                                  ))}
+                              </div>
                             ) : (
                               <span className="text-muted">none yet</span>
                             )}

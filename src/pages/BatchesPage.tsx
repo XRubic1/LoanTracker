@@ -570,7 +570,15 @@ export function BatchesPage() {
           )}
         </div>
       )}
-      {tab === 'profile' && <RateConProfilePanel facts={facts} rules={rules} />}
+      {tab === 'profile' && (
+        <RateConProfilePanel
+          facts={facts}
+          rules={rules}
+          review={review}
+          busy={saving}
+          onIgnoreEverywhere={(domain) => changeIgnored(domain, true)}
+        />
+      )}
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
