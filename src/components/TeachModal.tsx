@@ -584,8 +584,14 @@ export function TeachModal({
         ))}
       </ol>
 
-      {/* Never more than half the window, so the page below stays in view however many are picked. */}
-      <div className="max-h-[50%] shrink-0 overflow-y-auto border-b border-border bg-surface px-3 py-1.5">
+      {/*
+        The page has its own column and the panel its own, which scrolls by itself: whatever appears in the
+        panel (stops, picks, areas, notices) never moves or resizes the page. In a narrow window the panel is
+        a fixed-height band above the page instead.
+      */}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <aside className="order-first h-[40%] shrink-0 overflow-y-auto border-b border-border bg-surface md:order-last md:h-auto md:w-[340px] md:border-b-0 md:border-l">
+      <div className="px-3 py-2">
         {done ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className="min-w-0 flex-1 text-sm text-green">✓ All fields are done.</p>
@@ -644,6 +650,8 @@ export function TeachModal({
                 {saved[field] && placesOf(saved[field]).length > 1 && ` ${placesOf(saved[field]).length} places remembered.`}
               </div>
             </div>
+            {/* The buttons come first in the panel, whatever the text below them holds. */}
+            <div className="order-first flex w-full flex-wrap items-center gap-2">
             {isStop && !several && (
               <button
                 type="button"
@@ -679,6 +687,7 @@ export function TeachModal({
                 {value ? '✓ Correct, next' : 'Skip'}
               </button>
             )}
+            </div>
           </div>
         )}
         {!done && field === 'broker' && <LogoPanel marking={logoMarking} logos={logos} seen={reading?.logo} />}
@@ -820,7 +829,7 @@ export function TeachModal({
       </div>
 
       {/* Which pages are the carrier's invoice is a setting of the carrier, not of this broker. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-1 text-xs text-muted">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-xs text-muted">
         <label className="flex items-center gap-1.5">
           {carrier} invoice is
           <select
@@ -843,6 +852,12 @@ export function TeachModal({
             This page is still the invoice
           </button>
         )}
+      </div>
+      </aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* A row of one height, always: the page below never moves when it changes. */}
+      <div className="flex h-8 shrink-0 items-center gap-x-3 overflow-hidden whitespace-nowrap border-b border-border px-3 text-xs text-muted">
         {candidates.length > 1 && (
           <span className="flex items-center gap-1.5">
             <button type="button" aria-label="Previous page" disabled={index === 0} onClick={() => setIndex(index - 1)} className={small}>
@@ -934,6 +949,8 @@ export function TeachModal({
             />
           </div>
         )}
+      </div>
+      </div>
       </div>
     </>
   );
