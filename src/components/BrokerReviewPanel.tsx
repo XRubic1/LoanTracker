@@ -59,6 +59,7 @@ export function BrokerReviewPanel({
   review,
   busy,
   initialSearch = '',
+  onIgnoreEverywhere,
 }: {
   /** Every broker that has come through, whether or not anything was learned about it. */
   known: KnownBroker[];
@@ -68,6 +69,8 @@ export function BrokerReviewPanel({
   review: Review;
   busy: boolean;
   initialSearch?: string;
+  /** Leave a domain out for every broker. */
+  onIgnoreEverywhere?: (domain: string) => Promise<boolean>;
 }) {
   const [search, setSearch] = useState(initialSearch);
   const [filter, setFilter] = useState<BrokerFilter>('all');
@@ -215,6 +218,17 @@ export function BrokerReviewPanel({
               >
                 Reject
               </button>
+              {onIgnoreEverywhere && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="text-xs text-muted underline disabled:opacity-50"
+                  title="Leave this domain out for every broker, such as a payment service on many rate cons"
+                  onClick={() => void onIgnoreEverywhere(fact.value)}
+                >
+                  Ignore everywhere
+                </button>
+              )}
             </span>
           );
         })}

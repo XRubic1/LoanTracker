@@ -1,6 +1,9 @@
 /** What rate confirmations look like, as learned so far: counts of wording, not AI. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
+import type { RuleBook } from '@/lib/batchReading';
+import type { BrokerFact } from '@/lib/brokerKnowledge';
+import { brokerRows, type BrokerRow } from '@/lib/brokerRows';
 import { describeProfile, type RateConProfile, type UsualPhrase } from '@/lib/rateConProfile';
 import { loadProfile, RATE_CON_PROFILE_SQL_FILE } from '@/lib/rateConProfileDb';
 
@@ -27,8 +30,21 @@ function PhraseList({ title, items }: { title: string; items: UsualPhrase[] }) {
   );
 }
 
-export function RateConProfilePanel() {
+/** A broker's main domain: the first approved one, or failing that the one seen most (marked as not approved yet). */
+export function defaultDomain(row: BrokerRow | undefined): { domain: string; state: 'approved' | 'auto' | 'unapproved'; more: number } | null {
+  if (!row) return null;
+  const [first, ...rest] = row.trusted;
+  if (first) {
+    const auto = row.facts.some((f) => f.kind === 'domain' && f.value === first && f.status === 'confirmed' && f.auto === true);
+    return { domain: first, state: auto ? 'auto' : 'approved', more: rest.length };
+  }
+  const likely = row.pending[0];
+  return likely ? { domain: likely.value, state: 'unapproved', more: row.pending.length - 1 } : null;
+}
+
+export function RateConProfilePanel({ facts = [], rules = {} }: { facts?: BrokerFact[]; rules?: RuleBook }) {
   const [profile, setProfile] = useState<RateConProfile | null>(null);
+  const rows = useMemo(() => new Map(brokerRows([], facts, rules).map((r) => [r.key, r])), [facts, rules]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -116,22 +132,48 @@ export function RateConProfilePanel() {
               {summary.brokers.length === 0 ? (
                 <p className="text-xs text-muted">None yet.</p>
               ) : (
-                <table className="w-full max-w-[520px] text-xs">
+                <table className="w-full max-w-[760px] text-xs">
                   <thead>
                     <tr className="text-left text-muted">
                       <th className="py-1 font-normal">Broker</th>
+                      <th className="py-1 font-normal">Default domain</th>
                       <th className="py-1 text-right font-normal">Rate cons</th>
                       <th className="py-1 text-right font-normal">Layouts</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {summary.brokers.map((b) => (
-                      <tr key={b.brokerKey} className="border-t border-border text-ink">
-                        <td className="py-1">{b.brokerKey}</td>
-                        <td className="py-1 text-right tabular-nums">{b.rateCons}</td>
-                        <td className="py-1 text-right tabular-nums">{b.layouts}</td>
-                      </tr>
-                    ))}
+                    {summary.brokers.map((b) => {
+                      const row = rows.get(b.brokerKey);
+                      const main = defaultDomain(row);
+                      return (
+                        <tr key={b.brokerKey} className="border-t border-border text-ink">
+                          <td className="py-1">{row?.name ?? b.brokerKey}</td>
+                          <td className="py-1">
+                            {main ? (
+                              <span
+                                className={main.state === 'unapproved' ? 'text-yellow' : 'text-ink'}
+                                title={
+                                  main.state === 'unapproved'
+                                    ? 'Seen most often, but not approved yet'
+                                    : main.state === 'auto'
+                                      ? 'Approved automatically'
+                                      : 'Approved'
+                                }
+                              >
+                                <span className="break-all font-mono">{main.domain}</span>
+                                {main.state === 'unapproved' && ' (not approved)'}
+                                {main.state === 'auto' && ' (auto)'}
+                                {main.more > 0 && <span className="text-muted"> +{main.more} more</span>}
+                              </span>
+                            ) : (
+                              <span className="text-muted">none yet</span>
+                            )}
+                          </td>
+                          <td className="py-1 text-right tabular-nums">{b.rateCons}</td>
+                          <td className="py-1 text-right tabular-nums">{b.layouts}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

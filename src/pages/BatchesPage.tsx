@@ -4,6 +4,7 @@ import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { AutoLearnPanel } from '@/components/AutoLearnPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
+import { IgnoredDomainsPanel } from '@/components/IgnoredDomainsPanel';
 import { RateConProfilePanel } from '@/components/RateConProfilePanel';
 import { Section } from '@/components/Section';
 import { openPopup } from '@/components/PopupWindow';
@@ -208,7 +209,7 @@ export function BatchesPage() {
   const [autoOpened, setAutoOpened] = useState(false);
   /** The broker the Brokers tab opens on, when reached from an invoice. */
   const [brokerSearch, setBrokerSearch] = useState('');
-  const { facts, error: factsError, saving, review, refresh: refreshFacts } = useBrokerKnowledge();
+  const { facts, error: factsError, saving, review, refresh: refreshFacts, ignored, changeIgnored } = useBrokerKnowledge();
 
   const refreshRules = useCallback(async () => {
     try {
@@ -569,10 +570,11 @@ export function BatchesPage() {
           )}
         </div>
       )}
-      {tab === 'profile' && <RateConProfilePanel />}
+      {tab === 'profile' && <RateConProfilePanel facts={facts} rules={rules} />}
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
+      {tab === 'brokers' && <IgnoredDomainsPanel ignored={ignored} busy={saving} onChange={changeIgnored} />}
       {tab === 'brokers' && (
         <BrokerReviewPanel
           facts={facts}
@@ -587,6 +589,7 @@ export function BatchesPage() {
           review={review}
           busy={saving}
           initialSearch={brokerSearch}
+          onIgnoreEverywhere={(domain) => changeIgnored(domain, true)}
         />
       )}
 

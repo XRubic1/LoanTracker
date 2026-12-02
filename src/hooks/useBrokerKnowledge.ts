@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { domainWarning, sameFact, type BrokerFact, type FactStatus } from '@/lib/brokerKnowledge';
 import { loadFacts, reviewFact } from '@/lib/brokerKnowledgeDb';
-import { isFreeMail } from '@/lib/brokerDomains';
+import { isFreeMail, setIgnoredDomains } from '@/lib/brokerDomains';
+import { ignoreEverywhere, loadIgnoredDomains, stopIgnoring, type IgnoredDomain } from '@/lib/ignoredDomainsDb';
 
 export type FactRef = Pick<BrokerFact, 'brokerKey' | 'brokerName' | 'kind' | 'value'>;
 
@@ -14,14 +15,44 @@ export function useBrokerKnowledge() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [ignored, setIgnored] = useState<IgnoredDomain[]>([]);
+
   const refresh = useCallback(async () => {
     try {
-      setFacts(await loadFacts());
-      setError(null);
+      // The ignore list goes in first, so what is worked out from the facts already leaves those domains out.
+      const list = await loadIgnoredDomains().catch((err: unknown) => err);
+      const loaded = await loadFacts();
+      if (Array.isArray(list)) {
+        setIgnoredDomains(list.map((d) => d.domain));
+        setIgnored(list);
+      }
+      setFacts(loaded);
+      setError(list instanceof Error ? list.message : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load what was learned about brokers');
     }
   }, []);
+
+  /** Leave a domain out for every broker, or put it back. */
+  const changeIgnored = async (domain: string, ignore: boolean): Promise<boolean> => {
+    setSaving(true);
+    try {
+      if (ignore) await ignoreEverywhere(domain);
+      else await stopIgnoring(domain);
+      const list = await loadIgnoredDomains();
+      setIgnoredDomains(list.map((d) => d.domain));
+      setIgnored(list);
+      // Worked out again from the facts, now that the list has changed.
+      setFacts((current) => [...current]);
+      setError(null);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     void refresh();
@@ -61,5 +92,5 @@ export function useBrokerKnowledge() {
     }
   };
 
-  return { facts, error, saving, review, refresh };
+  return { facts, error, saving, review, refresh, ignored, changeIgnored };
 }

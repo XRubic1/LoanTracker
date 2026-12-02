@@ -7,7 +7,7 @@
  * about (a removal sticks forever), it skips anything shared, ambiguous or suspicious, and what it approves is
  * marked automatic so it can be found and rejected in one click.
  */
-import { isFreeMail } from '@/lib/brokerDomains';
+import { isFreeMail, isIgnoredDomain } from '@/lib/brokerDomains';
 import { isCarriersDomain, judgeDomain, type BrokerFact } from '@/lib/brokerKnowledge';
 import { applyAutoApprovals } from '@/lib/brokerKnowledgeDb';
 import type { AutoApproval, InvoiceRead } from '@/lib/learningTypes';
@@ -41,7 +41,7 @@ function qualifying(reads: InvoiceRead[], carrierName: string): Qualified[] {
     const counts = new Map<string, number>();
     for (const domains of broker.invoices.values()) for (const domain of domains) counts.set(domain, (counts.get(domain) ?? 0) + 1);
     for (const [domain, invoices] of counts) {
-      if (!domain || isFreeMail(domain) || isCarriersDomain(domain, broker.name, carrierName)) continue;
+      if (!domain || isFreeMail(domain) || isIgnoredDomain(domain) || isCarriersDomain(domain, broker.name, carrierName)) continue;
       if (invoices >= AUTO_APPROVE_MIN && invoices / of >= AUTO_APPROVE_SHARE - 1e-9) {
         out.push({ brokerKey, brokerName: broker.name, domain, invoices, of });
       }

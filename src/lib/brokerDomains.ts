@@ -68,7 +68,17 @@ const IN_TEXT = [
   new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@./-])((?:${LABEL}\.)+(?:com|net|org|biz|info))(?![\p{L}\p{M}\p{N}_@-]|\.[\p{L}\p{N}])`, 'giu'),
 ];
 
-/** Every domain written on these pages. */
+/**
+ * Domains ignored for every broker (a payment service on many brokers' rate cons). The saved list is put here
+ * when the Batches page loads it, so every place that reads domains from pages leaves them out.
+ */
+let ignoredEverywhere = new Set<string>();
+export const setIgnoredDomains = (domains: string[]) => {
+  ignoredEverywhere = new Set(domains.map((d) => d.trim().toLowerCase()));
+};
+export const isIgnoredDomain = (domain: string) => ignoredEverywhere.has(domain.trim().toLowerCase());
+
+/** Every domain written on these pages, except those ignored for every broker. */
 export function findPageDomains(pages: PdfPage[]): FoundDomain[] {
   const found = new Map<string, Set<string>>();
   for (const page of pages) {
@@ -78,6 +88,7 @@ export function findPageDomains(pages: PdfPage[]): FoundDomain[] {
         const host = cleanHost(match[1]);
         if (!host) continue;
         const domain = registrableDomain(host);
+        if (ignoredEverywhere.has(domain)) continue;
         const hosts = found.get(domain) ?? new Set<string>();
         found.set(domain, hosts.add(host));
       }

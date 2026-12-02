@@ -1,5 +1,6 @@
 /** One line per broker for the Brokers tab: its domains by state, and which lists it belongs to. */
 import type { KnownBroker } from '@/lib/brokerList';
+import { isIgnoredDomain } from '@/lib/brokerDomains';
 import { trustedDomains, type BrokerFact } from '@/lib/brokerKnowledge';
 import { ruleDomains } from '@/lib/rateConRules';
 import type { RuleBook } from '@/lib/batchReading';
@@ -43,10 +44,11 @@ export function brokerRows(known: KnownBroker[], facts: BrokerFact[], rules: Rul
         name,
         facts: mine,
         trusted: trustedDomains(name, facts, ruleDomains(rules[key]?.domain)),
+        // A domain ignored for every broker is not asked about, on any line.
         pending: domains
-          .filter((f) => f.status === 'candidate')
+          .filter((f) => f.status === 'candidate' && !isIgnoredDomain(f.value))
           .sort((a, b) => b.invoices - a.invoices || a.value.localeCompare(b.value)),
-        rejected: domains.filter((f) => f.status === 'rejected'),
+        rejected: domains.filter((f) => f.status === 'rejected' && !isIgnoredDomain(f.value)),
         auto: domains.filter((f) => f.status === 'confirmed' && f.auto === true),
       };
     })
