@@ -39,6 +39,8 @@ export interface BrokerFact {
   /** One load number that has this format. */
   example: string | null;
   reviewedBy: string | null;
+  /** Confirmed by the automatic rule, not by a person (see autoConfirm.ts). A person can still reject it. */
+  auto?: boolean;
 }
 
 /** Something one invoice showed. It carries no status: a sighting can never confirm anything. */
