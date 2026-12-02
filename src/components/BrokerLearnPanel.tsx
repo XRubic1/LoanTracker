@@ -8,6 +8,7 @@ import { loadLearnedBatches, markBatchLearned, recordSightings } from '@/lib/bro
 import { findPortalBatch, type PortalAccount, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 import { recordBrokers } from '@/lib/brokerList';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
+import { readScansSetting } from '@/lib/ocr';
 import { readPortalInvoice } from '@/lib/readInvoiceDocs';
 
 const inputClass =
@@ -71,7 +72,7 @@ export function BrokerLearnPanel({
             return invoices;
           },
           learn: async (job, row) => {
-            const { result, portalLoad, loadFailed, viaSupabase } = await readPortalInvoice(job.accountId, row);
+            const { result, portalLoad, loadFailed, viaSupabase } = await readPortalInvoice(job.accountId, row, { ocr: readScansSetting() });
             if (viaSupabase) setViaSupabase(true);
             if (result.portalMerged) setFromMerged((count) => count + 1);
             const invoiceKey = row.invoice_key;

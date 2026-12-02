@@ -26,6 +26,8 @@ import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { brokerKey } from '@/lib/rateConRules';
+import { ReadScansToggle } from '@/components/ReadScansToggle';
+import { readScansSetting } from '@/lib/ocr';
 import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
 
 const inputClass =
@@ -117,7 +119,7 @@ export function AutoLearnPanel({
       },
       learn: async (broker, invoice) => {
         // The broker search already returned the portal's load number, so only the documents are fetched.
-        const { result, viaSupabase } = await readInvoiceFiles(account.id, { invoiceKey: invoice.invoiceKey, invoiceNo: invoice.invoiceNo });
+        const { result, viaSupabase } = await readInvoiceFiles(account.id, { invoiceKey: invoice.invoiceKey, invoiceNo: invoice.invoiceNo }, { ocr: readScansSetting() });
         if (result.kind === 'failed') {
           // The documents went through Supabase even though they failed: still reported, so the run can stop.
           if (viaSupabase) throw new ViaSupabaseError(result.reason);
@@ -254,6 +256,7 @@ export function AutoLearnPanel({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <ReadScansToggle disabled={running} />
             <button type="button" disabled={running || !account} onClick={() => void start()} className="btn-primary px-5 py-2 text-sm">
               {again ? `Read the next ${perBroker} per broker` : 'Start'}
             </button>

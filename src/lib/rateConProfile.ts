@@ -122,13 +122,31 @@ const LEXICON = new Set(
     'miles mileage temperature temp seal quantity qty units dispatcher agent customer order pro shipment trip route fee fees deposit ' +
     'advance quick factoring insurance cargo liability claims accept acceptance confirm details information summary requirements ' +
     'tracking check calls tarp hazmat team lane type mode status pod page revised original copy deadhead contract agreed ' +
-    'additional charges services service days week hours hour location facility details appt eta pu del bols load# temp'
+    'additional charges services service days week hours hour location facility details appt eta pu del bols load# temp ' +
+    'handling unit policy process required rep tms toll base sub all only used ordered ticket'
   ).split(' ')
 );
 const SMALL = new Set('and of to for the or a in on by &'.split(' '));
 const MAX_PHRASES = 40;
 const MAX_WORDS = 4;
 const COMPANY_WORD = /\b(llc|inc|incorporated|corp|corporation|ltd|company)\b/;
+
+/** Words that open a line naming a person: "contact Sam Smith", "driver Bojan". */
+const PERSON_LEAD = new Set('contact driver dispatcher attn attention agent rep signed by from sent prepared'.split(' '));
+/** A company or place word after an unknown word: "Republic Services", "Sysco Food Service". */
+const COMPANY_TAIL = new Set('services service logistics transport transportation trucking group express foods food solutions supply lines'.split(' '));
+
+/**
+ * Whether a phrase probably holds a person's, company's or place's name next to a heading word. A heading word
+ * alone is not enough to keep it: "contact sam smith" and "republic services" are names, "contact phone" is not.
+ */
+export function leaksName(words: string[]): boolean {
+  const unknown = (w: string) => !LEXICON.has(w) && !SMALL.has(w) && w !== '&';
+  if (words.length < 2) return false;
+  if (PERSON_LEAD.has(words[0]) && words.slice(1).some(unknown)) return true;
+  if (words.filter(unknown).length >= 2) return true;
+  return words.some((w, i) => unknown(w) && i + 1 < words.length && COMPANY_TAIL.has(words[i + 1]));
+}
 
 /**
  * A normalised phrase (1 to 4 lowercase words) or null when the text is not safe to keep: it holds digits,
@@ -152,6 +170,7 @@ export function normalisePhrase(raw: string, lexicon: 'always' | 'long' = 'alway
   if (words.some((w) => w.length > 20)) return null;
   const known = words.some((w) => LEXICON.has(w));
   if (!known && (lexicon === 'always' || words.length >= 2)) return null;
+  if (leaksName(words)) return null;
   return phrase;
 }
 
@@ -197,7 +216,10 @@ export function phrasesOf(lines: string[]): string[] {
 /** A phrase as stored: lowercase words, the field-label colon allowed, nothing else. */
 const STORED = /^[a-z#&' ]{2,60}:?$/;
 export const isStoredPhrase = (phrase: string) =>
-  STORED.test(phrase) && phrase.replace(/:$/, '').trim().split(' ').length <= MAX_WORDS;
+  STORED.test(phrase) &&
+  phrase.replace(/:$/, '').trim().split(' ').length <= MAX_WORDS &&
+  // Names saved by an earlier version are left out when counting.
+  !leaksName(phrase.replace(/:$/, '').trim().split(' '));
 
 // ---------- the profile ----------
 

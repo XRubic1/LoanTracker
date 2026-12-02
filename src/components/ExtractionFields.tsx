@@ -17,6 +17,8 @@ import {
   type FieldKey,
   type FieldStat,
 } from '@/lib/extractionRate';
+import { ReadScansToggle } from '@/components/ReadScansToggle';
+import { readScansSetting, stopOcr } from '@/lib/ocr';
 import { rerunExtractions, RERUN_AT_ONCE } from '@/lib/extractionRerun';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import type { PortalAccount } from '@/lib/portalUpload';
@@ -111,13 +113,14 @@ export function ExtractionFields({
           clientName: carrier,
         };
         // Documents already downloaded are used again where they were kept.
-        const { result: read } = await readInvoiceFiles(rec.accountId, { invoiceKey: rec.invoiceKey, invoiceNo }, { reuse: true });
+        const { result: read } = await readInvoiceFiles(rec.accountId, { invoiceKey: rec.invoiceKey, invoiceNo }, { reuse: true, ocr: readScansSetting() });
         if (read.kind === 'failed') return null;
         if (read.kind === 'skipped') return extractionOf(who, null);
         const pages = markInvoicePages(read.pages, lengths[carrierKey(carrier)] ?? 1);
         return extractionOf(who, readBatchInvoice(pages, rec.brokerName, carrier, book, ''));
       },
     });
+    void stopOcr();
     const next = replaceRows(rows, result.fresh);
     onRows(next);
     setReport({
@@ -245,6 +248,7 @@ export function ExtractionFields({
       )}
 
       <div className="flex flex-wrap items-center gap-2">
+        <ReadScansToggle disabled={busy} />
         <button
           type="button"
           className={action}

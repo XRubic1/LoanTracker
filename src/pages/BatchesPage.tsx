@@ -49,7 +49,7 @@ import {
   type PortalBatchInvoiceRow,
 } from '@/lib/portalUpload';
 import { memoFor, type ItemMemo } from '@/lib/perItemMemo';
-import { stopOcr } from '@/lib/ocr';
+import { readScansSetting, setReadScansSetting, stopOcr } from '@/lib/ocr';
 import type { LabelExample } from '@/lib/pageLabels';
 import { loadLabelExamples } from '@/lib/pageLabelsDb';
 import { bytesOf, drawLogoPages, readPortalInvoice, type InvoiceRead } from '@/lib/readInvoiceDocs';
@@ -185,20 +185,10 @@ export function BatchesPage() {
   const [accountId, setAccountId] = useState<number | ''>('');
   const [batchNo, setBatchNo] = useState('');
   /** Read scanned pages by text recognition; slower, so it is the user's choice, remembered in this browser. */
-  const [ocr, setOcr] = useState(() => {
-    try {
-      return localStorage.getItem('opsdesk.readScans') === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [ocr, setOcr] = useState(readScansSetting);
   const changeOcr = (on: boolean) => {
     setOcr(on);
-    try {
-      localStorage.setItem('opsdesk.readScans', on ? '1' : '0');
-    } catch {
-      // Not remembered; it still applies to this check.
-    }
+    setReadScansSetting(on);
   };
   const [finding, setFinding] = useState(false);
   const [error, setError] = useState<string | null>(null);

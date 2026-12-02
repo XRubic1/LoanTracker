@@ -317,3 +317,39 @@ describe('describeProfile', () => {
     expect(summary.sentences).toEqual(['Nothing has been learned yet.']);
   });
 });
+
+describe('names next to a heading word', () => {
+  it.each([
+    'contact branham hewes',
+    'contact goramp',
+    'driver bojan',
+    'republic services',
+    'sysco food service',
+    'shipper floor & decor',
+    'loves truck sol locust',
+    'gastonia service consumer goods',
+  ])('does not keep "%s"', (phrase) => {
+    expect(normalisePhrase(phrase)).toBeNull();
+    expect(isStoredPhrase(phrase)).toBe(false);
+  });
+
+  it.each([
+    'contact phone',
+    'driver name',
+    'carrier freight pay',
+    'total carrier pay',
+    'handling unit pieces',
+    'all in rate',
+    'pickup date & time',
+    'rxo requirements',
+    'special reqs',
+  ])('keeps "%s"', (phrase) => {
+    expect(normalisePhrase(phrase)).toBe(phrase);
+    expect(isStoredPhrase(phrase)).toBe(true);
+  });
+
+  it('gives the same layout to pages whose only difference is a contact name', () => {
+    const page = (name: string) => phrasesOf(['Load Confirmation', 'Carrier Rate Confirmation', `Contact ${name}`, 'Pickup', 'Delivery', 'Special Instructions']);
+    expect(layoutOf(page('Sam Smith'))).toBe(layoutOf(page('Ann Lee')));
+  });
+});
