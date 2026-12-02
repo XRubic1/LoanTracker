@@ -55,20 +55,21 @@ function qualifying(reads: InvoiceRead[], carrierName: string): Qualified[] {
  * `reads` covers every broker of the carrier, which is how a domain shared by several brokers is spotted.
  */
 export function approvalsFor(reads: InvoiceRead[], facts: BrokerFact[], carrierName: string): AutoApproval[] {
-  const found = qualifying(reads, carrierName);
+  const qualified = qualifying(reads, carrierName);
   const brokersOf = new Map<string, number>();
+  for (const q of qualified) brokersOf.set(q.domain, (brokersOf.get(q.domain) ?? 0) + 1);
+  // The carrier's own address or a shared service: two brokers can hardly own the same domain. These are set
+  // aside first, so a service on every rate con does not hide the broker's real domain.
+  const found = qualified.filter((q) => (brokersOf.get(q.domain) ?? 0) === 1);
   const domainsOf = new Map<string, number>();
-  for (const q of found) {
-    brokersOf.set(q.domain, (brokersOf.get(q.domain) ?? 0) + 1);
-    domainsOf.set(q.brokerKey, (domainsOf.get(q.brokerKey) ?? 0) + 1);
-  }
+  for (const q of found) domainsOf.set(q.brokerKey, (domainsOf.get(q.brokerKey) ?? 0) + 1);
   const domainFacts = facts.filter((f) => f.kind === 'domain');
   return found
     .filter((q) => {
-      // The carrier's own address or a shared service: two brokers can hardly own the same domain.
-      if ((brokersOf.get(q.domain) ?? 0) > 1) return false;
       // Two candidates for one broker: nobody can say which is right.
       if ((domainsOf.get(q.brokerKey) ?? 0) > 1) return false;
+      // Seen with another broker's invoices before, even without being confirmed: probably shared.
+      if (domainFacts.some((f) => f.brokerKey !== q.brokerKey && f.value === q.domain && f.status !== 'rejected' && f.status !== 'ignored' && f.invoices > 0)) return false;
       // Only what nobody has decided about. A person's rejection, ignoring or approval is final.
       const own = domainFacts.find((f) => f.brokerKey === q.brokerKey && f.value === q.domain);
       if (own && own.status !== 'candidate') return false;

@@ -4,6 +4,7 @@ import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { AutoLearnPanel } from '@/components/AutoLearnPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
+import { RateConProfilePanel } from '@/components/RateConProfilePanel';
 import { Section } from '@/components/Section';
 import { openPopup } from '@/components/PopupWindow';
 import { StatCard } from '@/components/StatCard';
@@ -58,6 +59,7 @@ const TABS = [
   ['learn', 'Learn from batches'],
   ['history', 'Historical check'],
   ['auto', 'Auto-learn'],
+  ['profile', 'Rate con profile'],
   ['brokers', 'Brokers'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -567,6 +569,7 @@ export function BatchesPage() {
           )}
         </div>
       )}
+      {tab === 'profile' && <RateConProfilePanel />}
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}

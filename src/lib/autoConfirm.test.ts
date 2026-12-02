@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { approvalsFor, AUTO_APPROVE_MIN, AUTO_APPROVE_SHARE } from '@/lib/autoConfirm';
 import type { BrokerFact, FactStatus } from '@/lib/brokerKnowledge';
 import type { InvoiceRead } from '@/lib/learningTypes';
+import { brokerKey } from '@/lib/rateConRules';
 
 // Made-up carrier and brokers.
 const CARRIER = 'BLUE ROAD TRANSPORT LLC';
@@ -112,5 +113,27 @@ describe('automatic domain approval', () => {
 
   it('skips a domain rejected for another broker', () => {
     expect(run(reads(ZORVEX, 10, ['bad-actor.com']), [fact(QUILL, 'bad-actor.com', 'rejected')])).toEqual([]);
+  });
+});
+
+describe('a service on every rate con', () => {
+  it('does not hide a broker\'s real domain, and is not approved itself', () => {
+    const read = (brokerName: string, invoiceKey: number, domains: string[]): InvoiceRead => ({
+      accountId: 1,
+      invoiceKey,
+      invoiceNo: String(invoiceKey),
+      brokerKey: brokerKey(brokerName),
+      brokerName,
+      paid: true,
+      readable: true,
+      domains,
+    });
+    const reads = [
+      ...Array.from({ length: 10 }, (_, i) => read('Axle Logistics', 100 + i, ['tracking.example', 'axlefreight.example'])),
+      ...Array.from({ length: 10 }, (_, i) => read('Zed Freight', 200 + i, ['tracking.example'])),
+    ];
+    expect(approvalsFor(reads, [], 'Blue Road Trucking').map((a) => `${a.brokerName}:${a.domain}`)).toEqual([
+      'Axle Logistics:axlefreight.example',
+    ]);
   });
 });

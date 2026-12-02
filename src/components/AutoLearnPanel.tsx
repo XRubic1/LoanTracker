@@ -20,7 +20,7 @@ import { loadFacts, recordSightings } from '@/lib/brokerKnowledgeDb';
 import { recordBrokers } from '@/lib/brokerList';
 import { mergeCarrierBrokers, splitInvoices } from '@/lib/history';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
-import type { PageSample } from '@/lib/learningTypes';
+import type { AutoApproval, PageSample } from '@/lib/learningTypes';
 import { fetchCarrierBrokers, searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { brokerKey } from '@/lib/rateConRules';
@@ -81,13 +81,16 @@ export function AutoLearnPanel({
   const account = accounts.find((a) => a.id === accountId);
   const invoicesRead = useMemo(() => outcomes.reduce((sum, o) => sum + o.read, 0), [outcomes]);
   const readable = useMemo(() => outcomes.reduce((sum, o) => sum + o.readable, 0), [outcomes]);
-  const approvals = useMemo(() => outcomes.flatMap((o) => o.approved), [outcomes]);
+  /** What the automatic approval made a broker's own at the end of the last run. */
+  const [approved, setApproved] = useState<AutoApproval[]>([]);
+  const approvals = approved;
 
   const start = async () => {
     if (!account) return;
     setError(null);
     setEnded(null);
     setOutcomes([]);
+    setApproved([]);
     setFailures([]);
     setFailureCount(0);
     setNow(null);
@@ -152,15 +155,14 @@ export function AutoLearnPanel({
           await recordSightings({ accountId: account.id, label: carrier, batchNo }, invoices);
         }
         // Page samples and the broker list are extras: their failure does not hold the run back.
-        await recordSamples(learned.flatMap((l) => l.kept.samples)).catch(() => {});
+        // One call per invoice: the profile counts the invoices a phrase or layout was seen on.
+        for (const l of learned) await recordSamples(l.kept.samples).catch(() => {});
         await recordBrokers([broker.name]).catch(() => {});
         await saveReads(learned.map((l) => ({ ...l.read, batchNo: l.kept.batchNo })));
       },
-      approve: async (reads) => {
-        // Fresh facts: the sightings just saved added candidates, and a person may have rejected one meanwhile.
-        const facts = await loadFacts();
-        return applyApprovals(approvalsFor(reads, facts, carrier));
-      },
+      // Nothing is approved while brokers are still being read: a domain that looks like one broker's own may turn
+      // out to be on every broker's rate cons (a shared service), which only the later brokers show.
+      approve: async () => [],
     };
     try {
       const result = await crawlCarrier(steps, {
@@ -177,6 +179,15 @@ export function AutoLearnPanel({
       });
       setEnded(result);
       setPasses((n) => n + 1);
+      if (result.ended === 'finished') {
+        // Every broker has been read: now the domains that are on nearly all of a broker's paid invoices, and
+        // on no other broker's, are approved. Fresh facts, in case a person rejected one meanwhile.
+        try {
+          setApproved(await applyApprovals(approvalsFor(await loadReads(account.id), await loadFacts(), carrier)));
+        } catch (err) {
+          setError(`Every broker was read, but the automatic approval could not run: ${err instanceof Error ? err.message : 'unknown error'}`);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not learn from this client');
     }
@@ -195,8 +206,10 @@ export function AutoLearnPanel({
         <div className="space-y-3">
           <p className="text-sm text-muted">
             Pick a client. It goes through every broker the client billed in the last year, busiest first, reads the next paid invoices of
-            each one, learns the brokers&rsquo; domains and rate con layouts, and moves on by itself. Domains that show on nearly every paid
-            invoice are approved automatically; everything else waits on the Brokers tab.
+            each one, learns the brokers&rsquo; domains and rate con layouts, and moves on by itself. When every broker has been read, a domain
+            that is on at least 8 and 80% of one broker&rsquo;s paid invoices, and on no other broker&rsquo;s, is approved automatically
+            (marked &ldquo;auto&rdquo; on the Brokers tab, where you can reject it). If you stop the run early nothing is approved yet.
+            Everything else waits on the Brokers tab.
           </p>
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-[240px] max-w-[360px] flex-1">
