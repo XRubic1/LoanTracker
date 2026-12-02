@@ -59,7 +59,10 @@ export function DomainList({ check, onManage }: { check: BrokerCheck; onManage: 
 export function BrokerNote({ check }: { check: BrokerCheck }) {
   const domain =
     check.status === 'suspect'
-      ? { tone: 'text-red font-semibold', text: '⚠ Suspect broker domain' }
+      ? {
+          tone: 'text-red font-semibold',
+          text: check.wrongBroker.length > 0 ? '⚠ Wrong broker? The RC shows another broker’s domain' : '⚠ Suspect broker domain',
+        }
       : check.status === 'missing'
         ? { tone: 'text-red', text: '✗ Broker domain not on the RC' }
         : check.status === 'doubtful'

@@ -687,15 +687,17 @@ export function BatchesPage() {
           {suspects.length > 0 && (
             <div role="alert" className="bg-tag-overdue px-4 py-3 text-sm text-tag-overdue-fg">
               <div className="font-semibold">
-                ⚠ Suspect broker domain on {suspects.length} invoice{suspects.length === 1 ? '' : 's'}
+                ⚠ Wrong broker or suspect domain on {suspects.length} invoice{suspects.length === 1 ? '' : 's'}
               </div>
               {suspects.map((row) => (
                 <div key={row.invoice_key} className="break-words">
                   #{row.invoice_no} · {row.customer}:{' '}
-                  {brokers[row.invoice_key].domains
-                    .filter((d) => SUSPECT.includes(d.status))
-                    .map((d) => `${d.domain} (${d.detail})`)
-                    .join('; ')}
+                  {[
+                    ...brokers[row.invoice_key].domains
+                      .filter((d) => SUSPECT.includes(d.status))
+                      .map((d) => `${d.domain} (${d.detail})`),
+                    ...brokers[row.invoice_key].wrongBroker,
+                  ].join('; ')}
                 </div>
               ))}
             </div>
