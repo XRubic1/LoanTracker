@@ -805,3 +805,140 @@ export async function uploadToInvoiceInput(session: PortalSession, invoiceInputI
     }
   }
 }
+
+// --- Client Analysis figures ---
+
+export interface PortalAnalysisSnapshot {
+  arBalance: number;
+  cashReserves: number;
+  /** What the portal reports; often 0 even when reserves are held, so the app can estimate it. */
+  escrowReserves: number;
+  totalLoan: number;
+  advancedBalance: number;
+  creditLimit: number;
+  topDebtors: { name: string; balance: number }[];
+}
+
+const analysisNumber = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+};
+
+async function analysisGet(session: PortalSession, path: string, query: Record<string, unknown>): Promise<unknown> {
+  const response = await request(`${session.base}${path}&data=${encodeURIComponent(JSON.stringify(query))}`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) throw new Error(`The portal could not give its figures (${response.status}).`);
+  return (await response.json().catch(() => null)) as unknown;
+}
+
+const summaryQuery = (session: PortalSession, from: string, to: string) => ({
+  DateFrom: from,
+  DateTo: to,
+  username: session.username,
+  token: session.token,
+  ClientNo: session.clientNo,
+});
+
+async function clientSummary(session: PortalSession, from: string, to: string): Promise<Record<string, unknown>> {
+  const data = await analysisGet(
+    session,
+    '/api/clientSummaryDetails_trufunding?source=CLIENTSUMMARYDETAIL',
+    summaryQuery(session, from, to)
+  );
+  const row = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : undefined;
+  if (!row) throw new Error('The portal sent no client summary.');
+  return row;
+}
+
+/** Where the client stands right now: balances, reserves, credit limit and the largest debtors. */
+export async function getAnalysisSnapshot(session: PortalSession): Promise<PortalAnalysisSnapshot> {
+  const row = await clientSummary(session, '01.01.1900', '01.01.2900');
+  const debtors = await analysisGet(
+    session,
+    '/api/clientsummarypite_trufunding?source=getconcetrationtopx',
+    summaryQuery(session, '01.01.1900', '01.01.2900')
+  );
+  const topDebtors = (Array.isArray(debtors) ? (debtors as Record<string, unknown>[]) : [])
+    .filter((d) => Number(d.RowType) === 0)
+    .map((d) => ({ name: String(d.CustName ?? '').trim(), balance: analysisNumber(d.Balance) }))
+    .filter((d) => d.name);
+  return {
+    arBalance: analysisNumber(row.ARbalance),
+    cashReserves: analysisNumber(row.CashReserves),
+    escrowReserves: analysisNumber(row.ReserveEscrow),
+    totalLoan: analysisNumber(row.Balance),
+    advancedBalance: analysisNumber(row.AdvancedBalance),
+    creditLimit: analysisNumber(row.TotalCreditLimit),
+    topDebtors,
+  };
+}
+
+export interface PortalMonthFigures {
+  sales: number;
+  invoiceCount: number;
+  collections: number;
+  /** CBAMT, ChargeBackAmt2 and GiveBackAmt as the portal reports them for the month. */
+  chargebacks: number;
+  chargebacksOther: number | null;
+  giveBacks: number;
+}
+
+/** A month's sales (what the portal calls Purchase), invoice count and the amounts that make up dilution. */
+export async function getMonthFigures(session: PortalSession, year: number, month: number): Promise<PortalMonthFigures> {
+  const mm = String(month).padStart(2, '0');
+  const last = String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, '0');
+  const row = await clientSummary(session, `${mm}.01.${year}`, `${mm}.${last}.${year}`);
+
+  const schedules = await analysisGet(session, '/api/purchasedschedule_trufunding?source=purchasedschedule', {
+    DateFrom: `${mm}/01/${year}`,
+    DateTo: `${mm}/${last}/${year}`,
+    username: session.username,
+    token: session.token,
+    ClientNo: session.clientNo,
+    callmode: 'SCHEDULE',
+  });
+  const invoiceCount = (Array.isArray(schedules) ? (schedules as Record<string, unknown>[]) : []).reduce(
+    (sum, s) => sum + analysisNumber(s.NumberOfInvoices),
+    0
+  );
+  return {
+    sales: analysisNumber(row.Purchase),
+    invoiceCount,
+    collections: analysisNumber(row.Collections),
+    chargebacks: analysisNumber(row.CBAMT),
+    chargebacksOther: row.ChargeBackAmt2 == null ? null : analysisNumber(row.ChargeBackAmt2),
+    giveBacks: analysisNumber(row.GiveBackAmt),
+  };
+}
+
+/**
+ * A/R balance at the close of a day. The portal gives the balance at the start of a day, so the close of
+ * day D is the start of D+1 (checked: averaging these over a month gives the report's Average Balance).
+ */
+export async function getEndOfDayBalance(session: PortalSession, isoDay: string): Promise<number | null> {
+  const next = new Date(Date.UTC(Number(isoDay.slice(0, 4)), Number(isoDay.slice(5, 7)) - 1, Number(isoDay.slice(8, 10)) + 1));
+  const from = `${String(next.getUTCMonth() + 1).padStart(2, '0')}.${String(next.getUTCDate()).padStart(2, '0')}.${next.getUTCFullYear()}`;
+  const row = await clientSummary(session, from, '01.01.2900');
+  return row.ARbalanceBegin == null ? null : analysisNumber(row.ARbalanceBegin);
+}
+
+/** Closing A/R balances for several days, a few at a time. A day the portal cannot answer is left out. */
+export async function getBalanceHistory(session: PortalSession, days: string[]): Promise<{ day: string; balance: number }[]> {
+  const found: { day: string; balance: number }[] = [];
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < days.length) {
+      const day = days[cursor];
+      cursor += 1;
+      try {
+        const balance = await getEndOfDayBalance(session, day);
+        if (balance != null) found.push({ day, balance });
+      } catch {
+        // Leave this day out; the next run tries again.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  return found.sort((a, b) => a.day.localeCompare(b.day));
+}

@@ -12,6 +12,7 @@ import { ClientInsurancePage } from '@/pages/ClientInsurancePage';
 import { MotusInsurancePage } from '@/pages/MotusInsurancePage';
 import { UploadPage } from '@/pages/UploadPage';
 import { DownloadPage } from '@/pages/DownloadPage';
+import { ClientAnalysisPage } from '@/pages/ClientAnalysisPage';
 import { BatchesPage } from '@/pages/BatchesPage';
 import { ClientsPage } from '@/pages/ClientsPage';
 import { WorksheetPage } from '@/pages/WorksheetPage';
@@ -697,6 +698,7 @@ export default function App() {
         )}
         {page === 'upload' && <UploadPage />}
         {page === 'download' && <DownloadPage />}
+        {page === 'analysis' && <ClientAnalysisPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (
           <ClientInsurancePage

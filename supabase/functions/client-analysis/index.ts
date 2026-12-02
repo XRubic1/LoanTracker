@@ -1,0 +1,449 @@
+/**
+ * Client Analysis backend. Reads each client's figures from the TruFunding portal and keeps them in the
+ * client_analysis_* tables, so the Client Analysis tab can show month-by-month results.
+ *
+ * Signed-in people (JSON body): { action: 'list' | 'refresh' | 'backfill' | 'set_manual' | 'set_settings', accountId, ... }
+ * The schedule (pg_cron): { trigger: 'cron', mode: 'daily' | 'monthly', part, parts } - answers with counts only.
+ */
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
+import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
+import {
+  getAnalysisSnapshot,
+  getBalanceHistory,
+  getMonthFigures,
+  normalizePortalUrl,
+  portalLogin,
+  type PortalSession,
+} from '../_shared/truPortal.ts';
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+};
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+
+/** The scheduled run stops starting new clients after this long, so it ends before the platform's limit. */
+const CRON_BUDGET_MS = 120_000;
+/** A scheduled call repeated within this time does nothing. */
+const RECENT_MS = 3 * 60 * 60 * 1000;
+const MANUAL_FIELDS = ['sales', 'avg_invoice', 'avg_balance', 'avg_funds', 'earnings', 'dilution', 'days_turn', 'yield'];
+
+interface Month {
+  year: number;
+  month: number;
+}
+
+/** Today's date in New York, where the portal's business day runs. */
+const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
+const monthOf = (isoDay: string): Month => ({ year: Number(isoDay.slice(0, 4)), month: Number(isoDay.slice(5, 7)) });
+const previous = ({ year, month }: Month): Month => (month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 });
+const monthKey = ({ year, month }: Month) => `${year}-${String(month).padStart(2, '0')}-01`;
+
+function parseMonth(text: unknown): Month | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(text ?? ''));
+  if (!match) return null;
+  const month = Number(match[2]);
+  return month >= 1 && month <= 12 ? { year: Number(match[1]), month } : null;
+}
+
+async function login(account: AccountRow): Promise<PortalSession> {
+  const base = normalizePortalUrl(account.portal_url);
+  if (!base) throw new Error('This saved login has an invalid portal address.');
+  return await portalLogin(base, account.username, await decryptPassword(account.password_enc));
+}
+
+/** Read a month's figures from the portal and keep them; typed-in overrides are never touched. */
+async function saveMonth(admin: Admin, session: PortalSession, accountId: number, month: Month) {
+  const figures = await getMonthFigures(session, month.year, month.month);
+  const { error } = await admin.from('client_analysis_months').upsert(
+    {
+      account_id: accountId,
+      month: monthKey(month),
+      sales: figures.sales,
+      invoice_count: figures.invoiceCount,
+      collections: figures.collections,
+      chargebacks: figures.chargebacks,
+      chargebacks_other: figures.chargebacksOther,
+      give_backs: figures.giveBacks,
+      refreshed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'account_id,month' }
+  );
+  if (error) throw new Error(error.message);
+}
+
+async function saveSnapshot(admin: Admin, session: PortalSession, accountId: number) {
+  const snap = await getAnalysisSnapshot(session);
+  const { error } = await admin.from('client_analysis_daily').upsert(
+    {
+      account_id: accountId,
+      day: todayEt(),
+      ar_balance: snap.arBalance,
+      cash_reserves: snap.cashReserves,
+      escrow_reserves: snap.escrowReserves,
+      total_loan: snap.totalLoan,
+      advanced_balance: snap.advancedBalance,
+      credit_limit: snap.creditLimit,
+      top_debtors: snap.topDebtors,
+      collected_at: new Date().toISOString(),
+    },
+    { onConflict: 'account_id,day' }
+  );
+  if (error) throw new Error(error.message);
+}
+
+/** The month `back` months before `month`. */
+function monthsBack(month: Month, back: number): Month {
+  let m = month;
+  for (let i = 0; i < back; i += 1) m = previous(m);
+  return m;
+}
+
+/**
+ * Months before last month that still need reading: ones never read, or read before they were over.
+ * A finished month that was read afterwards is final and is not read again.
+ */
+async function monthsToCatchUp(admin: Admin, accountId: number, thisMonth: Month, upTo: number): Promise<Month[]> {
+  const wanted = Array.from({ length: upTo - 1 }, (_, i) => monthsBack(thisMonth, i + 2));
+  const { data } = await admin
+    .from('client_analysis_months')
+    .select('month, refreshed_at')
+    .eq('account_id', accountId)
+    .in('month', wanted.map(monthKey));
+  const read = new Map(((data ?? []) as { month: string; refreshed_at: string | null }[]).map((r) => [r.month, r.refreshed_at]));
+  return wanted.filter((m) => {
+    const at = read.get(monthKey(m));
+    // 05:00 UTC on the 1st is midnight in New York.
+    const over = Date.UTC(m.month === 12 ? m.year + 1 : m.year, m.month === 12 ? 0 : m.month, 1, 5, 0, 0);
+    return !at || Date.parse(at) < over;
+  });
+}
+
+/** Days from `from` to `to` (inclusive), as YYYY-MM-DD. */
+function daysBetween(from: string, to: string): string[] {
+  const days: string[] = [];
+  for (let t = Date.parse(from + 'T00:00:00Z'); t <= Date.parse(to + 'T00:00:00Z'); t += 24 * 60 * 60 * 1000) {
+    days.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+/**
+ * Fill in the closing A/R balance for days that have no row yet. Only finished days are read, and a day that
+ * already has a row (a real snapshot) is never replaced.
+ */
+async function fillHistory(admin: Admin, session: PortalSession, accountId: number, from: string, to: string) {
+  const last = new Date(Date.parse(todayEt() + 'T00:00:00Z') - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const end = to < last ? to : last;
+  if (from > end) return;
+  const wanted = daysBetween(from, end);
+  const { data } = await admin
+    .from('client_analysis_daily')
+    .select('day')
+    .eq('account_id', accountId)
+    .gte('day', from)
+    .lte('day', end);
+  const have = new Set(((data ?? []) as { day: string }[]).map((r) => r.day));
+  const missing = wanted.filter((d) => !have.has(d));
+  if (missing.length === 0) return;
+  const balances = await getBalanceHistory(session, missing);
+  if (balances.length === 0) return;
+  const { error } = await admin.from('client_analysis_daily').upsert(
+    balances.map((b) => ({ account_id: accountId, day: b.day, ar_balance: b.balance })),
+    { onConflict: 'account_id,day', ignoreDuplicates: true }
+  );
+  if (error) throw new Error(error.message);
+}
+
+/** One client: log in once, then take the snapshot and refresh the months asked for. Returns problems, if any. */
+async function refreshAccount(
+  admin: Admin,
+  account: AccountRow,
+  work: { snapshot: boolean; months: Month[]; history?: { from: string; to: string } }
+): Promise<string[]> {
+  const problems: string[] = [];
+  let session: PortalSession;
+  try {
+    session = await login(account);
+  } catch (err) {
+    return [err instanceof Error ? err.message : 'Portal login failed.'];
+  }
+  if (work.snapshot) {
+    try {
+      await saveSnapshot(admin, session, account.id);
+    } catch (err) {
+      problems.push(`Balances: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+  if (work.history) {
+    try {
+      await fillHistory(admin, session, account.id, work.history.from, work.history.to);
+    } catch (err) {
+      problems.push(`Balance history: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+  for (const month of work.months) {
+    try {
+      await saveMonth(admin, session, account.id, month);
+    } catch (err) {
+      problems.push(`${monthKey(month).slice(0, 7)}: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+  return problems;
+}
+
+async function runScheduled(admin: Admin, body: Record<string, unknown>): Promise<Response> {
+  const mode = body.mode === 'monthly' ? 'monthly' : 'daily';
+  const parts = Math.max(1, Math.min(16, Number(body.parts) || 1));
+  const part = Math.max(0, Math.min(parts - 1, Number(body.part) || 0));
+  const started = Date.now();
+
+  const { data } = await admin.from('portal_upload_accounts').select('*').order('id');
+  const accounts = ((data ?? []) as AccountRow[]).filter((a) => a.id % parts === part);
+
+  const today = todayEt();
+  const thisMonth = monthOf(today);
+  const lastMonth = previous(thisMonth);
+  const months = mode === 'monthly' ? [lastMonth, thisMonth] : Number(today.slice(8, 10)) <= 3 ? [thisMonth, lastMonth] : [thisMonth];
+
+  // A client done a moment ago is left alone, so calling this twice changes nothing. A snapshot taken earlier
+  // in the day (someone pressing "Update now") does not count: the nightly one records the day's close.
+  const done = new Set<number>();
+  if (accounts.length) {
+    const ids = accounts.map((a) => a.id);
+    if (mode === 'daily') {
+      const recent = new Date(Date.now() - RECENT_MS).toISOString();
+      const { data: rows } = await admin
+        .from('client_analysis_daily')
+        .select('account_id')
+        .gte('collected_at', recent)
+        .in('account_id', ids);
+      for (const row of (rows as { account_id: number }[] | null) ?? []) done.add(row.account_id);
+    } else {
+      // Monthly: done once the month that just ended has been read after it ended (05:00 UTC is midnight in New York).
+      const endedAt = new Date(Date.UTC(thisMonth.year, thisMonth.month - 1, 1, 5, 0, 0)).toISOString();
+      const { data: rows } = await admin
+        .from('client_analysis_months')
+        .select('account_id')
+        .eq('month', monthKey(lastMonth))
+        .gte('refreshed_at', endedAt)
+        .in('account_id', ids);
+      for (const row of (rows as { account_id: number }[] | null) ?? []) done.add(row.account_id);
+    }
+  }
+
+  let processed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let late = 0;
+  for (const account of accounts) {
+    if (done.has(account.id)) {
+      skipped += 1;
+      continue;
+    }
+    if (Date.now() - started > CRON_BUDGET_MS) {
+      late += 1;
+      continue;
+    }
+    const problems = await refreshAccount(admin, account, { snapshot: mode === 'daily', months });
+    if (problems.length) {
+      failed += 1;
+      console.log('client-analysis', mode, 'account', account.id, problems.join(' | '));
+    } else {
+      processed += 1;
+    }
+  }
+  // Counts only: this path is open to the schedule, so it never returns client figures.
+  return json({ ok: true, mode, part, parts, processed, failed, skipped, not_reached: late });
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+
+  try {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const signedIn = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+
+    if (body.trigger === 'cron' && !signedIn) return await runScheduled(admin, body);
+
+    const caller = await resolveCaller(req, admin);
+    if (!caller) return json({ error: 'Sign in to use Client Analysis.' }, 401);
+    const action = String(body.action ?? '');
+
+    if (action === 'list' && body.accountId == null) {
+      const { data } = await admin
+        .from('portal_upload_accounts')
+        .select('id, label, client_id')
+        .in('owner_id', caller.sharedOwnerIds)
+        .order('label');
+      return json({ accounts: data ?? [] });
+    }
+
+    // Every client at a glance: the latest balances, about 6 months of closing A/R and the last 5 months' sales.
+    if (action === 'overview') {
+      const { data: list } = await admin
+        .from('portal_upload_accounts')
+        .select('id, label')
+        .in('owner_id', caller.sharedOwnerIds)
+        .order('label');
+      const accounts = (list ?? []) as { id: number; label: string }[];
+      const ids = accounts.map((a) => a.id);
+      if (ids.length === 0) return json({ accounts: [], daily: [], months: [] });
+
+      const since = new Date(Date.now() - 190 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      // The database answers at most 1000 rows at a time.
+      const daily: Record<string, unknown>[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error } = await admin
+          .from('client_analysis_daily')
+          .select('account_id, day, ar_balance, total_loan, credit_limit, collected_at')
+          .in('account_id', ids)
+          .gte('day', since)
+          .order('account_id')
+          .order('day')
+          .range(from, from + 999);
+        if (error) return json({ error: error.message }, 500);
+        daily.push(...((page ?? []) as Record<string, unknown>[]));
+        if ((page ?? []).length < 1000) break;
+      }
+      const thisMonth = monthOf(todayEt());
+      const { data: months } = await admin
+        .from('client_analysis_months')
+        .select('account_id, month, sales, collections, invoice_count')
+        .in('account_id', ids)
+        .in('month', Array.from({ length: 5 }, (_, i) => monthKey(monthsBack(thisMonth, i))));
+      return json({ accounts, daily, months: months ?? [] });
+    }
+
+    const accountId = Number(body.accountId);
+    const { data: found } = Number.isInteger(accountId)
+      ? await admin
+          .from('portal_upload_accounts')
+          .select('*')
+          .eq('id', accountId)
+          .in('owner_id', caller.sharedOwnerIds)
+          .maybeSingle()
+      : { data: null };
+    if (!found) return json({ error: 'Login not found.' }, 404);
+    const account = found as AccountRow;
+
+    if (action === 'list') {
+      const since = new Date(Date.now() - 800 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const [months, daily, latest, settings] = await Promise.all([
+        admin.from('client_analysis_months').select('*').eq('account_id', accountId).order('month', { ascending: false }),
+        admin
+          .from('client_analysis_daily')
+          .select('day, ar_balance, cash_reserves, escrow_reserves, total_loan, advanced_balance, credit_limit')
+          .eq('account_id', accountId)
+          .gte('day', since)
+          .order('day'),
+        admin
+          .from('client_analysis_daily')
+          .select('*')
+          .eq('account_id', accountId)
+          .order('day', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        admin.from('client_analysis_settings').select('*').eq('account_id', accountId).maybeSingle(),
+      ]);
+      return json({
+        months: months.data ?? [],
+        daily: daily.data ?? [],
+        latest: latest.data ?? null,
+        settings: settings.data ?? { advance_rate: 98, hold_accounts: 0, active_debtors: null },
+      });
+    }
+
+    if (action === 'refresh') {
+      const thisMonth = monthOf(todayEt());
+      // Also go back 5 months: closing balances for every day and the months before last month, so trends and
+      // last month's comparison are there straight away. Days and months already read are not read again.
+      const from = new Date(Date.now() - 150 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const earlier = await monthsToCatchUp(admin, accountId, thisMonth, 5);
+      const problems = await refreshAccount(admin, account, {
+        snapshot: true,
+        months: [thisMonth, previous(thisMonth), ...earlier],
+        history: { from, to: todayEt() },
+      });
+      if (problems.length) return json({ error: problems.join(' ') }, 502);
+      return json({ ok: true });
+    }
+
+    if (action === 'backfill') {
+      const from = parseMonth(body.from);
+      const to = parseMonth(body.to);
+      if (!from || !to) return json({ error: 'Choose the first and last month.' }, 400);
+      const months: Month[] = [];
+      for (let cursor = from; cursor.year * 12 + cursor.month <= to.year * 12 + to.month; ) {
+        months.push(cursor);
+        cursor = cursor.month === 12 ? { year: cursor.year + 1, month: 1 } : { year: cursor.year, month: cursor.month + 1 };
+        if (months.length > 6) return json({ error: 'Choose 6 months or fewer at a time.' }, 400);
+      }
+      const lastMonth = months[months.length - 1];
+      const lastDay = new Date(Date.UTC(lastMonth.year, lastMonth.month, 0)).toISOString().slice(0, 10);
+      const problems = await refreshAccount(admin, account, {
+        snapshot: false,
+        months,
+        history: { from: monthKey(from), to: lastDay },
+      });
+      if (problems.length) return json({ error: problems.join(' ') }, 502);
+      return json({ ok: true, months: months.length });
+    }
+
+    if (action === 'set_manual') {
+      const month = parseMonth(body.month);
+      const field = String(body.field ?? '');
+      if (!month || !MANUAL_FIELDS.includes(field)) return json({ error: 'That figure cannot be typed in.' }, 400);
+      const value = body.value == null || body.value === '' ? null : Number(body.value);
+      if (value != null && !Number.isFinite(value)) return json({ error: 'Enter a number.' }, 400);
+
+      const key = monthKey(month);
+      const { data: row } = await admin
+        .from('client_analysis_months')
+        .select('manual')
+        .eq('account_id', accountId)
+        .eq('month', key)
+        .maybeSingle();
+      const manual = { ...((row?.manual as Record<string, number> | null) ?? {}) };
+      if (value == null) delete manual[field];
+      else manual[field] = value;
+      const { error } = await admin
+        .from('client_analysis_months')
+        .upsert({ account_id: accountId, month: key, manual, updated_at: new Date().toISOString() }, { onConflict: 'account_id,month' });
+      if (error) return json({ error: error.message }, 400);
+      return json({ ok: true, manual });
+    }
+
+    if (action === 'set_settings') {
+      const advanceRate = Number(body.advance_rate);
+      const holdAccounts = Number(body.hold_accounts ?? 0);
+      const activeDebtors = body.active_debtors == null || body.active_debtors === '' ? null : Number(body.active_debtors);
+      if (!(advanceRate > 0 && advanceRate <= 100)) return json({ error: 'The advance rate must be between 0 and 100.' }, 400);
+      if (!(holdAccounts >= 0)) return json({ error: 'Hold accounts cannot be negative.' }, 400);
+      if (activeDebtors != null && !(Number.isInteger(activeDebtors) && activeDebtors >= 0)) {
+        return json({ error: 'Active debtors must be a whole number.' }, 400);
+      }
+      const { error } = await admin.from('client_analysis_settings').upsert(
+        {
+          account_id: accountId,
+          advance_rate: advanceRate,
+          hold_accounts: holdAccounts,
+          active_debtors: activeDebtors,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'account_id' }
+      );
+      if (error) return json({ error: error.message }, 400);
+      return json({ ok: true });
+    }
+
+    return json({ error: 'Unknown action.' }, 400);
+  } catch (err) {
+    return json({ error: err instanceof Error ? err.message : 'Something went wrong.' }, 500);
+  }
+});

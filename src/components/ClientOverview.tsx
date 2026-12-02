@@ -1,0 +1,286 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { overviewRow, type Change, type MonthCompare, type OverviewRow } from '@/lib/clientAnalysis';
+import { loadOverview, refreshAnalysis, type OverviewData } from '@/lib/clientAnalysisApi';
+
+/** Today in New York, where the portal's business day runs. */
+const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
+const whole = (n: number | null) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
+const cents = (n: number | null) =>
+  n == null ? '—' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const REVIEW_MESSAGE = 'Significant decrease in A/R — manual review required.';
+
+function Moved({ change }: { change: Change | null }) {
+  if (!change) return <span className="text-muted">—</span>;
+  if (Math.round(change.amount) === 0) return <span className="text-muted">0</span>;
+  const up = change.amount > 0;
+  return (
+    <span className={up ? 'text-green' : 'text-red'}>
+      {up ? '▲' : '▼'} {whole(Math.abs(change.amount))}
+      {change.percent != null ? ` (${Math.abs(change.percent).toFixed(1)}%)` : ''}
+    </span>
+  );
+}
+
+const arrow = (percent: number | null) =>
+  percent == null ? null : (
+    <span className={percent >= 0 ? 'text-green' : 'text-red'}>
+      {percent >= 0 ? '▲' : '▼'} {Math.abs(percent).toFixed(0)}%
+    </span>
+  );
+
+const VERDICT = {
+  growing: { text: 'Growing', style: 'bg-green/10 text-green' },
+  steady: { text: 'Steady', style: 'bg-surface text-muted2' },
+  falling: { text: 'Falling', style: 'bg-red/10 text-red' },
+} as const;
+
+/** How last month did against the months before it, in a few words. */
+export function LastMonthCell({ compare }: { compare: MonthCompare | null }) {
+  if (!compare) return <span className="text-muted" title="Needs balances for last month and at least one month before it.">—</span>;
+  const verdict = compare.verdict ? VERDICT[compare.verdict] : null;
+  const title =
+    `Last month's average A/R ${compare.balance ? `${whole(compare.balance.last)} against ${whole(compare.balance.baseline)}` : 'is not known'}` +
+    `; sales ${compare.sales ? `${whole(compare.sales.last)} against ${whole(compare.sales.baseline)}` : 'are not known'}` +
+    ` (average of the ${compare.basedOn} month${compare.basedOn === 1 ? '' : 's'} before).` +
+    (compare.partial ? ' Balances for last month do not cover the whole month.' : '');
+  return (
+    <span className="inline-flex flex-col items-end gap-0.5 text-xs" title={title}>
+      {verdict && <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${verdict.style}`}>{verdict.text}{compare.partial ? ' ~' : ''}</span>}
+      <span className="text-muted">
+        A/R {arrow(compare.balance?.percent ?? null) ?? '—'} · Sales {arrow(compare.sales?.percent ?? null) ?? '—'}
+      </span>
+    </span>
+  );
+}
+
+/** A small line of the closing balances, coloured by whether they ended up higher or lower. */
+function Trend({ values }: { values: number[] }) {
+  if (values.length < 2) return <span className="text-muted">—</span>;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const points = values
+    .map((v, i) => `${((i / (values.length - 1)) * 88 + 1).toFixed(1)},${(22 - ((v - min) / span) * 20).toFixed(1)}`)
+    .join(' ');
+  const rising = values[values.length - 1] >= values[0];
+  return (
+    <svg width="90" height="24" viewBox="0 0 90 24" role="img" aria-label={rising ? 'Balance trending up' : 'Balance trending down'}>
+      <polyline points={points} fill="none" strokeWidth="1.5" className={rising ? 'stroke-green' : 'stroke-red'} stroke="currentColor" />
+    </svg>
+  );
+}
+
+type SortKey = 'label' | 'balance' | 'change7' | 'change30' | 'lastMonth' | 'salesThisMonth' | 'avgInvoice';
+
+const sortValue = (row: OverviewRow, key: SortKey): number | string | null => {
+  if (key === 'label') return row.label.toLowerCase();
+  if (key === 'change7') return row.change7?.amount ?? null;
+  if (key === 'change30') return row.change30?.amount ?? null;
+  if (key === 'lastMonth') return row.compare?.balance?.percent ?? null;
+  return row[key];
+};
+
+/** Every client in one list: where the A/R balance stands and whether it is growing or falling. */
+export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void }) {
+  const cancelRef = useRef(false);
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [onlyReview, setOnlyReview] = useState(false);
+  const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: 'balance', down: true });
+
+  const load = useCallback(async () => {
+    try {
+      setData(await loadOverview());
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const today = todayEt();
+  const all = useMemo(
+    () => (data?.accounts ?? []).map((a) => overviewRow(a, data?.daily ?? [], data?.months ?? [], today)),
+    [data, today]
+  );
+  const flagged = all.filter((r) => r.review.length > 0);
+
+  const rows = useMemo(() => {
+    const list = onlyReview ? flagged : all;
+    return [...list].sort((a, b) => {
+      const x = sortValue(a, sort.key);
+      const y = sortValue(b, sort.key);
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      const order = typeof x === 'string' ? x.localeCompare(y as string) : (x as number) - (y as number);
+      return sort.down ? -order : order;
+    });
+  }, [all, flagged, onlyReview, sort]);
+
+  const updateAll = async () => {
+    if (!data) return;
+    cancelRef.current = false;
+    setProblems([]);
+    const failed: string[] = [];
+    for (let i = 0; i < data.accounts.length; i += 1) {
+      if (cancelRef.current) break;
+      setProgress({ done: i, total: data.accounts.length });
+      try {
+        await refreshAnalysis(data.accounts[i].id);
+      } catch (err) {
+        failed.push(`${data.accounts[i].label}: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+    setProgress(null);
+    setProblems(failed);
+    await load();
+  };
+
+  const head = (key: SortKey, label: string, align: 'left' | 'right' = 'right') => (
+    <th className={`px-2 py-2 font-semibold text-ink ${align === 'left' ? 'text-left' : 'text-right'}`}>
+      <button
+        type="button"
+        onClick={() => setSort((s) => ({ key, down: s.key === key ? !s.down : key !== 'label' }))}
+        className="hover:text-accent"
+      >
+        {label}
+        {sort.key === key ? (sort.down ? ' ↓' : ' ↑') : ''}
+      </button>
+    </th>
+  );
+
+  const monthName = (offset: number) => {
+    const d = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 - offset, 1));
+    return d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+  };
+  const noBalances = data != null && data.daily.length === 0;
+
+  return (
+    <div className="space-y-3 px-4 py-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          disabled={!data || progress != null || data.accounts.length === 0}
+          onClick={() => void updateAll()}
+          className="rounded-lg btn-primary px-4 py-2 text-sm disabled:opacity-60"
+        >
+          {progress ? `Updating ${progress.done + 1} of ${progress.total}…` : 'Update all clients'}
+        </button>
+        {progress && (
+          <button type="button" onClick={() => (cancelRef.current = true)} className="text-xs text-muted2 underline hover:text-ink">
+            Stop
+          </button>
+        )}
+        <span className="text-xs text-muted">
+          Goes back 5 months. Balances are also saved every night. Click a client to see its months.
+        </span>
+      </div>
+
+      {error && <p className="text-sm text-red">{error}</p>}
+      {problems.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-red">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+      {noBalances && (
+        <p className="text-sm text-muted">No balances saved yet. Press “Update all clients” to read them from the portal.</p>
+      )}
+
+      {flagged.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-red/40 bg-red/5 px-3 py-2" role="alert">
+          <p className="text-sm font-medium text-red">
+            ⚠ {flagged.length} client{flagged.length === 1 ? ' shows' : 's show'} a significant decrease in A/R and
+            {flagged.length === 1 ? ' requires' : ' require'} manual review
+          </p>
+          <ul className="space-y-0.5 text-xs text-ink">
+            {flagged.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => onOpen(r.id)} className="font-medium text-accent hover:underline">
+                  {r.label}
+                </button>
+                <span className="text-muted"> — {r.review.join(' ')}</span>
+              </li>
+            ))}
+          </ul>
+          <label className="flex items-center gap-2 pt-1 text-xs text-ink">
+            <input type="checkbox" checked={onlyReview} onChange={(e) => setOnlyReview(e.target.checked)} />
+            Show only these clients
+          </label>
+        </div>
+      )}
+
+      {data && data.accounts.length === 0 && (
+        <p className="py-6 text-center text-sm text-muted">No client has a portal login yet. Set one up on the Clients tab.</p>
+      )}
+
+      {rows.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-sm tabular-nums">
+            <thead>
+              <tr className="border-b border-border text-[11px]">
+                {head('label', 'Client', 'left')}
+                {head('balance', 'A/R balance')}
+                {head('change7', 'Last 7 days')}
+                {head('change30', 'Last 30 days')}
+                <th className="px-2 py-2 text-right font-semibold text-ink">Trend (5 months)</th>
+                {head('lastMonth', `${monthName(1)} vs before`)}
+                {head('salesThisMonth', `Sales ${monthName(0)}`)}
+                <th className="px-2 py-2 text-right font-semibold text-ink">Sales {monthName(1)}</th>
+                {head('avgInvoice', 'Avg invoice')}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id} className={`border-b border-border/60 text-right hover:bg-surface ${row.review.length ? 'bg-red/5' : ''}`}>
+                  <td className="px-2 py-1.5 text-left">
+                    <button type="button" onClick={() => onOpen(row.id)} className="font-medium text-accent hover:underline">
+                      {row.label}
+                    </button>
+                    {row.review.length > 0 && (
+                      <span
+                        className="ml-2 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red"
+                        title={`${REVIEW_MESSAGE} ${row.review.join(' ')}`}
+                      >
+                        Review
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-2 py-1.5 font-medium text-ink" title={row.asOf ? `Closing balance on ${row.asOf}` : undefined}>
+                    {whole(row.balance)}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <Moved change={row.change7} />
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <Moved change={row.change30} />
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <div className="flex justify-end">
+                      <Trend values={row.trend} />
+                    </div>
+                  </td>
+                  <td className="px-2 py-1.5">
+                    <LastMonthCell compare={row.compare} />
+                  </td>
+                  <td className="px-2 py-1.5 text-ink">{whole(row.salesThisMonth)}</td>
+                  <td className="px-2 py-1.5 text-ink">{whole(row.salesLastMonth)}</td>
+                  <td className="px-2 py-1.5 text-ink">{cents(row.avgInvoice)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

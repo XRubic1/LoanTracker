@@ -219,6 +219,7 @@ export type PageId =
   | 'motus'
   | 'upload'
   | 'download'
+  | 'analysis'
   | 'batches'
   | 'worksheet'
   | 'clients'
