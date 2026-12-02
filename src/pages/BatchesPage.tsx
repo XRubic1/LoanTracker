@@ -48,7 +48,8 @@ import {
   type PortalAccount,
   type PortalBatchInvoiceRow,
 } from '@/lib/portalUpload';
-import { bytesOf, readPortalInvoice, type InvoiceRead } from '@/lib/readInvoiceDocs';
+import { memoFor, type ItemMemo } from '@/lib/perItemMemo';
+import { bytesOf, drawLogoPages, readPortalInvoice, type InvoiceRead } from '@/lib/readInvoiceDocs';
 
 const inputClass =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -322,7 +323,7 @@ export function BatchesPage() {
       const worker = async () => {
         while (mine === run.current && cursor < found.invoices.length) {
           const row = found.invoices[cursor++];
-          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { logos: true });
+          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { keepScans: true });
           if (mine !== run.current) return;
           setLoads((current) => ({ ...current, [row.invoice_key]: load }));
           setResults((current) => ({ ...current, [row.invoice_key]: result }));
@@ -353,14 +354,19 @@ export function BatchesPage() {
   };
   const changeInvoicePages = (pages: number) => setCarrierInvoicePages(carrierName, pages);
 
-  /** The documents, with this carrier's further invoice pages flagged. */
+  /** The documents, with this carrier's further invoice pages flagged; each invoice is flagged once. */
+  const flagged = useRef(new WeakMap<InvoiceRead, { invoicePages: number; marked: InvoiceRead }>());
   const results = useMemo(() => {
     if (invoicePages <= 1) return fetched;
     return Object.fromEntries(
-      Object.entries(fetched).map(([key, r]) => [
-        key,
-        r.kind === 'doc' ? { ...r, pages: markInvoicePages(r.pages, invoicePages) } : r,
-      ])
+      Object.entries(fetched).map(([key, r]) => {
+        if (r.kind !== 'doc') return [key, r];
+        const known = flagged.current.get(r);
+        if (known?.invoicePages === invoicePages) return [key, known.marked];
+        const marked = { ...r, pages: markInvoicePages(r.pages, invoicePages) };
+        flagged.current.set(r, { invoicePages, marked });
+        return [key, marked];
+      })
     ) as Record<number, InvoiceRead>;
   }, [fetched, invoicePages]);
 
@@ -371,53 +377,67 @@ export function BatchesPage() {
   const logoMemory = useRef(new WeakMap<object, { logos: BrokerLogo[]; invoicePages: number; found: LogoFound }>());
   const logoQueue = useRef(Promise.resolve());
   const [logoRound, setLogoRound] = useState(0);
+  const batchAccount = batch?.accountId;
   useEffect(() => {
     const mine = run.current;
+    // Drawing waits until every invoice is read, and is skipped when no logo is saved.
+    if (running || logos.length === 0 || batchAccount == null) return;
     for (const row of invoices ?? []) {
+      const original = fetched[row.invoice_key];
       const result = results[row.invoice_key];
-      const looks = result?.looks;
-      if (!result || !looks?.length || logos.length === 0) continue;
-      const known = logoMemory.current.get(looks);
+      if (original?.kind !== 'doc' || result?.kind !== 'doc') continue;
+      const known = logoMemory.current.get(original);
       if (known?.logos === logos && known.invoicePages === invoicePages) continue;
-      // The carrier's own invoice pages are not searched, as its logo may be on them.
-      const searched = looks
-        .filter((l) => result.kind !== 'doc' || !result.pages.some((p) => p.invoice && p.file === l.file && p.page === l.page))
-        .slice(0, 4);
       const entry = { logos, invoicePages, found: [] as LogoFound };
-      logoMemory.current.set(looks, entry);
-      const namedInText = result.kind === 'doc' && companyMentioned(row.customer, valuePages(result.pages), []);
+      logoMemory.current.set(original, entry);
+      // A single page leaves nothing after the invoice to look at.
+      if (result.pages.length < 2) continue;
+      const namedInText = companyMentioned(row.customer, valuePages(result.pages), []);
       logoQueue.current = logoQueue.current
         .then(async () => {
           // Work for a batch that was left, or for logos since changed, is dropped.
-          if (mine !== run.current || logoMemory.current.get(looks) !== entry) return;
+          if (mine !== run.current || logoMemory.current.get(original) !== entry) return;
+          const drawn = await drawLogoPages(batchAccount, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, result.pages);
+          // The carrier's own invoice pages are not searched, as its logo may be on them.
+          const searched = drawn
+            .filter((l) => !result.pages.some((p) => p.invoice && p.file === l.file && p.page === l.page))
+            .slice(0, 4);
+          if (searched.length === 0 || mine !== run.current || logoMemory.current.get(original) !== entry) return;
           entry.found = await matchLogos(searched, logos, { key: brokerKey(row.customer), namedInText });
           setLogoRound((round) => round + 1);
         })
         .catch(() => {});
     }
-  }, [invoices, results, logos, invoicePages]);
+  }, [invoices, fetched, results, logos, invoicePages, running, batchAccount]);
   const logosSeen = useMemo(() => {
     const out: Record<number, LogoFound> = {};
     for (const row of invoices ?? []) {
-      const looks = results[row.invoice_key]?.looks;
-      const known = looks && logoMemory.current.get(looks);
+      const original = fetched[row.invoice_key];
+      const known = original && logoMemory.current.get(original);
       if (known && known.logos === logos && known.invoicePages === invoicePages) out[row.invoice_key] = known.found;
     }
     return out;
     // `logoRound` goes up as answers arrive in the memory.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoices, results, logos, invoicePages, logoRound]);
+  }, [invoices, fetched, logos, invoicePages, logoRound]);
 
   /** Invoices whose extraction was saved for this batch, so a run is counted once. */
   const extractionSaved = useRef(new Set<number>());
 
   /** What each invoice reads as, with the rules as they stand. */
+  // Each invoice is worked out again only when its own inputs change, not every time another one arrives.
+  const readingMemo = useRef<ItemMemo<Reading | null>>(new Map());
+  const paperworkMemo = useRef<ItemMemo<ReturnType<typeof checkPaperwork>>>(new Map());
+  const brokerMemo = useRef<ItemMemo<BrokerCheck>>(new Map());
   const textReadings = useMemo(() => {
     const out: Record<number, Reading> = {};
     for (const row of invoices ?? []) {
       const result = results[row.invoice_key];
       if (result?.kind !== 'doc') continue;
-      const reading = readBatchInvoice(result.pages, row.customer, carrierName, rules, loads[row.invoice_key]);
+      const load = loads[row.invoice_key];
+      const reading = memoFor(readingMemo.current, row.invoice_key, [result, row.customer, carrierName, rules, load], () =>
+        readBatchInvoice(result.pages, row.customer, carrierName, rules, load)
+      );
       if (reading) out[row.invoice_key] = reading;
     }
     return out;
@@ -439,7 +459,9 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       const reading = textReadings[row.invoice_key];
       if (result?.kind !== 'doc' || !reading) continue;
-      out[row.invoice_key] = checkPaperwork(result.pages, reading.rateCon.stops, [reading.rateCon.load, loads[row.invoice_key]]);
+      out[row.invoice_key] = memoFor(paperworkMemo.current, row.invoice_key, [result, reading, loads[row.invoice_key]], () =>
+        checkPaperwork(result.pages, reading.rateCon.stops, [reading.rateCon.load, loads[row.invoice_key]])
+      );
     }
     return out;
   }, [invoices, results, textReadings, loads]);
@@ -465,15 +487,17 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       const reading = textReadings[row.invoice_key];
       if (result?.kind !== 'doc' || !reading) continue;
-      out[row.invoice_key] = checkBroker({
-        pages: result.pages,
-        brokerName: row.customer,
-        carrierName,
-        portalLoad: loads[row.invoice_key] ?? '',
-        rateConLoad: reading.rateCon.load,
-        facts,
-        rules,
-      });
+      out[row.invoice_key] = memoFor(brokerMemo.current, row.invoice_key, [result, reading, row.customer, carrierName, loads[row.invoice_key], facts, rules], () =>
+        checkBroker({
+          pages: result.pages,
+          brokerName: row.customer,
+          carrierName,
+          portalLoad: loads[row.invoice_key] ?? '',
+          rateConLoad: reading.rateCon.load,
+          facts,
+          rules,
+        })
+      );
     }
     return out;
   }, [invoices, results, textReadings, carrierName, loads, facts, rules]);

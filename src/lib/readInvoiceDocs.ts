@@ -116,7 +116,7 @@ export async function readInvoiceFiles(
 export async function readPortalInvoice(
   accountId: number,
   row: PortalBatchInvoiceRow,
-  { logos = false }: { logos?: boolean } = {}
+  { logos = false, keepScans = logos }: { logos?: boolean; keepScans?: boolean } = {}
 ): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
   let loadFailed = false;
   const portalLoad = searchPortalInvoices({ accountId, invoice: row.invoice_no })
@@ -125,6 +125,6 @@ export async function readPortalInvoice(
       loadFailed = true;
       return '';
     });
-  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos });
+  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans });
   return { result, portalLoad: await portalLoad, loadFailed, viaSupabase };
 }
