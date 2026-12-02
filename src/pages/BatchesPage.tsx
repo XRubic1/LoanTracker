@@ -49,6 +49,7 @@ import {
   type PortalBatchInvoiceRow,
 } from '@/lib/portalUpload';
 import { memoFor, type ItemMemo } from '@/lib/perItemMemo';
+import { stopOcr } from '@/lib/ocr';
 import { bytesOf, drawLogoPages, readPortalInvoice, type InvoiceRead } from '@/lib/readInvoiceDocs';
 
 const inputClass =
@@ -181,6 +182,22 @@ export function BatchesPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [accountId, setAccountId] = useState<number | ''>('');
   const [batchNo, setBatchNo] = useState('');
+  /** Read scanned pages by text recognition; slower, so it is the user's choice, remembered in this browser. */
+  const [ocr, setOcr] = useState(() => {
+    try {
+      return localStorage.getItem('opsdesk.readScans') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const changeOcr = (on: boolean) => {
+    setOcr(on);
+    try {
+      localStorage.setItem('opsdesk.readScans', on ? '1' : '0');
+    } catch {
+      // Not remembered; it still applies to this check.
+    }
+  };
   const [finding, setFinding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<PortalBatchInvoiceRow[] | null>(null);
@@ -323,7 +340,7 @@ export function BatchesPage() {
       const worker = async () => {
         while (mine === run.current && cursor < found.invoices.length) {
           const row = found.invoices[cursor++];
-          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { keepScans: true });
+          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { keepScans: true, ocr });
           if (mine !== run.current) return;
           setLoads((current) => ({ ...current, [row.invoice_key]: load }));
           setResults((current) => ({ ...current, [row.invoice_key]: result }));
@@ -332,6 +349,7 @@ export function BatchesPage() {
       };
       await Promise.all(Array.from({ length: AT_ONCE }, worker));
       if (mine === run.current) setProgress(null);
+      if (ocr) void stopOcr();
     } catch (err) {
       if (mine === run.current) setError(err instanceof Error ? err.message : 'Search failed');
     } finally {
@@ -705,6 +723,13 @@ export function BatchesPage() {
                   ))}
                 </select>
               </div>
+              <label
+                className="flex items-center gap-1.5 pb-2 text-xs text-muted"
+                title="Reads scanned pages (BOLs, delivery papers) by text recognition. Slower: a few seconds per scanned page, up to 8 per invoice."
+              >
+                <input type="checkbox" checked={ocr} disabled={running} onChange={(e) => changeOcr(e.target.checked)} />
+                Read scans
+              </label>
               <button type="submit" disabled={running || accountId === '' || !batchNo.trim()} className="btn-primary px-5 py-2 text-sm">
                 {finding ? 'Searching…' : 'Read rate cons'}
               </button>

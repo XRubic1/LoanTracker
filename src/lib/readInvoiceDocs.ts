@@ -3,6 +3,7 @@ import type { ReadPage } from '@/lib/batchReading';
 import type { GrayPage } from '@/lib/logoMatch';
 import { grayPages } from '@/lib/rasterizePdf';
 import { inReadingOrder } from '@/lib/rateCon';
+import { MAX_OCR_PAGES, ocrPdfPages } from '@/lib/ocr';
 import { pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
@@ -44,11 +45,25 @@ async function drawForLogos(pages: ReadPage[], files: { file_name: string; blob:
   return out;
 }
 
+/** Fill pages that are only a picture with recognised text, up to what is left of the invoice's budget. */
+async function readScans(read: { lines: string[] }[], blob: Blob, budget: { left: number }) {
+  const wanted = read.flatMap((p, i) => (p.lines.length === 0 ? [i + 1] : [])).slice(0, budget.left);
+  if (wanted.length === 0) return;
+  try {
+    const found = await ocrPdfPages(await bytesOf(blob), wanted);
+    for (const [number, text] of found) Object.assign(read[number - 1], text);
+    budget.left -= wanted.length;
+  } catch {
+    // Recognition could not start (for instance, offline): the pages stay pictures.
+  }
+}
+
 /** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
 async function readFiles(
   files: { file_name: string; blob: Blob | null }[],
   logos: boolean,
-  keepScans: boolean
+  keepScans: boolean,
+  ocr: boolean
 ): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
@@ -56,10 +71,12 @@ async function readFiles(
   /** Files that gave no pages: not PDFs, or PDFs that would not open. */
   const left = files.filter((f) => !pdfs.includes(f)).map((f) => `${f.file_name} (not a PDF)`);
   let unreadable = 0;
+  const budget = { left: MAX_OCR_PAGES };
   for (const file of pdfs) {
     try {
       if (!file.blob) throw new Error('Not downloaded');
       const read = await pdfPageText(await bytesOf(file.blob));
+      if (ocr) await readScans(read, file.blob, budget);
       read.forEach((p, index) => pages.push({ file: file.file_name, page: index + 1, ...p }));
     } catch {
       unreadable += 1;
@@ -95,13 +112,13 @@ export async function drawLogoPages(
 export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
-  { logos = false, keepScans = logos, reuse = false }: { logos?: boolean; keepScans?: boolean; reuse?: boolean } = {}
+  { logos = false, keepScans = logos, reuse = false, ocr = false }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean } = {}
 ): Promise<{ result: InvoiceRead; viaSupabase: boolean }> {
   let viaSupabase = false;
   try {
     const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    const result = await readFiles(files, logos, keepScans);
+    const result = await readFiles(files, logos, keepScans, ocr);
     return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase };
   } catch (err) {
     return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase };
@@ -116,7 +133,7 @@ export async function readInvoiceFiles(
 export async function readPortalInvoice(
   accountId: number,
   row: PortalBatchInvoiceRow,
-  { logos = false, keepScans = logos }: { logos?: boolean; keepScans?: boolean } = {}
+  { logos = false, keepScans = logos, ocr = false }: { logos?: boolean; keepScans?: boolean; ocr?: boolean } = {}
 ): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
   let loadFailed = false;
   const portalLoad = searchPortalInvoices({ accountId, invoice: row.invoice_no })
@@ -125,6 +142,6 @@ export async function readPortalInvoice(
       loadFailed = true;
       return '';
     });
-  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans });
+  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans, ocr });
   return { result, portalLoad: await portalLoad, loadFailed, viaSupabase };
 }
