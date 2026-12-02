@@ -124,7 +124,7 @@ export function AutoLearnPanel({
           throw new Error(result.reason);
         }
         const batchNo = Number(invoice.batchNo) || 0;
-        const who = { accountId: account.id, invoiceKey: invoice.invoiceKey, brokerKey: brokerKey(broker.name), brokerName: broker.name };
+        const who = { accountId: account.id, invoiceKey: invoice.invoiceKey, brokerKey: brokerKey(broker.name), brokerName: broker.name, invoiceNo: invoice.invoiceNo, clientName: carrier };
         const length = latest.current.invoiceLengths[carrierKey(carrier)] ?? 1;
         if (result.kind === 'skipped') {
           return {

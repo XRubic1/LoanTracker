@@ -95,11 +95,11 @@ export async function drawLogoPages(
 export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
-  { logos = false, keepScans = logos }: { logos?: boolean; keepScans?: boolean } = {}
+  { logos = false, keepScans = logos, reuse = false }: { logos?: boolean; keepScans?: boolean; reuse?: boolean } = {}
 ): Promise<{ result: InvoiceRead; viaSupabase: boolean }> {
   let viaSupabase = false;
   try {
-    const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf });
+    const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
     const result = await readFiles(files, logos, keepScans);
     return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase };

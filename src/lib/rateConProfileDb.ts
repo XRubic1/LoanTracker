@@ -1,6 +1,7 @@
 /** The learned rate confirmation profile, kept as counts in Supabase (see migration 20261202120000_rate_con_profile.sql). */
 import { getSupabase } from '@/lib/supabase';
 import type { PageSample } from '@/lib/learningTypes';
+import { PROFILE_TABLES } from '@/lib/profileData';
 import { aggregate, profileFromRows, type ProfileRows, type RateConProfile } from '@/lib/rateConProfile';
 
 export const RATE_CON_PROFILE_SQL_FILE = '20261202120000_rate_con_profile.sql';
@@ -45,6 +46,32 @@ async function all<T>(table: string, columns: string, order: string[]): Promise<
     if (error) throw explain(error);
     rows.push(...((data ?? []) as unknown as T[]));
     if ((data?.length ?? 0) < PAGE) return rows;
+  }
+}
+
+export const CLEAR_SQL_FILE = '20261202150000_rate_con_extraction_detail.sql';
+
+/** How many rows each profile table holds now: what clearing would delete. */
+export async function countProfileData(): Promise<{ table: string; what: string; rows: number }[]> {
+  const out: { table: string; what: string; rows: number }[] = [];
+  for (const { table, what } of PROFILE_TABLES) {
+    const { count, error } = await client().from(table).select('*', { count: 'exact', head: true });
+    if (error) throw explain(error);
+    out.push({ table, what, rows: count ?? 0 });
+  }
+  return out;
+}
+
+/** Delete the profile's statistics and extraction records, and nothing else. */
+export async function clearProfileData(): Promise<void> {
+  for (const { table, any } of PROFILE_TABLES) {
+    // A delete needs a filter; every row has a non-empty value in this column.
+    const { error } = await client().from(table).delete().neq(any, '');
+    if (!error) continue;
+    if (error.code === '42501' || /permission denied/i.test(error.message)) {
+      throw new Error(`Clearing is not allowed yet: run the SQL file ${CLEAR_SQL_FILE} in Supabase.`);
+    }
+    throw explain(error);
   }
 }
 

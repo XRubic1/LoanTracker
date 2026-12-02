@@ -4,6 +4,7 @@
  * rate shows how the reader is doing now.
  */
 import type { Reading } from '@/lib/batchReading';
+import type { Stop } from '@/lib/rateCon';
 
 export interface ExtractionRow {
   accountId: number;
@@ -17,6 +18,104 @@ export interface ExtractionRow {
   pickup: boolean;
   delivery: boolean;
   broker: boolean;
+  /** The fields below are only known when `detailed`: rows saved before they were recorded have them all false. */
+  carrier: boolean;
+  domains: boolean;
+  pickupDate: boolean;
+  pickupTime: boolean;
+  pickupRef: boolean;
+  deliveryDate: boolean;
+  deliveryTime: boolean;
+  deliveryRef: boolean;
+  /** The extra fields above were recorded for this row. */
+  detailed: boolean;
+  /** Shown when the rate con is inspected; not needed to count it. */
+  invoiceNo?: string;
+  clientName?: string;
+}
+
+/** A saved row, with when it was read. */
+export type ExtractionRecord = ExtractionRow & { readAt: string };
+
+/** The fields a rate con can be read for. */
+export type FieldKey =
+  | 'textFound'
+  | 'amount'
+  | 'load'
+  | 'broker'
+  | 'carrier'
+  | 'domains'
+  | 'pickup'
+  | 'delivery'
+  | 'pickupDate'
+  | 'pickupTime'
+  | 'pickupRef'
+  | 'deliveryDate'
+  | 'deliveryTime'
+  | 'deliveryRef';
+
+/** `detail`: only rows recorded with the extra fields can say whether it was extracted. */
+export const FIELDS: { key: FieldKey; label: string; detail: boolean }[] = [
+  { key: 'textFound', label: 'Readable rate con text', detail: false },
+  { key: 'amount', label: 'Rate (amount)', detail: false },
+  { key: 'load', label: 'Load number', detail: false },
+  { key: 'broker', label: 'Broker name', detail: false },
+  { key: 'carrier', label: 'Carrier name', detail: true },
+  { key: 'domains', label: 'Email domains', detail: true },
+  { key: 'pickup', label: 'Pickup', detail: false },
+  { key: 'pickupDate', label: 'Pickup date', detail: true },
+  { key: 'pickupTime', label: 'Pickup time', detail: true },
+  { key: 'pickupRef', label: 'Pickup reference #', detail: true },
+  { key: 'delivery', label: 'Delivery', detail: false },
+  { key: 'deliveryDate', label: 'Delivery date', detail: true },
+  { key: 'deliveryTime', label: 'Delivery time', detail: true },
+  { key: 'deliveryRef', label: 'Delivery reference #', detail: true },
+];
+
+const needsDetail = (key: FieldKey) => FIELDS.find((f) => f.key === key)?.detail ?? false;
+
+/** The rows a field can be judged on: those that recorded it. */
+export const judged = <T extends ExtractionRow>(rows: T[], key: FieldKey): T[] =>
+  needsDetail(key) ? rows.filter((r) => r.detailed) : rows;
+
+export interface FieldStat {
+  key: FieldKey;
+  label: string;
+  /** Rate cons the field was recorded for. */
+  total: number;
+  extracted: number;
+  /** Null when there are none to judge. */
+  rate: number | null;
+}
+
+export function fieldStats(rows: ExtractionRow[]): FieldStat[] {
+  return FIELDS.map(({ key, label }) => {
+    const of = judged(rows, key);
+    const extracted = of.filter((r) => r[key]).length;
+    return { key, label, total: of.length, extracted, rate: percent(extracted, of.length) };
+  });
+}
+
+/** The rate cons a field was not extracted from, for inspection. */
+export const missingRows = <T extends ExtractionRow>(rows: T[], key: FieldKey): T[] => judged(rows, key).filter((r) => !r[key]);
+
+/** The rate cons worth reading again for a field: where it is missing, or was never recorded. */
+export const rerunRows = <T extends ExtractionRow>(rows: T[], key: FieldKey): T[] =>
+  rows.filter((r) => !r[key] || (needsDetail(key) && !r.detailed));
+
+/** The rate cons with anything missing or never recorded. */
+export const incompleteRows = <T extends ExtractionRow>(rows: T[]): T[] =>
+  rows.filter((r) => FIELDS.some((f) => rerunRows([r], f.key).length > 0));
+
+export const rowId = (r: Pick<ExtractionRow, 'accountId' | 'invoiceKey'>) => `${r.accountId}:${r.invoiceKey}`;
+
+/** The saved rows with newer readings put in place of the old ones. */
+export function replaceRows<T extends ExtractionRow>(rows: T[], fresh: Map<string, ExtractionRow>): T[] {
+  return rows.map((r) => {
+    const next = fresh.get(rowId(r));
+    // Who and what the invoice is stays; what was read is replaced.
+    return next ? { ...r, ...next, invoiceNo: r.invoiceNo || next.invoiceNo, clientName: r.clientName || next.clientName } : r;
+  });
 }
 
 /** Whether the reader got the amount, the load number, a pickup and a delivery: what a billing check needs. */
@@ -28,10 +127,16 @@ export const isComplete = (row: Pick<ExtractionRow, 'textFound' | 'amount' | 'lo
  * Invoices whose documents could not be downloaded are not counted at all: nothing was tried.
  */
 export function extractionOf(
-  who: Pick<ExtractionRow, 'accountId' | 'invoiceKey' | 'brokerKey' | 'brokerName'>,
+  who: Pick<ExtractionRow, 'accountId' | 'invoiceKey' | 'brokerKey' | 'brokerName' | 'invoiceNo' | 'clientName'>,
   reading: Reading | null
 ): ExtractionRow {
   const rateCon = reading?.rateCon;
+  /** Every stop of that kind has it, and there is at least one. */
+  const every = (type: Stop['type'], has: (s: Stop) => boolean) => {
+    const stops = rateCon?.stops.filter((s) => s.type === type) ?? [];
+    return stops.length > 0 && stops.every(has);
+  };
+  const hasRef = (s: Stop) => (s.refs?.length ?? 0) > 0;
   return {
     ...who,
     textFound: Boolean(reading),
@@ -40,10 +145,19 @@ export function extractionOf(
     pickup: Boolean(rateCon?.stops.some((s) => s.type === 'pickup')),
     delivery: Boolean(rateCon?.stops.some((s) => s.type === 'delivery')),
     broker: Boolean(rateCon?.broker),
+    carrier: Boolean(rateCon?.carrier),
+    domains: (rateCon?.domains?.length ?? 0) > 0,
+    pickupDate: every('pickup', (s) => Boolean(s.date)),
+    pickupTime: every('pickup', (s) => Boolean(s.time)),
+    pickupRef: every('pickup', hasRef),
+    deliveryDate: every('delivery', (s) => Boolean(s.date)),
+    deliveryTime: every('delivery', (s) => Boolean(s.time)),
+    deliveryRef: every('delivery', hasRef),
+    detailed: true,
   };
 }
 
-/** The counts the database keeps per broker (the view `rate_con_extraction_summary`). */
+/** The counts per broker. */
 export interface ExtractionCounts {
   invoices: number;
   textFound: number;
@@ -85,6 +199,24 @@ export interface ExtractionSummary {
 
 export function summariseExtraction(perBroker: Record<string, ExtractionCounts>): ExtractionSummary {
   return { total: Object.values(perBroker).reduce(addCounts, noExtraction()), byBroker: perBroker };
+}
+
+/** Counts per broker, from saved rows. */
+export function summariseRows(rows: ExtractionRow[]): ExtractionSummary {
+  const perBroker: Record<string, ExtractionCounts> = {};
+  for (const r of rows) {
+    perBroker[r.brokerKey] = addCounts(perBroker[r.brokerKey] ?? noExtraction(), {
+      invoices: 1,
+      textFound: Number(r.textFound),
+      amount: Number(r.amount),
+      load: Number(r.load),
+      pickup: Number(r.pickup),
+      delivery: Number(r.delivery),
+      broker: Number(r.broker),
+      complete: Number(isComplete(r)),
+    });
+  }
+  return summariseExtraction(perBroker);
 }
 
 /** A share as a whole percent, or null when there is nothing to divide. */
