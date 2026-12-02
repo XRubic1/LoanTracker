@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compare, paidSince, splitInvoices, summarise, type Evidence } from '@/lib/history';
+import { compare, mergeCarrierBrokers, paidSince, splitInvoices, summarise, type Evidence } from '@/lib/history';
 import type { PortalInvoice } from '@/lib/portalUpload';
 
 // Made-up brokers and numbers.
@@ -116,5 +116,20 @@ describe('history of paid invoices', () => {
 
   it('claims nothing about domains without any history', () => {
     expect(compare(evidence(9, ['anything.com']), summarise([], []))).toEqual([]);
+  });
+});
+
+describe('mergeCarrierBrokers', () => {
+  it('adds together names that are the same broker and puts the busiest first', () => {
+    const merged = mergeCarrierBrokers([
+      { name: 'ACME LOGISTICS, LLC', invoices: 5, latest: '2026-03-01' },
+      { name: 'Zed Freight Inc.', invoices: 9, latest: '2026-02-01' },
+      { name: 'Acme Logistics Inc', invoices: 2, latest: '2026-08-01' },
+      { name: '', invoices: 4, latest: null },
+    ]);
+    expect(merged).toEqual([
+      { name: 'Zed Freight Inc.', invoices: 9, latest: '2026-02-01' },
+      { name: 'ACME LOGISTICS, LLC', invoices: 7, latest: '2026-08-01' },
+    ]);
   });
 });

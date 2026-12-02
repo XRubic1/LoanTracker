@@ -171,14 +171,60 @@ function portalDate(value: unknown): string | null {
 const usDate = (d: Date) =>
   `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}/${d.getUTCFullYear()}`;
 
-/** Search this client's invoices by invoice number, customer (debtor) name or PO. Open and paid invoices are included. */
+/** The same day a year ago, which is where the portal's own invoice search starts. */
+const aYearBefore = (now: Date) => new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), now.getUTCDate()));
+
+/** The newest first: by invoice date, then by key. */
+const newestFirst = (a: PortalInvoice, b: PortalInvoice) =>
+  (b.invoiceDate ?? '').localeCompare(a.invoiceDate ?? '') || b.invoiceKey - a.invoiceKey;
+
+/**
+ * Search this client's invoices by invoice number, customer (debtor) name or PO. Open and paid invoices are included.
+ * `lastYear` searches from a year ago through today, as the portal's own search page does, and keeps the 100
+ * newest. The portal sends the oldest first and a search over all years returns none of the recent invoices
+ * that a check of a broker's history needs.
+ */
 export async function searchInvoices(
   session: PortalSession,
-  filter: { invoice?: string; debtorName?: string; poId?: string }
+  filter: { invoice?: string; debtorName?: string; poId?: string; lastYear?: boolean }
 ): Promise<PortalInvoice[]> {
+  const invoices = await invoiceRows(session, filter);
+  return (filter.lastYear ? invoices.sort(newestFirst) : invoices).slice(0, 100);
+}
+
+export interface CarrierBroker {
+  name: string;
+  invoices: number;
+  /** The date of its newest invoice, YYYY-MM-DD. */
+  latest: string | null;
+}
+
+/**
+ * The brokers this client has billed in the last year, most invoices first: the portal's invoice search with only
+ * the dates filled in, grouped by the name on the invoice.
+ */
+export async function listCarrierBrokers(session: PortalSession): Promise<CarrierBroker[]> {
+  const found = new Map<string, CarrierBroker>();
+  for (const invoice of await invoiceRows(session, { lastYear: true })) {
+    const name = invoice.debtorName.trim();
+    if (!name) continue;
+    const broker = found.get(name.toUpperCase()) ?? { name, invoices: 0, latest: null };
+    broker.invoices += 1;
+    if (invoice.invoiceDate && (!broker.latest || invoice.invoiceDate > broker.latest)) broker.latest = invoice.invoiceDate;
+    found.set(name.toUpperCase(), broker);
+  }
+  return [...found.values()].sort((a, b) => b.invoices - a.invoices || a.name.localeCompare(b.name));
+}
+
+/** Every invoice the portal sends for a search, as it sends them. */
+async function invoiceRows(
+  session: PortalSession,
+  filter: { invoice?: string; debtorName?: string; poId?: string; lastYear?: boolean }
+): Promise<PortalInvoice[]> {
+  const now = new Date();
   const query = JSON.stringify({
-    DateFrom: '01/01/2015',
-    DateTo: usDate(new Date(Date.now() + 366 * 24 * 60 * 60 * 1000)),
+    DateFrom: filter.lastYear ? usDate(aYearBefore(now)) : '01/01/2015',
+    DateTo: filter.lastYear ? usDate(now) : usDate(new Date(now.getTime() + 366 * 24 * 60 * 60 * 1000)),
     invoice: filter.invoice?.trim() ?? '',
     debtorName: filter.debtorName?.trim() ?? '',
     PoId: filter.poId?.trim() ?? '',
@@ -197,7 +243,7 @@ export async function searchInvoices(
   if (!response.ok) throw new Error(`Invoice search failed (${response.status}).`);
   const data = (await response.json().catch(() => null)) as unknown;
   if (!Array.isArray(data)) return [];
-  return (data as Record<string, unknown>[]).slice(0, 100).map((row) => ({
+  return (data as Record<string, unknown>[]).map((row) => ({
     invoiceKey: Number(row.InvoiceKey),
     invoiceNo: String(row.InvoiceNo ?? '').trim(),
     debtorName: String(row.DebtorName ?? '').trim(),

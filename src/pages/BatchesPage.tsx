@@ -529,7 +529,6 @@ export function BatchesPage() {
           {accounts?.length ? (
             <HistoryPanel
               accounts={accounts}
-              brokers={mergeBrokers(directory, facts.map((f) => ({ key: f.brokerKey, name: f.brokerName })))}
               rules={rules}
               facts={facts}
               logos={logos}

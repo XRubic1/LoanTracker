@@ -16,11 +16,27 @@ import {
   type Sighting,
 } from '@/lib/brokerKnowledge';
 import { recordSightings } from '@/lib/brokerKnowledgeDb';
-import { recordBrokers, type KnownBroker } from '@/lib/brokerList';
-import { compare, PAID_MONTHS, SEARCH_LIMIT, splitInvoices, summarise, type Evidence, type Finding } from '@/lib/history';
+import { recordBrokers } from '@/lib/brokerList';
+import {
+  compare,
+  mergeCarrierBrokers,
+  PAID_MONTHS,
+  SEARCH_LIMIT,
+  splitInvoices,
+  summarise,
+  type Evidence,
+  type Finding,
+} from '@/lib/history';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
-import { fetchInvoiceDocuments, searchPortalInvoices, type PortalAccount, type PortalInvoice } from '@/lib/portalUpload';
+import {
+  fetchCarrierBrokers,
+  fetchInvoiceDocuments,
+  searchPortalInvoices,
+  type CarrierBroker,
+  type PortalAccount,
+  type PortalInvoice,
+} from '@/lib/portalUpload';
 import { valuePages } from '@/lib/rateCon';
 import { brokerKey, ruleDomains } from '@/lib/rateConRules';
 import { bytesOf, drawLogoPages, readInvoiceFiles, type InvoiceRead } from '@/lib/readInvoiceDocs';
@@ -87,7 +103,6 @@ function examine(
 
 export function HistoryPanel({
   accounts,
-  brokers,
   rules,
   facts,
   logos,
@@ -99,8 +114,6 @@ export function HistoryPanel({
   onInvoicePages,
 }: {
   accounts: PortalAccount[];
-  /** Brokers to suggest while typing. */
-  brokers: KnownBroker[];
   rules: RuleBook;
   facts: BrokerFact[];
   logos: BrokerLogo[];
@@ -138,6 +151,21 @@ export function HistoryPanel({
     []
   );
   const running = searching || progress != null;
+
+  // The brokers this client billed in the last year: the only ones suggested, as it has not worked with the rest.
+  const [worked, setWorked] = useState<{ accountId: number; brokers: CarrierBroker[] | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (accountId === '') return;
+    let replaced = false;
+    setWorked({ accountId, brokers: null, error: null });
+    fetchCarrierBrokers(accountId)
+      .then((list) => !replaced && setWorked({ accountId, brokers: mergeCarrierBrokers(list), error: null }))
+      .catch((err) => !replaced && setWorked({ accountId, brokers: [], error: err instanceof Error ? err.message : 'Search failed' }));
+    return () => {
+      replaced = true;
+    };
+  }, [accountId]);
+  const suggested = worked?.accountId === accountId ? worked : null;
 
   const key = result ? brokerKey(result.broker) : '';
   const invoicePages = result ? (invoiceLengths[carrierKey(result.carrier)] ?? 1) : 1;
@@ -191,7 +219,11 @@ export function HistoryPanel({
     setProgress(null);
     setSearching(true);
     try {
-      const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: name.trim() });
+      const { invoices } = await searchPortalInvoices({
+        accountId: account.id,
+        debtorName: name.trim(),
+        lastYear: true,
+      });
       if (mine !== run.current) return;
       setSearching(false);
       const split = splitInvoices(invoices, name);
@@ -396,10 +428,19 @@ export function HistoryPanel({
               className={inputClass}
             />
             <datalist id="history-brokers">
-              {brokers.map((b) => (
-                <option key={b.key} value={b.name} />
+              {suggested?.brokers?.map((b) => (
+                <option key={b.name} value={b.name} label={`${b.invoices} invoice${b.invoices === 1 ? '' : 's'}`} />
               ))}
             </datalist>
+            <p className="mt-1 text-[11px] text-muted" aria-live="polite">
+              {!suggested || suggested.brokers === null
+                ? 'Looking up the brokers this client billed in the last year…'
+                : suggested.error
+                  ? `Could not list this client's brokers (${suggested.error}). You can still type a name.`
+                  : suggested.brokers.length === 0
+                    ? 'This client has no invoices in the last year.'
+                    : `${suggested.brokers.length} broker${suggested.brokers.length === 1 ? '' : 's'} billed in the last year. Pick one or type a name.`}
+            </p>
           </div>
           <div className="w-[150px]">
             <label className={labelClass} htmlFor="history-count">Paid to read</label>

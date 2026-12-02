@@ -38,6 +38,7 @@ import {
   normalizePortalUrl,
   portalLogin,
   processBatch,
+  listCarrierBrokers,
   searchBrokers,
   searchInvoices,
   uploadInvoiceImage,
@@ -349,6 +350,7 @@ Deno.serve(async (req) => {
       action === 'broker_lookup' ||
       action === 'upload' ||
       action === 'invoice_search' ||
+      action === 'carrier_brokers' ||
       action === 'invoice_upload' ||
       action === 'invoice_files' ||
       action === 'invoice_download' ||
@@ -435,6 +437,9 @@ Deno.serve(async (req) => {
         });
       }
 
+      // The brokers this client billed in the last year, for the historical check's list.
+      if (action === 'carrier_brokers') return json({ brokers: await listCarrierBrokers(session) });
+
       if (action === 'invoice_search') {
         const invoice = String(body.invoice ?? '').trim();
         const debtorName = String(body.debtorName ?? '').trim();
@@ -442,7 +447,9 @@ Deno.serve(async (req) => {
         if (!invoice && !debtorName && !poId) {
           return json({ error: 'Enter an invoice number, a customer name or a PO number.' }, 400);
         }
-        return json({ invoices: await searchInvoices(session, { invoice, debtorName, poId }) });
+        return json({
+          invoices: await searchInvoices(session, { invoice, debtorName, poId, lastYear: body.lastYear === true }),
+        });
       }
 
       // ---- uploads through the file relay ----

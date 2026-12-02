@@ -2,16 +2,42 @@
  * What a broker's paid invoices have in common (email domains, load number format, logo), and how an invoice
  * still open differs from that. History only describes and flags: it approves nothing.
  */
-import type { PortalInvoice } from '@/lib/portalUpload';
+import type { CarrierBroker, PortalInvoice } from '@/lib/portalUpload';
 import { describeShape, loadShape } from '@/lib/brokerKnowledge';
 import { resemblance, type FoundDomain } from '@/lib/brokerDomains';
 import { brokerKey } from '@/lib/rateConRules';
 
-/** The upload function keeps at most this many invoices of a search, in whatever order the portal sends. */
+/** The upload function keeps at most this many invoices of a search (the newest, for a search of the last year). */
 export const SEARCH_LIMIT = 100;
 
 const newest = (a: PortalInvoice, b: PortalInvoice) =>
   (b.invoiceDate ?? '').localeCompare(a.invoiceDate ?? '') || b.invoiceKey - a.invoiceKey;
+
+/**
+ * The brokers a client billed, each once: names that are the same broker written differently ("ACME LLC",
+ * "Acme, Inc.") are added together. The most common spelling is kept, and the biggest come first.
+ */
+export function mergeCarrierBrokers(list: CarrierBroker[]): CarrierBroker[] {
+  const merged = new Map<string, CarrierBroker & { top: number }>();
+  for (const broker of list) {
+    const key = brokerKey(broker.name);
+    if (!key) continue;
+    const seen = merged.get(key);
+    if (!seen) {
+      merged.set(key, { ...broker, top: broker.invoices });
+      continue;
+    }
+    seen.invoices += broker.invoices;
+    if (broker.latest && (!seen.latest || broker.latest > seen.latest)) seen.latest = broker.latest;
+    if (broker.invoices > seen.top) {
+      seen.name = broker.name;
+      seen.top = broker.invoices;
+    }
+  }
+  return [...merged.values()]
+    .map(({ top: _top, ...broker }) => broker)
+    .sort((a, b) => b.invoices - a.invoices || a.name.localeCompare(b.name));
+}
 
 /** Paid invoices older than this many months are left out: how a broker pays and writes changes over time. */
 export const PAID_MONTHS = 6;

@@ -128,7 +128,20 @@ export const searchPortalInvoices = (input: {
   invoice?: string;
   debtorName?: string;
   poId?: string;
+  /** Only the last year (today back to the same day last year), newest first. Needs the updated function. */
+  lastYear?: boolean;
 }) => call<{ invoices: PortalInvoice[] }>({ action: 'invoice_search', ...input });
+
+export interface CarrierBroker {
+  name: string;
+  invoices: number;
+  /** The date of its newest invoice, YYYY-MM-DD. */
+  latest: string | null;
+}
+
+/** The brokers this client billed in the last year, most invoices first. Needs the updated function. */
+export const fetchCarrierBrokers = async (accountId: number) =>
+  (await call<{ brokers: CarrierBroker[] }>({ action: 'carrier_brokers', accountId })).brokers;
 
 const UNREACHABLE = 'The upload service is not reachable.';
 
