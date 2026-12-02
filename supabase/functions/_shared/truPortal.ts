@@ -205,7 +205,7 @@ export interface CarrierBroker {
  */
 export async function listCarrierBrokers(session: PortalSession): Promise<CarrierBroker[]> {
   const found = new Map<string, CarrierBroker>();
-  for (const invoice of await invoiceRows(session, { lastYear: true })) {
+  for (const invoice of await lastYearRows(session)) {
     const name = invoice.debtorName.trim();
     if (!name) continue;
     const broker = found.get(name.toUpperCase()) ?? { name, invoices: 0, latest: null };
@@ -216,15 +216,39 @@ export async function listCarrierBrokers(session: PortalSession): Promise<Carrie
   return [...found.values()].sort((a, b) => b.invoices - a.invoices || a.name.localeCompare(b.name));
 }
 
-/** Every invoice the portal sends for a search, as it sends them. */
+/** The portal may cap one list at about this many rows (see findBatch). */
+const PORTAL_CAP = 1000;
+
+/**
+ * Every invoice of the last year with only the dates filled in. When the portal answers with its cap or more,
+ * the list is cut off and the search is repeated for each 3-month window, merged by invoice key.
+ */
+async function lastYearRows(session: PortalSession): Promise<PortalInvoice[]> {
+  const now = new Date();
+  const whole = await invoiceRows(session, { lastYear: true });
+  if (whole.length < PORTAL_CAP) return whole;
+  const merged = new Map<number, PortalInvoice>();
+  const start = aYearBefore(now);
+  for (let step = 0; step < 4; step += 1) {
+    const from = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + step * 3, start.getUTCDate()));
+    const next = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + (step + 1) * 3, start.getUTCDate()));
+    const to = step === 3 || next > now ? now : next;
+    for (const invoice of await invoiceRows(session, { lastYear: true }, [from, to])) merged.set(invoice.invoiceKey, invoice);
+    if (to === now) break;
+  }
+  return [...merged.values()];
+}
+
+/** Every invoice the portal sends for a search, as it sends them. `window` replaces the dates of `lastYear`. */
 async function invoiceRows(
   session: PortalSession,
-  filter: { invoice?: string; debtorName?: string; poId?: string; lastYear?: boolean }
+  filter: { invoice?: string; debtorName?: string; poId?: string; lastYear?: boolean },
+  window?: [Date, Date]
 ): Promise<PortalInvoice[]> {
   const now = new Date();
   const query = JSON.stringify({
-    DateFrom: filter.lastYear ? usDate(aYearBefore(now)) : '01/01/2015',
-    DateTo: filter.lastYear ? usDate(now) : usDate(new Date(now.getTime() + 366 * 24 * 60 * 60 * 1000)),
+    DateFrom: window ? usDate(window[0]) : filter.lastYear ? usDate(aYearBefore(now)) : '01/01/2015',
+    DateTo: window ? usDate(window[1]) : filter.lastYear ? usDate(now) : usDate(new Date(now.getTime() + 366 * 24 * 60 * 60 * 1000)),
     invoice: filter.invoice?.trim() ?? '',
     debtorName: filter.debtorName?.trim() ?? '',
     PoId: filter.poId?.trim() ?? '',

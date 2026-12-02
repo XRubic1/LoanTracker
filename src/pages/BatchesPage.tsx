@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/Badge';
 import { BrokerNote, DomainList } from '@/components/BrokerDomains';
+import { AutoLearnPanel } from '@/components/AutoLearnPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { Section } from '@/components/Section';
@@ -56,6 +57,7 @@ const TABS = [
   ['check', 'Check a batch'],
   ['learn', 'Learn from batches'],
   ['history', 'Historical check'],
+  ['auto', 'Auto-learn'],
   ['brokers', 'Brokers'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -201,6 +203,7 @@ export function BatchesPage() {
   /** The learn tab stays in place once opened, so a long run carries on behind the other tabs. */
   const [learnOpened, setLearnOpened] = useState(false);
   const [historyOpened, setHistoryOpened] = useState(false);
+  const [autoOpened, setAutoOpened] = useState(false);
   /** The broker the Brokers tab opens on, when reached from an invoice. */
   const [brokerSearch, setBrokerSearch] = useState('');
   const { facts, error: factsError, saving, review, refresh: refreshFacts } = useBrokerKnowledge();
@@ -495,6 +498,7 @@ export function BatchesPage() {
               setTab(id);
               if (id === 'learn') setLearnOpened(true);
               if (id === 'history') setHistoryOpened(true);
+              if (id === 'auto') setAutoOpened(true);
               setBrokerSearch('');
               if (id === 'brokers') void refreshDirectory();
             }}
@@ -544,6 +548,18 @@ export function BatchesPage() {
               onLogosChanged={refreshLogos}
               onInvoicePages={setCarrierInvoicePages}
             />
+          ) : (
+            <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
+              {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
+            </p>
+          )}
+        </div>
+      )}
+      {/* Kept once opened, so a long run carries on while another tab is looked at. */}
+      {autoOpened && (
+        <div hidden={tab !== 'auto'}>
+          {accounts?.length ? (
+            <AutoLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} />
           ) : (
             <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
               {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
