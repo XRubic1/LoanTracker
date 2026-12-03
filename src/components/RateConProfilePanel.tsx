@@ -1,10 +1,11 @@
 /** What rate confirmations look like, as learned so far: counts of wording, not AI. */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
 import type { RuleBook } from '@/lib/batchReading';
 import type { Review } from '@/hooks/useBrokerKnowledge';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerRows, type BrokerRow } from '@/lib/brokerRows';
+import { BrokerMisses } from '@/components/BrokerMisses';
 import { ExtractionFields } from '@/components/ExtractionFields';
 import { loadExtractionRows } from '@/lib/extractionDb';
 import { percent, summariseRows, type ExtractionCounts, type ExtractionRecord } from '@/lib/extractionRate';
@@ -76,6 +77,14 @@ export function RateConProfilePanel({
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (key: string) =>
     setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  /** Brokers whose missing fields are shown. */
+  const [missOpen, setMissOpen] = useState<Set<string>>(new Set());
+  const toggleMiss = (key: string) =>
+    setMissOpen((current) => {
       const next = new Set(current);
       if (!next.delete(key)) next.add(key);
       return next;
@@ -241,7 +250,8 @@ export function RateConProfilePanel({
                       const row = rows.get(b.brokerKey);
                       const main = defaultDomain(row);
                       return (
-                        <tr key={b.brokerKey} className="border-t border-border text-ink">
+                      <Fragment key={b.brokerKey}>
+                        <tr className="border-t border-border text-ink">
                           <td className="py-1">{row?.name ?? b.brokerKey}</td>
                           <td className="py-1">
                             {main && row ? (
@@ -285,7 +295,19 @@ export function RateConProfilePanel({
                               <span className="text-muted">none yet</span>
                             )}
                           </td>
-                          <td className="py-1 text-right tabular-nums">{extractedCell(extraction?.byBroker[b.brokerKey])}</td>
+                          <td className="py-1 text-right tabular-nums">
+                            {extractedCell(extraction?.byBroker[b.brokerKey])}
+                            {extractionRows && extraction?.byBroker[b.brokerKey] && (
+                              <button
+                                type="button"
+                                aria-expanded={missOpen.has(b.brokerKey)}
+                                className="ml-2 text-muted underline"
+                                onClick={() => toggleMiss(b.brokerKey)}
+                              >
+                                {missOpen.has(b.brokerKey) ? 'hide' : 'what’s missing'}
+                              </button>
+                            )}
+                          </td>
                           <td
                             className={`py-1 text-right tabular-nums ${b.ready ? '' : 'text-muted'}`}
                             title={b.ready ? 'Enough rate cons to describe this broker’s layout' : 'Too few rate cons yet to describe this broker’s layout'}
@@ -294,6 +316,14 @@ export function RateConProfilePanel({
                           </td>
                           <td className="py-1 text-right tabular-nums">{b.layouts}</td>
                         </tr>
+                        {missOpen.has(b.brokerKey) && extractionRows && (
+                          <tr>
+                            <td colSpan={5} className="border-t border-border bg-surface">
+                              <BrokerMisses rows={extractionRows.filter((r) => r.brokerKey === b.brokerKey)} />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                       );
                     })}
                   </tbody>
