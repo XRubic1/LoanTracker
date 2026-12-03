@@ -83,3 +83,15 @@ describe('the billed amount as a place to teach from', () => {
     expect(foundInText('amount', read([rc]), { ...billed, load: '', carrier: '', amount: 1000 })).toBe('');
   });
 });
+
+import { doubtfulStops } from '@/lib/batchReading';
+describe('doubtfulStops', () => {
+  const s = (type: 'pickup' | 'delivery', place: string, name = 'Acme') => ({ type, place, zip: '', name });
+  it('says nothing about a pickup and a delivery', () => {
+    expect(doubtfulStops([s('pickup', 'Dayton, OH'), s('delivery', 'Dallas, TX')])).toEqual([]);
+  });
+  it('flags many pickups, a repeated place and a stop with no name', () => {
+    expect(doubtfulStops([s('pickup', 'A, OH'), s('pickup', 'B, OH'), s('pickup', 'C, OH'), s('delivery', 'A, OH')])).toEqual(['3 pickups', 'A, OH is both a pickup and a delivery']);
+    expect(doubtfulStops([{ type: 'pickup', place: 'X, TX', zip: '' }])).toEqual(['no name or street for X, TX']);
+  });
+});

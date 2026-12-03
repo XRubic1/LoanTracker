@@ -18,6 +18,7 @@ import {
   describePages,
   readBatchInvoice,
   withLogos,
+  doubtfulStops,
   type BillingCheck,
   type ReadPage,
   type Reading,
@@ -228,7 +229,7 @@ export function BatchesPage() {
   /** How the invoice list is ordered and narrowed, and which rows are open to show their details. */
   const [sortKey, setSortKey] = useState<'status' | 'invoice' | 'amount' | 'broker'>('status');
   const [sortDesc, setSortDesc] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'problems' | 'verify' | 'correct'>('all');
+  const [filter, setFilter] = useState<'all' | 'problems' | 'verify' | 'stops' | 'correct'>('all');
   const [search, setSearch] = useState('');
   /** What the AI filled in per invoice (after checking), and how its run is going. */
   const [aiFound, setAiFound] = useState<Record<number, AiFound>>({});
@@ -618,9 +619,11 @@ export function BatchesPage() {
       ...(read.rateCon.stops.some((s) => s.type === 'pickup') ? [] : ['pickup']),
       ...(read.rateCon.stops.some((s) => s.type === 'delivery') ? [] : ['delivery']),
     ];
-    if (check.status === 'mismatch') return { rank: 0, tone: 'text-red', label: 'Wrong', why: [...(read.aiChecked?.length ? [`AI confirmed: ${read.aiChecked.join(', ')}`] : []), ...check.problems].join(' · ') };
+    const doubt = doubtfulStops(read.rateCon.stops);
+    if (check.status === 'mismatch') return { rank: 0, tone: 'text-red', label: 'Wrong', why: [...(read.aiChecked?.length ? [`AI confirmed: ${read.aiChecked.join(', ')}`] : []), ...check.problems, ...(doubt.length ? [`Stops look wrong: ${doubt.join(', ')}`] : [])].join(' · ') };
     const missing = [...check.unverified, ...stops];
-    if (missing.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: `Not found: ${missing.join(', ')}` };
+    if (missing.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: [`Not found: ${missing.join(', ')}`, ...(doubt.length ? [`Stops look wrong: ${doubt.join(', ')}`] : [])].join(' · ') };
+    if (doubt.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: `Stops look wrong: ${doubt.join(', ')}` };
     return { rank: 4, tone: 'text-green', label: 'Correct', why: [read.ai?.length ? `AI filled: ${read.ai.join(', ')}` : '', read.aiChecked?.length ? `AI confirmed: ${read.aiChecked.join(', ')}` : ''].filter(Boolean).join(' · ') };
   };
   const shownRows = (invoices ?? [])
@@ -629,6 +632,7 @@ export function BatchesPage() {
       if (filter === 'problems' && rank !== 0 && rank !== 2) return false;
       if (filter === 'verify' && rank !== 1 && rank !== 3) return false;
       if (filter === 'correct' && rank !== 4) return false;
+      if (filter === 'stops' && !standing(row).why.includes('Stops look wrong') && !standing(row).why.includes('pickup') && !standing(row).why.includes('delivery')) return false;
       const q = search.trim().toLowerCase();
       return !q || `${row.invoice_no} ${row.customer} ${row.amount}`.toLowerCase().includes(q);
     })
@@ -1013,6 +1017,7 @@ export function BatchesPage() {
                   ['all', 'All'],
                   ['problems', 'Wrong'],
                   ['verify', 'Check'],
+                  ['stops', 'Stops?'],
                   ['correct', 'Correct'],
                 ] as const
               ).map(([key, label]) => (

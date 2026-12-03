@@ -339,3 +339,17 @@ export function readBatchInvoice(
       rateCon.carrier != null ? sameCompany(rateCon.carrier, carrierName) : companyMentioned(carrierName, chosen, []),
   };
 }
+
+/** What looks wrong about the pickups and deliveries read: empty when they look fine. */
+export function doubtfulStops(stops: RateCon['stops']): string[] {
+  const pickups = stops.filter((s) => s.type === 'pickup');
+  const deliveries = stops.filter((s) => s.type === 'delivery');
+  const out: string[] = [];
+  if (pickups.length > 2) out.push(`${pickups.length} pickups`);
+  if (deliveries.length > 5) out.push(`${deliveries.length} deliveries`);
+  const same = pickups.find((p) => deliveries.some((d) => d.place.toLowerCase() === p.place.toLowerCase()));
+  if (same) out.push(`${same.place} is both a pickup and a delivery`);
+  const unnamed = stops.find((s) => !s.name && !s.address);
+  if (unnamed) out.push(`no name or street for ${unnamed.place}`);
+  return out;
+}
