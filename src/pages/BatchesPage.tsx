@@ -1122,10 +1122,16 @@ export function BatchesPage() {
                               <Field
                                 large
                                 label="Amount"
-                                value={read.rateCon.amount == null ? null : money(read.rateCon.amount)}
-                                ok={read.rateCon.amount != null && amountOff === 0}
+                                value={read.rateCon.amount == null ? (read.amountOk ? money(row.amount) : null) : money(read.rateCon.amount)}
+                                ok={read.rateCon.amount == null ? read.amountOk === true : amountOff === 0}
                                 expected={money(row.amount)}
-                                note={amountOff ? `${money(Math.abs(amountOff) / 100)} ${amountOff > 0 ? 'more' : 'less'}` : undefined}
+                                note={
+                                  read.rateCon.amount == null && read.amountOk
+                                    ? 'Billed amount is written on the rate con'
+                                    : amountOff
+                                      ? `${money(Math.abs(amountOff) / 100)} ${amountOff > 0 ? 'more' : 'less'}`
+                                      : undefined
+                                }
                                 taught={read.taught.includes('amount')}
                               />
                               <Field
