@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { itemsToLines } from '@/lib/pdfText';
-import { companyMentioned, extractRateCon, rateConPages, sameCompany, valuePages, type PdfPage } from '@/lib/rateCon';
+import { companyMentioned, extractRateCon, isDeliveryPaper, rateConPages, sameCompany, valuePages, type PdfPage } from '@/lib/rateCon';
 
 // Made-up companies and figures, laid out the way real rate confirmations are.
 const page = (n: number, text: string, file = 'doc.pdf'): PdfPage => ({ file, page: n, lines: text.split('\n') });
@@ -204,5 +204,28 @@ describe('balanceStops', () => {
   });
   it('leaves a mixed list alone', () => {
     expect(balanceStops([s('pickup', 'A, OH'), s('delivery', 'B, TX'), s('delivery', 'C, TX')]).map((x) => x.type)).toEqual(['pickup', 'delivery', 'delivery']);
+  });
+});
+
+describe('stops without headings', () => {
+  const pg = (lines: string[], file = 'doc.pdf') => page(2, lines.join('\n'), file);
+  it('takes the first place as pickup and the last as delivery, skipping the carrier and billing', () => {
+    const rc = pg([
+      'Acme Brokerage LLC | 12 Main St, Chicago, IL 60601',
+      'Rate Confirmation',
+      'Order 55 for Blue Road',
+      'Please follow the terms',
+      'Dayton, OH 45402 on 01/02',
+      'Dallas, TX 75201 on 01/04',
+      'Remit payment to',
+      'Tulsa, OK 74103',
+    ]);
+    const stops = extractRateCon([invoice, rc], 'Blue Road Transport LLC')?.stops ?? [];
+    expect(stops.map((s) => `${s.type} ${s.place}`)).toEqual(['pickup Dayton, OH', 'delivery Dallas, TX']);
+  });
+  it('does not take places from a bill of lading', () => {
+    const bol = pg(['Seal Number: 123', 'Shipper Signature Date: 01/02', 'Dayton, OH 45402', 'Dallas, TX 75201']);
+    expect(isDeliveryPaper(bol.lines)).toBe(true);
+    expect(extractRateCon([invoice, bol], 'Blue Road Transport LLC')?.stops ?? []).toEqual([]);
   });
 });

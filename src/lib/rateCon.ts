@@ -70,7 +70,18 @@ export const isInvoiceCopy = (page: PdfPage) =>
  * A receipt or delivery paper says so in a heading: a short line near the top. Payment terms that merely
  * mention "upon receipt of invoice" or ask for the proof of delivery do not count.
  */
+/** Wording only a bill of lading or delivery receipt carries; two of them make a page one even without a heading. */
+const PAPER_MARKS = [
+  /seal\s*(number|#|no\b)/i,
+  /shipper.?s?\s*signature/i,
+  /received,?\s+subject\s+to/i,
+  /freight\s+counted|trailer\s+loaded|trailer\s+counted/i,
+  /\bpro\s*(number|#|no\b)/i,
+  /signature\s+date/i,
+  /bill\s+of\s+lading\s*(number|#|no\b)/i,
+];
 export const isDeliveryPaper = (lines: string[]) =>
+  PAPER_MARKS.filter((m) => lines.some((line) => m.test(line))).length >= 2 ||
   lines
     .slice(0, 8)
     .some(
@@ -364,28 +375,41 @@ export function balanceStops(stops: Stop[]): Stop[] {
   });
 }
 
-function findStops(pages: PdfPage[], carrierName = ''): Stop[] {
+/**
+ * `loose`: used when headings gave no pickup or no delivery. Every place on the rate con counts, except the
+ * letterhead, the carrier and the billing and carrier sections; the first is then the pickup and the last the delivery.
+ */
+function readStops(pages: PdfPage[], carrierName: string, loose: boolean): Stop[] {
   const own = carrierName ? marks(carrierName).filter((m) => m.length >= 4) : [];
   const stops: Stop[] = [];
   // Addresses in the letterhead are the broker's office, wherever else they are repeated.
   const offices = pages[0].lines.slice(0, 4).flatMap((line) => [...line.matchAll(PLACE)].map((m) => ({ state: m[2], zip: m[3] })));
   for (const page of pages) {
-    let type: Stop['type'] | null = null;
+    let type: Stop['type'] | null = loose ? 'pickup' : null;
     let since = 0;
+    let blocked = 0;
     for (const line of page.lines) {
+      blocked -= 1;
+      if (loose && type === null && blocked <= 0) type = 'pickup';
       // Only short lines are headings; long ones are instructions that merely mention a delivery.
       if (line.length < 90) {
         const pickup = PICKUP.exec(line);
         const delivery = DELIVERY.exec(line);
-        if (OTHER.test(line)) type = null;
+        if (OTHER.test(line)) {
+          type = null;
+          blocked = 6;
+        }
         else if (pickup || delivery) {
           type = !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery';
           since = 0;
-        } else if (PARTY.test(line)) type = null;
+        } else if (PARTY.test(line)) {
+          type = null;
+          blocked = 6;
+        }
       }
       since += 1;
       // An address far below its heading probably belongs to something else.
-      if (!type || since > 10 || NOT_A_STOP.test(line)) continue;
+      if (!type || (!loose && since > 10) || NOT_A_STOP.test(line)) continue;
       // A line naming the carrier is the carrier's own address.
       if (own.some((m) => squash(line).includes(m))) continue;
       for (const match of line.matchAll(PLACE)) {
@@ -408,6 +432,16 @@ function findStops(pages: PdfPage[], carrierName = ''): Stop[] {
     }
   }
   return balanceStops(stops);
+}
+
+function findStops(pages: PdfPage[], carrierName = '', allowLoose = true): Stop[] {
+  const stops = readStops(pages, carrierName, false);
+  const both = (list: Stop[]) => list.some((s) => s.type === 'pickup') && list.some((s) => s.type === 'delivery');
+  // Without headings every place counts, so only on rate con pages, never on a bill of lading or receipt.
+  if (both(stops) || !allowLoose) return stops;
+  const loose = readStops(pages, carrierName, true);
+  const kept = stops.every((s) => loose.some((l) => l.place === s.place));
+  return both(loose) && kept ? loose : stops;
 }
 
 /** Everything read from the rate confirmation among these pages, or null when no page after the first has text. */
@@ -434,7 +468,7 @@ export function extractRateCon(pages: PdfPage[], carrierName: string): RateCon |
     load: first(findLoad),
     broker: findBroker(read[0], carrier ?? carrierName),
     // Delivery papers list addresses of their own, so they give stops only when nothing else is there.
-    stops: findStops(rateConOnly.length ? rateConOnly : read, carrier ?? carrierName),
+    stops: findStops(rateConOnly.length ? rateConOnly : read, carrier ?? carrierName, rateConOnly.length > 0),
     domains: findDomains(read, carrierName),
   };
 }
