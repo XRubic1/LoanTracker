@@ -374,18 +374,6 @@ export function BatchesPage() {
         .then(refreshDirectory)
         .catch(() => {});
       if (mine !== run.current) return;
-      // Brokers the portal's broker search has not been asked about yet: its domains are pulled once, in the
-      // background, and the checks pick them up as they arrive.
-      void (async () => {
-        const known = await refreshSystemDomains();
-        if (!known) return;
-        await pullSystemDomains(found.invoices, known, {
-          lookup: portalLookup(account.id),
-          save: saveSystemDomains,
-          found: (row) => setSystemDomains((current) => ({ ...current, [row.brokerKey]: row })),
-          stopped: () => mine !== run.current,
-        });
-      })();
       setBatch({ accountId: account.id });
       setFinding(false);
       // Pick up rules a teammate taught, and brokers they reviewed, since the page was opened.
@@ -408,6 +396,18 @@ export function BatchesPage() {
       };
       await Promise.all(Array.from({ length: AT_ONCE }, worker));
       if (mine === run.current) setProgress(null);
+      // Brokers the portal's broker search has not been asked about yet: its domains are pulled once, after the
+      // files are read (so the two do not compete for the portal), and the checks pick them up as they arrive.
+      if (mine === run.current) void (async () => {
+        const known = await refreshSystemDomains();
+        if (!known) return;
+        await pullSystemDomains(found.invoices, known, {
+          lookup: portalLookup(account.id),
+          save: saveSystemDomains,
+          found: (row) => setSystemDomains((current) => ({ ...current, [row.brokerKey]: row })),
+          stopped: () => mine !== run.current,
+        });
+      })();
       if (ocr) void stopOcr();
     } catch (err) {
       if (mine === run.current) setError(err instanceof Error ? err.message : 'Search failed');
