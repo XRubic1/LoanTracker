@@ -1,0 +1,127 @@
+/**
+ * AI fill-in for what the reader could not find on a rate con. The model's answer is only kept when the words it
+ * quotes are really on the pages, so it cannot make up an address or a figure.
+ */
+import { getSupabase } from '@/lib/supabase';
+import type { Reading } from '@/lib/batchReading';
+import type { Stop } from '@/lib/rateCon';
+
+export type AiField = 'pickup' | 'delivery' | 'carrier' | 'load' | 'amount';
+
+/** What the AI gave for one invoice, after checking. */
+export interface AiFound {
+  stops: Stop[];
+  carrier?: string;
+  load?: string;
+  amount?: number;
+}
+
+const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** The fields the reader did not find, which the AI is asked for. */
+export function wantedFields(reading: Reading): AiField[] {
+  const { rateCon } = reading;
+  const out: AiField[] = [];
+  if (!rateCon.stops.some((s) => s.type === 'pickup')) out.push('pickup');
+  if (!rateCon.stops.some((s) => s.type === 'delivery')) out.push('delivery');
+  if (!rateCon.carrier && !reading.carrierOk) out.push('carrier');
+  if (!rateCon.load && !reading.loadOk) out.push('load');
+  if (rateCon.amount == null && !reading.amountOk) out.push('amount');
+  return out;
+}
+
+interface Answer {
+  place?: unknown;
+  value?: unknown;
+  quote?: unknown;
+}
+
+const PLACE = /^([A-Za-z][A-Za-z.'\- ]{1,30}),\s*([A-Z]{2})$/;
+
+/** Keeps the answers whose quote is on the pages and really holds what is claimed. */
+export function checkAnswer(fields: Record<string, unknown>, pageText: string, want: AiField[]): AiFound {
+  const text = squash(pageText);
+  const quoted = (a: Answer | undefined) => (a && typeof a.quote === 'string' && squash(a.quote).length >= 3 && text.includes(squash(a.quote)) ? String(a.quote) : null);
+  const found: AiFound = { stops: [] };
+  for (const type of ['pickup', 'delivery'] as const) {
+    if (!want.includes(type)) continue;
+    const list = Array.isArray(fields[type]) ? (fields[type] as Answer[]) : [];
+    for (const answer of list) {
+      const quote = quoted(answer);
+      const match = typeof answer.place === 'string' ? PLACE.exec(answer.place.trim()) : null;
+      // The city must be in the quote too, so a place cannot be invented.
+      if (!quote || !match || !squash(quote).includes(squash(match[1]))) continue;
+      const place = `${match[1].trim()}, ${match[2]}`;
+      if (!found.stops.some((s) => s.type === type && s.place.toLowerCase() === place.toLowerCase())) {
+        found.stops.push({ type, place, zip: /\b(\d{5})\b/.exec(quote)?.[1] ?? '' });
+      }
+    }
+  }
+  const one = (key: string) => {
+    const a = fields[key] as Answer | undefined;
+    return a && typeof a === 'object' && !Array.isArray(a) && quoted(a) && a.value != null ? { value: String(a.value).trim(), quote: String(a.quote) } : null;
+  };
+  const carrier = want.includes('carrier') ? one('carrier') : null;
+  if (carrier && carrier.value.length >= 3 && squash(carrier.quote).includes(squash(carrier.value))) found.carrier = carrier.value;
+  const load = want.includes('load') ? one('load') : null;
+  if (load && squash(load.value).length >= 3 && squash(load.quote).includes(squash(load.value))) found.load = load.value;
+  const amount = want.includes('amount') ? one('amount') : null;
+  if (amount) {
+    const n = Number(amount.value.replace(/[$,]/g, ''));
+    const digits = n.toFixed(2);
+    const inQuote = squash(amount.quote.replace(/,/g, ''));
+    if (n > 0 && (inQuote.includes(squash(digits)) || inQuote.includes(String(Math.round(n))))) found.amount = n;
+  }
+  return found;
+}
+
+/** The reading with what the AI found added. Nothing the reader already has is replaced. */
+export function withAi(reading: Reading, found: AiFound | undefined): Reading {
+  if (!found) return reading;
+  const rateCon = { ...reading.rateCon };
+  const filled: string[] = [];
+  for (const type of ['pickup', 'delivery'] as const) {
+    if (rateCon.stops.some((s) => s.type === type)) continue;
+    const added = found.stops.filter((s) => s.type === type);
+    if (!added.length) continue;
+    rateCon.stops = [...rateCon.stops, ...added].sort((a, b) => Number(a.type === 'delivery') - Number(b.type === 'delivery'));
+    filled.push(type);
+  }
+  if (!rateCon.carrier && found.carrier) {
+    rateCon.carrier = found.carrier;
+    filled.push('carrier');
+  }
+  if (!rateCon.load && found.load) {
+    rateCon.load = found.load;
+    filled.push('load');
+  }
+  if (rateCon.amount == null && found.amount != null) {
+    rateCon.amount = found.amount;
+    rateCon.amountLine = 'Read by the AI';
+    filled.push('amount');
+  }
+  if (!filled.length) return reading;
+  return { ...reading, rateCon, ai: filled };
+}
+
+async function errorMessage(error: unknown): Promise<string | null> {
+  const ctx = (error as { context?: Response })?.context;
+  if (!ctx || typeof ctx.clone !== 'function') return null;
+  try {
+    const body = (await ctx.clone().json()) as { error?: unknown };
+    return typeof body.error === 'string' ? body.error : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the AI for these fields. Throws with a plain message when it cannot answer. */
+export async function askAi(pages: string[], want: AiField[]): Promise<Record<string, unknown>> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { pages, want } });
+  const payload = data as { fields?: Record<string, unknown>; error?: string } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) throw new Error((await errorMessage(error)) ?? 'The AI fill-in could not be reached.');
+  return payload?.fields ?? {};
+}

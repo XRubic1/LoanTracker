@@ -46,6 +46,8 @@ export interface Reading {
   extraDocs: ExtraDocuments;
   /** Saved broker logos seen on the pages: the billed broker's, or only another's. */
   logo?: { billed: boolean; broker: string };
+  /** Fields the AI filled in because the reader found none. */
+  ai?: string[];
 }
 
 /** The pages teaching can point at, in reading order. */

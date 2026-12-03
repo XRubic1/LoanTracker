@@ -32,7 +32,8 @@ import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, 
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
-import { companyMentioned, valuePages } from '@/lib/rateCon';
+import { companyMentioned, isDeliveryPaper, valuePages } from '@/lib/rateCon';
+import { askAi, checkAnswer, wantedFields, withAi, type AiFound } from '@/lib/rateConAi';
 import {
   carrierKey,
   loadInvoiceLengths,
@@ -229,6 +230,10 @@ export function BatchesPage() {
   const [sortDesc, setSortDesc] = useState(false);
   const [filter, setFilter] = useState<'all' | 'problems' | 'verify' | 'correct'>('all');
   const [search, setSearch] = useState('');
+  /** What the AI filled in per invoice (after checking), and how its run is going. */
+  const [aiFound, setAiFound] = useState<Record<number, AiFound>>({});
+  const [aiBusy, setAiBusy] = useState<{ done: number; total: number } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [openRows, setOpenRows] = useState<Set<number>>(new Set());
   /** The learn tab stays in place once opened, so a long run carries on behind the other tabs. */
   const [learnOpened, setLearnOpened] = useState(false);
@@ -514,10 +519,10 @@ export function BatchesPage() {
     const out: Record<number, Reading> = {};
     for (const row of invoices ?? []) {
       const reading = textReadings[row.invoice_key];
-      if (reading) out[row.invoice_key] = withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer);
+      if (reading) out[row.invoice_key] = withAi(withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer), aiFound[row.invoice_key]);
     }
     return out;
-  }, [invoices, textReadings, logosSeen]);
+  }, [invoices, textReadings, logosSeen, aiFound]);
   /** Each read invoice's broker, checked against what has been learned. */
   /** Each read invoice's rate con set against its bill of lading. */
   const paperwork = useMemo(() => {
@@ -612,7 +617,7 @@ export function BatchesPage() {
     if (check.status === 'mismatch') return { rank: 0, tone: 'text-red', label: 'Wrong', why: check.problems.join(' · ') };
     const missing = [...check.unverified, ...stops];
     if (missing.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: `Not found: ${missing.join(', ')}` };
-    return { rank: 4, tone: 'text-green', label: 'Correct', why: '' };
+    return { rank: 4, tone: 'text-green', label: 'Correct', why: read.ai?.length ? `AI filled: ${read.ai.join(', ')}` : '' };
   };
   const shownRows = (invoices ?? [])
     .filter((row) => {
@@ -634,6 +639,33 @@ export function BatchesPage() {
               : standing(a).rank - standing(b).rank;
       return (sortDesc ? -by : by) || String(a.invoice_no).localeCompare(String(b.invoice_no), undefined, { numeric: true });
     });
+  /** Invoices the reader left gaps in, which the AI has not been asked about yet. */
+  const aiTodo = (invoices ?? []).filter((row) => textReadings[row.invoice_key] && aiFound[row.invoice_key] === undefined && wantedFields(textReadings[row.invoice_key]).length > 0);
+  const MOST_AI_PER_RUN = 100;
+  const runAi = async () => {
+    const todo = aiTodo.slice(0, MOST_AI_PER_RUN);
+    setAiError(null);
+    setAiBusy({ done: 0, total: todo.length });
+    const stamp = run.current;
+    for (const [index, row] of todo.entries()) {
+      const result = results[row.invoice_key];
+      const reading = textReadings[row.invoice_key];
+      if (result?.kind !== 'doc' || !reading || stamp !== run.current) continue;
+      const want = wantedFields(reading);
+      // Only the rate con's own pages: never a bill of lading or receipt.
+      const pageText = valuePages(result.pages).filter((p) => !isDeliveryPaper(p.lines)).map((p) => p.lines.join('\n'));
+      try {
+        const fields = await askAi(pageText, want);
+        const found = checkAnswer(fields, pageText.join('\n'), want);
+        setAiFound((current) => ({ ...current, [row.invoice_key]: found }));
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : 'The AI fill-in failed.');
+        break;
+      }
+      setAiBusy({ done: index + 1, total: todo.length });
+    }
+    setAiBusy(null);
+  };
   const sortBy = (key: typeof sortKey) => {
     if (key === sortKey) setSortDesc(!sortDesc);
     else {
@@ -965,6 +997,18 @@ export function BatchesPage() {
                 aria-label="Search invoices"
                 className="ml-auto w-[220px] rounded-lg border border-border bg-surface px-3 py-1 text-xs text-ink outline-none focus:border-accent"
               />
+              {(aiTodo.length > 0 || aiBusy) && (
+                <button
+                  type="button"
+                  disabled={aiBusy != null}
+                  onClick={() => void runAi()}
+                  title="Sends the rate con text of invoices with gaps to the AI. Only answers that are quoted from the pages are kept."
+                  className="border border-accent px-2.5 py-1 text-accent disabled:opacity-60"
+                >
+                  {aiBusy ? `AI ${aiBusy.done} of ${aiBusy.total}…` : `Fill ${Math.min(aiTodo.length, MOST_AI_PER_RUN)} gaps with AI`}
+                </button>
+              )}
+              {aiError && <span className="text-red">{aiError}</span>}
               <button
                 type="button"
                 onClick={() => setOpenRows(openRows.size ? new Set() : new Set(shownRows.map((r) => r.invoice_key)))}

@@ -20,3 +20,7 @@ verify_jwt = false
 # Client Analysis. Runs from pg_cron (see migration 20261203100000) or a signed-in person; auth is checked inside.
 [functions.client-analysis]
 verify_jwt = false
+
+# Rate con AI fill-in. Auth is checked inside.
+[functions.rate-con-ai]
+verify_jwt = false

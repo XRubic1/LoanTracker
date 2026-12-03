@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { checkAnswer } from '@/lib/rateConAi';
+
+const text = 'Pickup: Acme Foods, 12 Main St, Dayton, OH 45402\nDeliver to: Big Mart, Dallas, TX 75201\nCarrier: Blue Road Transport LLC\nTotal Rate: $1,150.00\nLoad # 5566778';
+
+describe('checkAnswer', () => {
+  it('keeps answers whose quote is on the pages', () => {
+    const found = checkAnswer(
+      {
+        pickup: [{ place: 'Dayton, OH', quote: 'Dayton, OH 45402' }],
+        delivery: [{ place: 'Dallas, TX', quote: 'Big Mart, Dallas, TX 75201' }],
+        carrier: { value: 'Blue Road Transport LLC', quote: 'Carrier: Blue Road Transport LLC' },
+        load: { value: '5566778', quote: 'Load # 5566778' },
+        amount: { value: 1150, quote: 'Total Rate: $1,150.00' },
+      },
+      text,
+      ['pickup', 'delivery', 'carrier', 'load', 'amount']
+    );
+    expect(found.stops.map((s) => `${s.type} ${s.place} ${s.zip}`)).toEqual(['pickup Dayton, OH 45402', 'delivery Dallas, TX 75201']);
+    expect(found).toMatchObject({ carrier: 'Blue Road Transport LLC', load: '5566778', amount: 1150 });
+  });
+
+  it('drops anything not on the pages', () => {
+    const found = checkAnswer(
+      {
+        pickup: [{ place: 'Reno, NV', quote: 'Reno, NV 89501' }],
+        delivery: [{ place: 'Austin, TX', quote: 'Dallas, TX 75201' }],
+        load: { value: '1234567', quote: 'Load # 5566778' },
+        amount: { value: 900, quote: 'Total Rate: $1,150.00' },
+      },
+      text,
+      ['pickup', 'delivery', 'load', 'amount']
+    );
+    expect(found).toEqual({ stops: [] });
+  });
+
+  it('ignores fields that were not asked for', () => {
+    expect(checkAnswer({ carrier: { value: 'Blue Road Transport LLC', quote: 'Carrier: Blue Road Transport LLC' } }, text, ['pickup']).carrier).toBeUndefined();
+  });
+});
