@@ -143,6 +143,8 @@ export interface DomainContext {
   facts: BrokerFact[];
   /** Domains taught as this broker's on the Batches page. */
   taught: string[];
+  /** Domains the portal's broker search holds for this broker. Counted among `taught`, named apart for what is said. */
+  system?: string[];
 }
 
 const asDomain = (value: string) => registrableDomain(cleanHost(value) ?? value.trim().toLowerCase());
@@ -199,7 +201,11 @@ export function judgeDomain(found: FoundDomain, context: DomainContext): DomainV
   const ofConfirmed = imitates(confirmed, true);
   if (ofConfirmed) return ofConfirmed;
   const trusted = trustedDomains(brokerName, facts, taught);
-  if (trusted.includes(domain)) return verdict('verified', 'Taught on this page');
+  if (trusted.includes(domain)) {
+    const system = context.system ?? [];
+    const taughtHere = taught.map(asDomain).filter((d) => !system.includes(d));
+    return verdict('verified', system.includes(domain) && !taughtHere.includes(domain) ? 'Matches the portal’s broker search' : 'Taught on this page');
+  }
   const others = domains.filter((f) => f.brokerKey !== key && f.status === 'confirmed');
   const owner = others.find((f) => f.value === domain);
   if (owner) return verdict('other-broker', `Confirmed for ${owner.brokerName}`);
@@ -284,17 +290,27 @@ export function checkBroker(input: {
   rateConLoad: string | null;
   facts: BrokerFact[];
   rules: RuleBook;
+  /** The domains the portal's broker search holds for this broker: a reference, so nobody has to save each one. */
+  system?: string[];
 }): BrokerCheck {
   const { pages, brokerName, carrierName, facts } = input;
   const key = brokerKey(brokerName);
-  const taught = ruleDomains(input.rules[key]?.domain);
-  const domains = findPageDomains(valuePages(pages)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught }));
+  const system = input.system ?? [];
+  const taught = [...ruleDomains(input.rules[key]?.domain), ...system];
+  const domains = findPageDomains(valuePages(pages)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught, system }));
   const trusted = trustedDomains(brokerName, facts, taught);
   const suspects = domains.filter((d) => SUSPECT.includes(d.status));
   const wrongBroker = wrongBrokerWarnings(brokerName, domains, trusted, facts);
   const problems = [...suspects.map((d) => `Email domain: ${d.domain}. ${d.detail}`), ...wrongBroker];
   const verified = domains.some((d) => d.status === 'verified');
-  if (!verified && trusted.length) problems.push(`Email domain: ${trusted.join(', ')} is not on the RC`);
+  if (!verified && trusted.length) {
+    const onRc = domains.filter((d) => !isFreeMail(d.domain)).map((d) => d.domain);
+    problems.push(
+      trusted.every((d) => system.includes(d))
+        ? `Check that this is the right broker: the portal lists ${trusted.join(', ')} for ${brokerName.trim()}, but the RC shows ${onRc.length ? onRc.join(', ') : 'no email domain'}`
+        : `Email domain: ${trusted.join(', ')} is not on the RC`
+    );
+  }
   return {
     brokerKey: key,
     status: suspects.length || wrongBroker.length

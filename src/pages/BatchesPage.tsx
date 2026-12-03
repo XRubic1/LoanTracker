@@ -27,6 +27,7 @@ import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
 import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf } from '@/lib/extractionRate';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
+import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
@@ -212,6 +213,9 @@ export function BatchesPage() {
   const [labelExamples, setLabelExamples] = useState<LabelExample[]>([]);
   const [directory, setDirectory] = useState<KnownBroker[]>([]);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
+  /** The domains the portal's broker search holds for each broker, by broker key. */
+  const [systemDomains, setSystemDomains] = useState<Record<string, SystemDomains>>({});
+  const [systemError, setSystemError] = useState<string | null>(null);
   /** The invoice open in the teach popup. */
   const [teaching, setTeaching] = useState<PortalBatchInvoiceRow | null>(null);
   /** The separate window it is shown in; null when the browser blocked it. */
@@ -289,6 +293,22 @@ export function BatchesPage() {
     void refreshDirectory();
   }, [refreshDirectory]);
 
+  const refreshSystemDomains = useCallback(async () => {
+    try {
+      const loaded = await loadSystemDomains();
+      setSystemDomains(loaded);
+      setSystemError(null);
+      return loaded;
+    } catch (err) {
+      setSystemError(err instanceof Error ? err.message : 'Could not load the portal’s broker domains');
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSystemDomains();
+  }, [refreshSystemDomains]);
+
   const load = useCallback(async () => {
     try {
       const overview = await fetchPortalUploads();
@@ -335,6 +355,18 @@ export function BatchesPage() {
         .then(refreshDirectory)
         .catch(() => {});
       if (mine !== run.current) return;
+      // Brokers the portal's broker search has not been asked about yet: its domains are pulled once, in the
+      // background, and the checks pick them up as they arrive.
+      void (async () => {
+        const known = await refreshSystemDomains();
+        if (!known) return;
+        await pullSystemDomains(found.invoices, known, {
+          lookup: portalLookup(account.id),
+          save: saveSystemDomains,
+          found: (row) => setSystemDomains((current) => ({ ...current, [row.brokerKey]: row })),
+          stopped: () => mine !== run.current,
+        });
+      })();
       setBatch({ accountId: account.id });
       setFinding(false);
       // Pick up rules a teammate taught, and brokers they reviewed, since the page was opened.
@@ -514,7 +546,8 @@ export function BatchesPage() {
       const result = results[row.invoice_key];
       const reading = textReadings[row.invoice_key];
       if (result?.kind !== 'doc' || !reading) continue;
-      out[row.invoice_key] = memoFor(brokerMemo.current, row.invoice_key, [result, reading, row.customer, carrierName, loads[row.invoice_key], facts, rules], () =>
+      const system = systemDomains[brokerKey(row.customer)]?.domains;
+      out[row.invoice_key] = memoFor(brokerMemo.current, row.invoice_key, [result, reading, row.customer, carrierName, loads[row.invoice_key], facts, rules, system], () =>
         checkBroker({
           pages: result.pages,
           brokerName: row.customer,
@@ -523,11 +556,12 @@ export function BatchesPage() {
           rateConLoad: reading.rateCon.load,
           facts,
           rules,
+          system,
         })
       );
     }
     return out;
-  }, [invoices, results, textReadings, carrierName, loads, facts, rules]);
+  }, [invoices, results, textReadings, carrierName, loads, facts, rules, systemDomains]);
   /** Each read invoice's billing against its rate confirmation. */
   const checks: Record<number, BillingCheck> = {};
   for (const row of invoices ?? []) {
@@ -656,6 +690,7 @@ export function BatchesPage() {
           onIgnoreEverywhere={(domain) => changeIgnored(domain, true)}
         />
       )}
+      {systemError && <p className="border border-border px-3 py-2 text-sm text-yellow">{systemError}</p>}
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
