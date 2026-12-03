@@ -192,3 +192,17 @@ describe('a load number that opens with a digit and letters', () => {
     expect(read(jb).load).toBe('8KF9413');
   });
 });
+
+import { balanceStops } from '@/lib/rateCon';
+describe('balanceStops', () => {
+  const s = (type: 'pickup' | 'delivery', place: string) => ({ type, place, zip: '' });
+  it('turns the first of only deliveries into the pickup', () => {
+    expect(balanceStops([s('delivery', 'A, OH'), s('delivery', 'B, TX')]).map((x) => x.type)).toEqual(['pickup', 'delivery']);
+  });
+  it('turns the last of only pickups into the delivery', () => {
+    expect(balanceStops([s('pickup', 'A, OH'), s('pickup', 'B, TX')]).map((x) => x.type)).toEqual(['pickup', 'delivery']);
+  });
+  it('leaves a mixed list alone', () => {
+    expect(balanceStops([s('pickup', 'A, OH'), s('delivery', 'B, TX'), s('delivery', 'C, TX')]).map((x) => x.type)).toEqual(['pickup', 'delivery', 'delivery']);
+  });
+});

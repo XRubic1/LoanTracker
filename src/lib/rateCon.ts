@@ -346,7 +346,26 @@ const OTHER = /\b(bill(ing)?\s*to|remit|payment|invoic|overnight|rate details|ca
 /** Office addresses (the broker's own, or where to send bills), not stops. */
 const NOT_A_STOP = /p\.?\s*o\.?\s*box|\battn\b|\bbldg\b|\bsuite\b|\bste\b/i;
 
-function findStops(pages: PdfPage[]): Stop[] {
+/** Headings of the carrier's or broker's own details: addresses under them are not stops. */
+const PARTY = /^\s*(carrier|broker|dispatch(er)?|driver)\b[^|]{0,40}$/i;
+
+/**
+ * A load has at least one pickup and one delivery. When only one kind was found, the stops were most likely
+ * mislabelled: the first of several deliveries is the pickup, the last of several pickups is the delivery.
+ */
+export function balanceStops(stops: Stop[]): Stop[] {
+  if (stops.length < 2) return stops;
+  const kinds = new Set(stops.map((s) => s.type));
+  if (kinds.size > 1) return stops;
+  return stops.map((s, i) => {
+    if (kinds.has('delivery') && i === 0) return { ...s, type: 'pickup' as const };
+    if (kinds.has('pickup') && i === stops.length - 1) return { ...s, type: 'delivery' as const };
+    return s;
+  });
+}
+
+function findStops(pages: PdfPage[], carrierName = ''): Stop[] {
+  const own = carrierName ? marks(carrierName).filter((m) => m.length >= 4) : [];
   const stops: Stop[] = [];
   // Addresses in the letterhead are the broker's office, wherever else they are repeated.
   const offices = pages[0].lines.slice(0, 4).flatMap((line) => [...line.matchAll(PLACE)].map((m) => ({ state: m[2], zip: m[3] })));
@@ -362,11 +381,13 @@ function findStops(pages: PdfPage[]): Stop[] {
         else if (pickup || delivery) {
           type = !delivery || (pickup && pickup.index <= delivery.index) ? 'pickup' : 'delivery';
           since = 0;
-        }
+        } else if (PARTY.test(line)) type = null;
       }
       since += 1;
       // An address far below its heading probably belongs to something else.
       if (!type || since > 10 || NOT_A_STOP.test(line)) continue;
+      // A line naming the carrier is the carrier's own address.
+      if (own.some((m) => squash(line).includes(m))) continue;
       for (const match of line.matchAll(PLACE)) {
         // Drop labels and street names that run into the city.
         const city = match[1]
@@ -386,7 +407,7 @@ function findStops(pages: PdfPage[]): Stop[] {
       }
     }
   }
-  return stops;
+  return balanceStops(stops);
 }
 
 /** Everything read from the rate confirmation among these pages, or null when no page after the first has text. */
@@ -413,7 +434,7 @@ export function extractRateCon(pages: PdfPage[], carrierName: string): RateCon |
     load: first(findLoad),
     broker: findBroker(read[0], carrier ?? carrierName),
     // Delivery papers list addresses of their own, so they give stops only when nothing else is there.
-    stops: findStops(rateConOnly.length ? rateConOnly : read),
+    stops: findStops(rateConOnly.length ? rateConOnly : read, carrier ?? carrierName),
     domains: findDomains(read, carrierName),
   };
 }
