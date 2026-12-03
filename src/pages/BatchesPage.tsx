@@ -27,6 +27,7 @@ import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
 import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf } from '@/lib/extractionRate';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
+import { SystemEmailsPanel } from '@/components/SystemEmailsPanel';
 import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
@@ -694,6 +695,7 @@ export function BatchesPage() {
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
+      {tab === 'brokers' && <SystemEmailsPanel rows={systemDomains} />}
       {tab === 'brokers' && <IgnoredDomainsPanel ignored={ignored} busy={saving} onChange={changeIgnored} />}
       {tab === 'brokers' && (
         <BrokerReviewPanel

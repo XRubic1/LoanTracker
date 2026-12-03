@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { brokerKey } from '@/lib/brokerSplit';
-import { brokersToPull, domainsOfEmail, isPulled, pullSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { brokersToPull, domainsOfEmail, emailsOfPortal, isPulled, pullSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 import { checkBroker } from '@/lib/brokerKnowledge';
 import type { PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
@@ -11,6 +11,11 @@ describe('domains from the portal email field', () => {
   it('takes the business domains of every address and leaves free mail out', () => {
     expect(domainsOfEmail('billing@shiptrinity.net; ops@mail.shiptrinity.net, someone@gmail.com')).toEqual(['shiptrinity.net']);
     expect(domainsOfEmail('')).toEqual([]);
+  });
+
+  it('lists the addresses as the portal holds them', () => {
+    expect(emailsOfPortal('Billing@ShipTrinity.net; ops@shiptrinity.net, billing@shiptrinity.net notes')).toEqual(['billing@shiptrinity.net', 'ops@shiptrinity.net']);
+    expect(emailsOfPortal('')).toEqual([]);
   });
 });
 

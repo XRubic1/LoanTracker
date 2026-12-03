@@ -8,8 +8,12 @@ CREATE TABLE IF NOT EXISTS public.broker_system_domains (
   broker_name TEXT NOT NULL CHECK (char_length(broker_name) BETWEEN 1 AND 200),
   -- Empty when the portal holds no business address for the broker.
   domains TEXT[] NOT NULL DEFAULT '{}',
+  -- The addresses as the portal holds them, shown on the Brokers tab.
+  emails TEXT[] NOT NULL DEFAULT '{}',
   checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.broker_system_domains ADD COLUMN IF NOT EXISTS emails TEXT[] NOT NULL DEFAULT '{}';
 
 ALTER TABLE public.broker_system_domains ENABLE ROW LEVEL SECURITY;
 
