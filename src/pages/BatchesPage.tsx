@@ -630,7 +630,7 @@ export function BatchesPage() {
       {learnOpened && (
         <div hidden={tab !== 'learn'}>
           {accounts?.length ? (
-            <BrokerLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} />
+            <BrokerLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} onRulesTaught={refreshRules} />
           ) : (
             <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
               {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
@@ -672,7 +672,7 @@ export function BatchesPage() {
       {autoOpened && (
         <div hidden={tab !== 'auto'}>
           {accounts?.length ? (
-            <AutoLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} />
+            <AutoLearnPanel accounts={accounts} rules={rules} invoiceLengths={invoiceLengths} onLearned={refreshFacts} onRulesTaught={refreshRules} />
           ) : (
             <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
               {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}

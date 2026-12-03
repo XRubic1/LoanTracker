@@ -153,8 +153,8 @@ export function readValue(field: RuleField, text: string): { value: string; at: 
     return match ? { value: match[1].toLowerCase(), at: match.index } : null;
   }
   if (field === 'load') {
-    // A run with at least four digits that is not part of a date.
-    const match = /(?<![\w/])([A-Za-z]{0,4}-?\d{4,}[A-Za-z0-9-]*|[A-Za-z]{1,4}-\d{3,}[A-Za-z0-9-]*)(?![\w/])/.exec(text);
+    // A run with at least four digits that is not part of a date, or one that opens with a digit and letters ("8KF9413").
+    const match = /(?<![\w/])([A-Za-z]{0,4}-?\d{4,}[A-Za-z0-9-]*|[A-Za-z]{1,4}-\d{3,}[A-Za-z0-9-]*|\d{1,2}[A-Za-z]{1,3}\d{3,}[A-Za-z0-9-]*)(?![\w/])/.exec(text);
     return match ? { value: match[1], at: match.index } : null;
   }
   if (field === 'pickup' || field === 'delivery') {

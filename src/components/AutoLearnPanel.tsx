@@ -18,6 +18,8 @@ import { applyApprovals, approvalsFor } from '@/lib/autoConfirm';
 import { sightingsFrom, type Sighting } from '@/lib/brokerKnowledge';
 import { loadFacts, recordSightings } from '@/lib/brokerKnowledgeDb';
 import { recordBrokers } from '@/lib/brokerList';
+import { AutoTaughtList } from '@/components/AutoTaughtList';
+import { useAutoTeaching } from '@/hooks/useAutoTeaching';
 import { mergeCarrierBrokers, splitInvoices } from '@/lib/history';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import type { AutoApproval, PageSample } from '@/lib/learningTypes';
@@ -53,6 +55,7 @@ export function AutoLearnPanel({
   rules,
   invoiceLengths,
   onLearned,
+  onRulesTaught,
 }: {
   accounts: PortalAccount[];
   rules: RuleBook;
@@ -60,6 +63,8 @@ export function AutoLearnPanel({
   invoiceLengths: Record<string, number>;
   /** Called when a run ends, so the new findings can be loaded. */
   onLearned: () => Promise<void>;
+  /** Called when rules were taught by the run, so they are loaded. */
+  onRulesTaught?: () => Promise<void>;
 }) {
   const [accountId, setAccountId] = useState<number | ''>(accounts[0]?.id ?? '');
   const [perBroker, setPerBroker] = useState<number>(DEFAULT_PER_BROKER);
@@ -77,6 +82,7 @@ export function AutoLearnPanel({
   /** The latest of what the run reads, so a rule taught during a long run is used. */
   const latest = useRef({ rules, invoiceLengths });
   latest.current = { rules, invoiceLengths };
+  const auto = useAutoTeaching(() => latest.current.rules, onRulesTaught);
   useEffect(
     () => () => {
       stop.current = true;
@@ -104,6 +110,7 @@ export function AutoLearnPanel({
     setStopping(false);
     stop.current = false;
     setRunning(true);
+    auto.reset();
     const carrier = account.label;
     const steps: CrawlSteps<PortalInvoice, Kept> = {
       brokers: async () => {
@@ -138,6 +145,7 @@ export function AutoLearnPanel({
         const pages = markInvoicePages(result.pages, length);
         const load = invoice.poId;
         const reading = readBatchInvoice(pages, broker.name, carrier, latest.current.rules, load);
+        auto.consider({ brokerName: broker.name, invoiceKey: invoice.invoiceKey, pages, reading, portalLoad: load, billed: invoice.amount });
         return {
           viaSupabase,
           kept: {
@@ -164,6 +172,8 @@ export function AutoLearnPanel({
         await recordExtractions(learned.map((l) => l.kept.extraction)).catch(() => {});
         await recordBrokers([broker.name]).catch(() => {});
         await saveReads(learned.map((l) => ({ ...l.read, batchNo: l.kept.batchNo })));
+        // Where the portal's own figures sat on this broker's rate cons: saved as rules once enough invoices agree.
+        await auto.flush();
       },
       // Nothing is approved while brokers are still being read: a domain that looks like one broker's own may turn
       // out to be on every broker's rate cons (a shared service), which only the later brokers show.
@@ -317,6 +327,7 @@ export function AutoLearnPanel({
               </li>
             ))}
           </ul>
+          <AutoTaughtList items={auto.taught} />
         </Section>
       )}
 

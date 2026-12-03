@@ -15,6 +15,8 @@ import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf } from '@/lib/extractionRate';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { brokerKey } from '@/lib/rateConRules';
+import { AutoTaughtList } from '@/components/AutoTaughtList';
+import { useAutoTeaching } from '@/hooks/useAutoTeaching';
 
 const inputClass =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -25,6 +27,7 @@ export function BrokerLearnPanel({
   rules,
   invoiceLengths,
   onLearned,
+  onRulesTaught,
 }: {
   accounts: PortalAccount[];
   rules: RuleBook;
@@ -32,6 +35,8 @@ export function BrokerLearnPanel({
   invoiceLengths: Record<string, number>;
   /** Called when a run ends, so the new findings can be loaded. */
   onLearned: () => Promise<void>;
+  /** Called when rules were taught by the run, so they are loaded. */
+  onRulesTaught?: () => Promise<void>;
 }) {
   const [accountId, setAccountId] = useState<number | ''>(accounts[0]?.id ?? '');
   const [text, setText] = useState('');
@@ -45,6 +50,10 @@ export function BrokerLearnPanel({
   /** Invoices read from the portal's merged PDF in this run. */
   const [fromMerged, setFromMerged] = useState(0);
   const stop = useRef(false);
+  /** The latest rules, so one taught during a long run is used by the rest of it. */
+  const latestRules = useRef(rules);
+  latestRules.current = rules;
+  const auto = useAutoTeaching(() => latestRules.current, onRulesTaught);
   /** The invoices auto learn has read, per client, loaded once per run. */
   const readByAuto = useRef(new Map<number, Promise<Set<number>>>());
   const readBefore = (accountId: number): Promise<Set<number>> => {
@@ -75,6 +84,7 @@ export function BrokerLearnPanel({
     setFromMerged(0);
     stop.current = false;
     readByAuto.current.clear();
+    auto.reset();
     setNow('Starting…');
     try {
       const done = await loadLearnedBatches();
@@ -102,7 +112,8 @@ export function BrokerLearnPanel({
               return { invoiceKey, sightings: [], empty: true, extraction: extractionOf(who, null) };
             }
             const pages = markInvoicePages(result.pages, invoiceLengths[carrierKey(job.label)] ?? 1);
-            const reading = readBatchInvoice(pages, row.customer, job.label, rules, portalLoad);
+            const reading = readBatchInvoice(pages, row.customer, job.label, latestRules.current, portalLoad);
+            auto.consider({ brokerName: row.customer, invoiceKey, pages, reading, portalLoad, billed: row.amount });
             const sightings = sightingsFrom({ pages, brokerName: row.customer, carrierName: job.label, portalLoad, reading });
             // The same figures auto learn keeps, so the rate con profile and the extraction rate fill from batches too.
             // Page samples are counted once per invoice: not again when the batch is learned again, and not for an
@@ -132,6 +143,8 @@ export function BrokerLearnPanel({
           },
           save: async (job, invoices) => {
             await recordSightings(job, invoices);
+            // Where the portal's own load numbers and amounts sat: saved as rules once enough invoices agree.
+            await auto.flush();
             // Extras: if they cannot be saved the facts still are.
             for (const i of invoices) if (i.samples?.length) await recordSamples(i.samples).catch(() => {});
             await recordExtractions(invoices.flatMap((i) => (i.extraction ? [i.extraction] : []))).catch(() => {});
@@ -261,6 +274,7 @@ export function BrokerLearnPanel({
               </li>
             ))}
           </ul>
+          <AutoTaughtList items={auto.taught} />
         </Section>
       )}
     </div>
