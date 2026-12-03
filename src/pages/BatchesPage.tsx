@@ -607,7 +607,17 @@ export function BatchesPage() {
   const skippedCount = all.length - readCount - failedCount;
   const taughtDoc = teaching ? results[teaching.invoice_key] : null;
   /** One line saying how an invoice stands: what is wrong, what to check, or that it is right. */
-  const standing = (row: PortalBatchInvoiceRow): { rank: number; tone: string; label: string; why: string } => {
+  type Standing = { rank: number; tone: string; label: string; why: string };
+  const stood = new Map<number, Standing>();
+  const standing = (row: PortalBatchInvoiceRow): Standing => {
+    let known = stood.get(row.invoice_key);
+    if (!known) {
+      known = computeStanding(row);
+      stood.set(row.invoice_key, known);
+    }
+    return known;
+  };
+  const computeStanding = (row: PortalBatchInvoiceRow): Standing => {
     const check = checks[row.invoice_key];
     const result = results[row.invoice_key];
     const read = readings[row.invoice_key];

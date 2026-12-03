@@ -80,16 +80,30 @@ const PAPER_MARKS = [
   /signature\s+date/i,
   /bill\s+of\s+lading\s*(number|#|no\b)/i,
 ];
-export const isDeliveryPaper = (lines: string[]) =>
-  PAPER_MARKS.filter((m) => lines.some((line) => m.test(line))).length >= 2 ||
-  lines
-    .slice(0, 8)
-    .some(
-      (line) =>
-        line.length <= 45 &&
-        /\b(bill of lading|proof of delivery|delivery receipt|packing (list|slip)|receipt)\b/i.test(line) &&
-        !/\b(upon|of invoice|submit|send|require|must|within|and)\b/i.test(line)
-    );
+const looksLikePaper = (lines: string[]): boolean => {
+  const text = lines.join('\n');
+  return (
+    PAPER_MARKS.filter((m) => m.test(text)).length >= 2 ||
+    lines
+      .slice(0, 8)
+      .some(
+        (line) =>
+          line.length <= 45 &&
+          /\b(bill of lading|proof of delivery|delivery receipt|packing (list|slip)|receipt)\b/i.test(line) &&
+          !/\b(upon|of invoice|submit|send|require|must|within|and)\b/i.test(line)
+      )
+  );
+};
+/** Answers are kept per page: the same pages are asked about again and again while a batch is shown. */
+const paperAnswers = new WeakMap<string[], boolean>();
+export const isDeliveryPaper = (lines: string[]): boolean => {
+  let known = paperAnswers.get(lines);
+  if (known === undefined) {
+    known = looksLikePaper(lines);
+    paperAnswers.set(lines, known);
+  }
+  return known;
+};
 
 /**
  * The pages in reading order, each with its document and place in it. The portal often splits one document
@@ -140,7 +154,15 @@ function valueGroups(pages: PdfPage[]): [titled: PdfPage[], plain: PdfPage[], ot
 }
 
 /** Every rate confirmation page, the most telling first. */
-export const valuePages = (pages: PdfPage[]): PdfPage[] => valueGroups(pages).flat();
+const valueAnswers = new WeakMap<PdfPage[], PdfPage[]>();
+export const valuePages = (pages: PdfPage[]): PdfPage[] => {
+  let known = valueAnswers.get(pages);
+  if (!known) {
+    known = valueGroups(pages).flat();
+    valueAnswers.set(pages, known);
+  }
+  return known;
+};
 
 /** Pages headed as a rate confirmation, and the pages that carry on after them. */
 function titledPages(pages: PdfPage[]): PdfPage[] {
@@ -407,8 +429,9 @@ function readStops(pages: PdfPage[], carrierName: string, loose: boolean): Stop[
           blocked = 6;
         }
       }
+      const flat = own.length ? squash(line) : '';
       // The carrier's own name starts the carrier's address block, which is not a stop.
-      if (own.length && !PICKUP.test(line) && !DELIVERY.test(line) && own.some((m) => squash(line).includes(m))) {
+      if (own.length && !PICKUP.test(line) && !DELIVERY.test(line) && own.some((m) => flat.includes(m))) {
         type = null;
         blocked = 3;
         continue;
@@ -417,7 +440,7 @@ function readStops(pages: PdfPage[], carrierName: string, loose: boolean): Stop[
       // An address far below its heading probably belongs to something else.
       if (!type || (!loose && since > 10) || NOT_A_STOP.test(line)) continue;
       // A line naming the carrier is the carrier's own address.
-      if (own.some((m) => squash(line).includes(m))) continue;
+      if (own.some((m) => flat.includes(m))) continue;
       for (const match of line.matchAll(PLACE)) {
         // Drop labels and street names that run into the city.
         const city = match[1]
