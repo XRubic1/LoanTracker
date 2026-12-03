@@ -185,3 +185,10 @@ describe('itemsToLines', () => {
     ]);
   });
 });
+
+describe('a load number that opens with a digit and letters', () => {
+  it('is read from its label, as in J.B. Hunt\'s 8KF9413', () => {
+    const jb = page(2, 'Load Confirmation\nLoad Number: 8KF9413\nCarrier: 12345 Blue Road Transport LLC\nPickup\nDayton, OH 45402\nDelivery\nReno, NV 89501\nTotal | $2,200.00');
+    expect(read(jb).load).toBe('8KF9413');
+  });
+});

@@ -214,8 +214,11 @@ function findAmount(pages: PdfPage[]): { amount: number; line: string } | null {
 
 // ---- load number ----
 
-/** An identifier with at least four digits in it, such as "5551234" or "T00123456". */
-const ID = String.raw`([A-Z]{0,4}-?\d{4,}[A-Z0-9-]*|[A-Z]{1,4}-\d{3,}[A-Z0-9-]*)(?![\d/])`;
+/**
+ * An identifier with at least four digits in it, such as "5551234" or "T00123456", or one that opens with a digit
+ * and letters, such as J.B. Hunt's "8KF9413".
+ */
+const ID = String.raw`([A-Z]{0,4}-?\d{4,}[A-Z0-9-]*|[A-Z]{1,4}-\d{3,}[A-Z0-9-]*|\d{1,2}[A-Z]{1,3}\d{3,}[A-Z0-9-]*)(?![\d/])`;
 /** Most telling wording first: a "Load #" beats an order or PO number. */
 const LOAD_LABELS = [
   String.raw`\bload\s*(?:#|number|no\.?)\s*[:|]?\s*#?\s*`,

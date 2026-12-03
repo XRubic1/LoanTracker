@@ -158,7 +158,8 @@ export function extractionOf(
     ...who,
     textFound: Boolean(reading),
     amount: rateCon?.amount != null,
-    load: Boolean(rateCon?.load),
+    // Read from a label, or the portal's number was found on the pages (how the billing check reads it).
+    load: Boolean(rateCon?.load) || reading?.loadOk === true,
     pickup: Boolean(rateCon?.stops.some((s) => s.type === 'pickup')),
     delivery: Boolean(rateCon?.stops.some((s) => s.type === 'delivery')),
     // Found in a letterhead, or named on the pages or by one of their email domains: a rate con that carries only the
