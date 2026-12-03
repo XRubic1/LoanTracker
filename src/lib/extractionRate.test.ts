@@ -10,9 +10,27 @@ const reading = (rateCon: Partial<RateCon>): Reading =>
 
 describe('extractionOf', () => {
   it('counts a rate con with everything read as complete', () => {
-    const row = extractionOf(who, reading({ amount: 1200, load: 'L123456', broker: 'Quillhaul', stops: [stop('pickup'), stop('delivery')] }));
+    const row = extractionOf(
+      who,
+      reading({
+        amount: 1200,
+        load: 'L123456',
+        broker: 'Quillhaul',
+        carrier: 'Test Carrier',
+        domains: [{ domain: 'quillhaul.example', free: false, carrier: false }],
+        stops: [stop('pickup'), stop('delivery')],
+      })
+    );
     expect(row).toMatchObject({ textFound: true, amount: true, load: true, pickup: true, delivery: true, broker: true });
+    // No dates, times or reference numbers were found, and that does not matter.
+    expect(row).toMatchObject({ pickupDate: false, pickupRef: false, deliveryTime: false });
     expect(isComplete(row)).toBe(true);
+  });
+
+  it('is incomplete without the carrier or an email domain', () => {
+    const base = { amount: 1200, load: 'L1', broker: 'Quillhaul', stops: [stop('pickup'), stop('delivery')] };
+    expect(isComplete(extractionOf(who, reading({ ...base, domains: [{ domain: 'q.example', free: false, carrier: false }] })))).toBe(false);
+    expect(isComplete(extractionOf(who, reading({ ...base, carrier: 'Test Carrier' })))).toBe(false);
   });
 
   it('is incomplete when one thing is missing, and says which', () => {

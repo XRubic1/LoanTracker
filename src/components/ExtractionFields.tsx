@@ -1,10 +1,11 @@
 /** Per field: how often the reader extracted it from a rate con, which rate cons it missed, and reading those again. */
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import type { RuleBook } from '@/lib/batchReading';
 import { readBatchInvoice } from '@/lib/batchReading';
 import { loadReads } from '@/lib/autoLearnDb';
 import { EXTRACTION_DETAIL_SQL_FILE, EXTRACTION_SQL_FILE, recordExtractions } from '@/lib/extractionDb';
 import {
+  FIELDS,
   extractionOf,
   fieldStats,
   incompleteRows,
@@ -180,7 +181,8 @@ export function ExtractionFields({
         <>
           <p className="max-w-[640px] text-xs text-muted">
             {total} rate cons. A field counts as extracted when the reader found it; for pickup and delivery details, when every stop had
-            it. Scans with no text count against every field. Invoices whose documents would not download are not counted.
+            it. A rate con is read completely when it has the carrier, broker, load number, email domain, rate, and a pickup and delivery
+            place; dates, times and reference numbers are shown below but do not count. Scans with no text count against every field. Invoices whose documents would not download are not counted.
             {undetailed > 0 &&
               ` ${undetailed} were read before the details below were recorded: read them again to fill those in.`}
           </p>
@@ -195,11 +197,21 @@ export function ExtractionFields({
               </tr>
             </thead>
             <tbody>
-              {stats.map((s) => {
+              {stats.map((s, i) => {
                 const missing = missingRows(rows, s.key);
                 const again = rerunRows(rows, s.key);
+                const minor = FIELDS.find((f) => f.key === s.key)?.minor;
+                const firstMinor = minor && !FIELDS.find((f) => f.key === stats[i - 1]?.key)?.minor;
                 return (
-                  <tr key={s.key} className="border-t border-border align-top text-ink">
+                  <Fragment key={s.key}>
+                    {firstMinor && (
+                      <tr>
+                        <td colSpan={5} className="pb-1 pt-3 text-[10px] uppercase tracking-widest text-label">
+                          Minor details: not counted as missing
+                        </td>
+                      </tr>
+                    )}
+                  <tr className={`border-t border-border align-top ${minor ? 'text-muted' : 'text-ink'}`}>
                     <td className="py-1">{s.label}</td>
                     <td className="py-1 text-right tabular-nums">{s.total}</td>
                     <td className="py-1 text-right tabular-nums">{s.extracted}</td>
@@ -231,6 +243,7 @@ export function ExtractionFields({
                       </span>
                     </td>
                   </tr>
+                  </Fragment>
                 );
               })}
             </tbody>

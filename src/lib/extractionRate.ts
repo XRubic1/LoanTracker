@@ -54,8 +54,13 @@ export type FieldKey =
   | 'deliveryTime'
   | 'deliveryRef';
 
-/** `detail`: only rows recorded with the extra fields can say whether it was extracted. */
-export const FIELDS: { key: FieldKey; label: string; detail: boolean }[] = [
+/**
+ * `detail`: only rows recorded with the extra fields can say whether it was extracted.
+ * `minor`: dates, times and reference numbers. They are shown but do not count towards a rate con being read
+ * completely, nor towards what is worth reading again; what matters is the carrier, broker, load number, domain,
+ * rate and the pickup and delivery places.
+ */
+export const FIELDS: { key: FieldKey; label: string; detail: boolean; minor?: boolean }[] = [
   { key: 'textFound', label: 'Readable rate con text', detail: false },
   { key: 'amount', label: 'Rate (amount)', detail: false },
   { key: 'load', label: 'Load number', detail: false },
@@ -63,13 +68,13 @@ export const FIELDS: { key: FieldKey; label: string; detail: boolean }[] = [
   { key: 'carrier', label: 'Carrier name', detail: true },
   { key: 'domains', label: 'Email domains', detail: true },
   { key: 'pickup', label: 'Pickup', detail: false },
-  { key: 'pickupDate', label: 'Pickup date', detail: true },
-  { key: 'pickupTime', label: 'Pickup time', detail: true },
-  { key: 'pickupRef', label: 'Pickup reference #', detail: true },
   { key: 'delivery', label: 'Delivery', detail: false },
-  { key: 'deliveryDate', label: 'Delivery date', detail: true },
-  { key: 'deliveryTime', label: 'Delivery time', detail: true },
-  { key: 'deliveryRef', label: 'Delivery reference #', detail: true },
+  { key: 'pickupDate', label: 'Pickup date', detail: true, minor: true },
+  { key: 'pickupTime', label: 'Pickup time', detail: true, minor: true },
+  { key: 'pickupRef', label: 'Pickup reference #', detail: true, minor: true },
+  { key: 'deliveryDate', label: 'Delivery date', detail: true, minor: true },
+  { key: 'deliveryTime', label: 'Delivery time', detail: true, minor: true },
+  { key: 'deliveryRef', label: 'Delivery reference #', detail: true, minor: true },
 ];
 
 const needsDetail = (key: FieldKey) => FIELDS.find((f) => f.key === key)?.detail ?? false;
@@ -105,7 +110,7 @@ export const rerunRows = <T extends ExtractionRow>(rows: T[], key: FieldKey): T[
 
 /** The rate cons with anything missing or never recorded. */
 export const incompleteRows = <T extends ExtractionRow>(rows: T[]): T[] =>
-  rows.filter((r) => FIELDS.some((f) => rerunRows([r], f.key).length > 0));
+  rows.filter((r) => FIELDS.some((f) => !f.minor && rerunRows([r], f.key).length > 0));
 
 export const rowId = (r: Pick<ExtractionRow, 'accountId' | 'invoiceKey'>) => `${r.accountId}:${r.invoiceKey}`;
 
@@ -118,9 +123,21 @@ export function replaceRows<T extends ExtractionRow>(rows: T[], fresh: Map<strin
   });
 }
 
-/** Whether the reader got the amount, the load number, a pickup and a delivery: what a billing check needs. */
-export const isComplete = (row: Pick<ExtractionRow, 'textFound' | 'amount' | 'load' | 'pickup' | 'delivery'>) =>
-  row.textFound && row.amount && row.load && row.pickup && row.delivery;
+/**
+ * Whether the reader got what matters: the rate, load number, broker, a pickup and a delivery, and, for rows that
+ * recorded them, the carrier and an email domain. Dates, times and reference numbers are not needed.
+ */
+export const isComplete = (
+  row: Pick<ExtractionRow, 'textFound' | 'amount' | 'load' | 'pickup' | 'delivery' | 'broker'> &
+    Partial<Pick<ExtractionRow, 'carrier' | 'domains' | 'detailed'>>
+) =>
+  row.textFound &&
+  row.amount &&
+  row.load &&
+  row.broker &&
+  row.pickup &&
+  row.delivery &&
+  (!row.detailed || (Boolean(row.carrier) && Boolean(row.domains)));
 
 /**
  * What was extracted from one invoice's documents. `reading` is null when no rate confirmation text was found.
