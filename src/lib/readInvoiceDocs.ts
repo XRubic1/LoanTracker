@@ -58,12 +58,20 @@ async function readScans(read: { lines: string[] }[], blob: Blob, budget: { left
   }
 }
 
+/** Where an invoice's time went, in milliseconds. */
+export interface ReadTimes {
+  files: number;
+  text: number;
+  scans: number;
+}
+
 /** Read the text of one invoice's PDF documents. Only the PDFs need their bytes. */
 async function readFiles(
   files: { file_name: string; blob: Blob | null }[],
   logos: boolean,
   keepScans: boolean,
-  ocr: boolean
+  ocr: boolean,
+  times?: ReadTimes
 ): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
@@ -75,8 +83,14 @@ async function readFiles(
   for (const file of pdfs) {
     try {
       if (!file.blob) throw new Error('Not downloaded');
+      const began = performance.now();
       const read = await pdfPageText(await bytesOf(file.blob));
-      if (ocr) await readScans(read, file.blob, budget);
+      if (times) times.text += performance.now() - began;
+      if (ocr) {
+        const scanning = performance.now();
+        await readScans(read, file.blob, budget);
+        if (times) times.scans += performance.now() - scanning;
+      }
       read.forEach((p, index) => pages.push({ file: file.file_name, page: index + 1, ...p }));
     } catch {
       unreadable += 1;
@@ -113,15 +127,18 @@ export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
   { logos = false, keepScans = logos, reuse = false, ocr = false }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean } = {}
-): Promise<{ result: InvoiceRead; viaSupabase: boolean }> {
+): Promise<{ result: InvoiceRead; viaSupabase: boolean; times: ReadTimes }> {
   let viaSupabase = false;
+  const times: ReadTimes = { files: 0, text: 0, scans: 0 };
   try {
+    const fetching = performance.now();
     const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
+    times.files = performance.now() - fetching;
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    const result = await readFiles(files, logos, keepScans, ocr);
-    return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase };
+    const result = await readFiles(files, logos, keepScans, ocr, times);
+    return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase, times };
   } catch (err) {
-    return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase };
+    return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase, times };
   }
 }
 
@@ -134,7 +151,7 @@ export async function readPortalInvoice(
   accountId: number,
   row: PortalBatchInvoiceRow,
   { logos = false, keepScans = logos, ocr = false }: { logos?: boolean; keepScans?: boolean; ocr?: boolean } = {}
-): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean }> {
+): Promise<{ result: InvoiceRead; portalLoad: string; loadFailed: boolean; viaSupabase: boolean; times: ReadTimes }> {
   let loadFailed = false;
   const portalLoad = searchPortalInvoices({ accountId, invoice: row.invoice_no })
     .then(({ invoices }) => invoices.find((m) => m.invoiceKey === row.invoice_key)?.poId ?? '')
@@ -142,6 +159,6 @@ export async function readPortalInvoice(
       loadFailed = true;
       return '';
     });
-  const { result, viaSupabase } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans, ocr });
-  return { result, portalLoad: await portalLoad, loadFailed, viaSupabase };
+  const { result, viaSupabase, times } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans, ocr });
+  return { result, portalLoad: await portalLoad, loadFailed, viaSupabase, times };
 }

@@ -235,7 +235,9 @@ export function BatchesPage() {
   const [aiFound, setAiFound] = useState<Record<number, AiFound>>({});
   const [aiChecked, setAiChecked] = useState<Record<number, Verified>>({});
   const [aiStops, setAiStops] = useState<Record<number, StopsReview>>({});
-  const [aiBusy, setAiBusy] = useState<{ done: number; total: number } | null>(null);
+  /** Where the last invoice's time went, shown while reading. */
+  const [readTime, setReadTime] = useState('');
+  const [aiBusy,setAiBusy] = useState<{ done: number; total: number } | null>(null);
   /** Invoices the AI has been asked about this visit, and what they cost. */
   const [aiSpend, setAiSpend] = useState({ invoices: 0, dollars: 0, unpriced: 0 });
   const [aiError, setAiError] = useState<string | null>(null);
@@ -387,7 +389,8 @@ export function BatchesPage() {
       const worker = async () => {
         while (mine === run.current && cursor < found.invoices.length) {
           const row = found.invoices[cursor++];
-          const { result, portalLoad: load } = await readPortalInvoice(account.id, row, { keepScans: true, ocr });
+          const { result, portalLoad: load, times } = await readPortalInvoice(account.id, row, { keepScans: true, ocr });
+          setReadTime(`Last invoice: files ${(times.files / 1000).toFixed(1)}s · text ${(times.text / 1000).toFixed(1)}s${ocr ? ` · scans ${(times.scans / 1000).toFixed(1)}s` : ''}`);
           if (mine !== run.current) return;
           setLoads((current) => ({ ...current, [row.invoice_key]: load }));
           setResults((current) => ({ ...current, [row.invoice_key]: result }));
@@ -964,6 +967,7 @@ export function BatchesPage() {
             <span className="tabular-nums">
               Reading {progress.done} of {progress.total}…
             </span>
+            {readTime && <span className="text-xs text-muted">{readTime}</span>}
             <div
               className="progress-track"
               role="progressbar"
