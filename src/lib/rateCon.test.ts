@@ -150,6 +150,13 @@ describe('stop headings', () => {
     expect(kinds('SO 5', 'Reno, NV 89501')).toEqual(['delivery Reno, NV']);
   });
 
+  it('reads a city set apart from its state by a wide gap', () => {
+    expect(kinds('PU 1', 'Name: SRS Building', 'HUMBLE | TX | 77338', 'SO 2', 'SAN DIEGO | CA 92121')).toEqual([
+      'pickup Humble, TX',
+      'delivery San Diego, CA',
+    ]);
+  });
+
   it('does not take the word "Del" in a city for a heading', () => {
     expect(kinds('Shipper', 'Del Rio, TX 78840')).toEqual(['pickup Del Rio, TX']);
   });

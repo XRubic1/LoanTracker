@@ -332,7 +332,7 @@ function findDomains(pages: PdfPage[], carrierName: string): EmailDomain[] {
 
 const STATES =
   'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
-const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,\\s*(${STATES})\\b\\.?(?:\\s+(\\d{5}))?`, 'g');
+const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*[,|]\\s*(${STATES})\\b\\.?(?:\\s+(\\d{5}))?`, 'g');
 const PICKUP = /\b(shipper|pick\s*-?\s*up|origin|load\s+at)\b|^\s*\d+\s+pick\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b|(?<![\w,])PU\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
 const DELIVERY = /\b(consignee|receiver|delivery|deliver to|destination|drop\s*off|consignment)\b|^\s*\d+\s+drop\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b|\bdeliver\s*:|(?<![\w,])DEL\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
 /** Headings after which an address no longer belongs to a stop. */

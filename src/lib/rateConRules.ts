@@ -132,7 +132,7 @@ const EMAIL_DOMAIN = /@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/;
 
 const STATES =
   'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
-const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,?\\s+\\b(${STATES})\\b\\.?(?:\\s+(\\d{5}))?|([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,\\s*(${STATES})\\b`, 'i');
+const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*[,|]?\\s+\\b(${STATES})\\b\\.?(?:\\s+(\\d{5}))?|([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*,\\s*(${STATES})\\b`, 'i');
 const MONEY = /(?:\$|USD)?\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?!\d)/i;
 
 const capitalise = (text: string) =>

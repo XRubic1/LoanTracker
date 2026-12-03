@@ -50,7 +50,8 @@ export function placedToSegments(
     line.parts.push(piece);
   }
   const segments: Segment[] = [];
-  for (const line of lines.sort((a, b) => a.y - b.y)) {
+  const sorted = lines.sort((a, b) => a.y - b.y);
+  for (const line of sorted) {
     let run: { text: string; x: number; end: number; height: number } | null = null;
     const close = () => {
       if (!run) return;
@@ -74,7 +75,46 @@ export function placedToSegments(
     }
     close();
   }
-  return segments;
+  return joinSplitPlaces(segments);
+}
+
+const STATE_CODES =
+  'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
+/** "TX 77338" or "TX": a state, with its zip when there is one. */
+const STATE_ZIP = new RegExp(`^(?:${STATE_CODES})\\.?(?:[\\s,]+(\\d{5})(?:-\\d{4})?)?$`);
+const CITY_ONLY = /^[A-Za-z][A-Za-z.'\- ]{1,28}$/;
+
+/**
+ * A city and its state and zip are often set in columns, with a wide gap that splits them into two runs
+ * ("HUMBLE", then "TX  77338"). Where a city is followed on the same row by a state, they are one run again,
+ * written "City, ST zip". Runs are only joined when close enough to be one address line.
+ */
+export function joinSplitPlaces(segments: Segment[]): Segment[] {
+  const taken = new Set<Segment>();
+  const out: Segment[] = [];
+  for (const left of segments) {
+    if (taken.has(left)) continue;
+    if (CITY_ONLY.test(left.text.trim())) {
+      const right = segments
+        .filter((s) => s !== left && !taken.has(s) && Math.abs(s.y - left.y) < left.h * 0.7 && s.x >= left.x + left.w - 0.005)
+        .sort((a, b) => a.x - b.x)[0];
+      const match = right && STATE_ZIP.exec(right.text.trim());
+      // With a zip a wider gap is fine; a state alone has to sit close.
+      if (right && match && right.x - (left.x + left.w) <= (match[1] ? 0.2 : 0.08)) {
+        taken.add(right);
+        out.push({
+          text: `${left.text.trim()}, ${right.text.trim().replace(/\s+/g, ' ')}`,
+          x: left.x,
+          y: Math.min(left.y, right.y),
+          w: right.x + right.w - left.x,
+          h: Math.max(left.h, right.h),
+        });
+        continue;
+      }
+    }
+    out.push(left);
+  }
+  return out;
 }
 
 export interface PdfPageText {

@@ -9,7 +9,7 @@ import { parseDates, parseReferences, parseTime } from '@/lib/stopTimes';
 const STATES =
   'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
 /** State codes are matched in capitals, so ordinary words such as "in" or "or" are not taken for them. */
-const CITY_LINE = new RegExp(`[A-Za-z.]\\s*,\\s*(?:${STATES})\\b|\\b(?:${STATES})\\.?\\s+\\d{5}\\b`);
+const CITY_LINE = new RegExp(`[A-Za-z.]\\s*[,|]\\s*(?:${STATES})\\b|\\b(?:${STATES})\\.?\\s+\\d{5}\\b`);
 
 /** Whether a line ends an address: "City, ST" or "City ST 12345". */
 export const isCityLine = (text: string) => CITY_LINE.test(text);
