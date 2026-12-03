@@ -215,6 +215,7 @@ describe('stops without headings', () => {
       'Rate Confirmation',
       'Order 55 for Blue Road',
       'Please follow the terms',
+      'Thank you for hauling',
       'Dayton, OH 45402 on 01/02',
       'Dallas, TX 75201 on 01/04',
       'Remit payment to',
@@ -227,5 +228,31 @@ describe('stops without headings', () => {
     const bol = pg(['Seal Number: 123', 'Shipper Signature Date: 01/02', 'Dayton, OH 45402', 'Dallas, TX 75201']);
     expect(isDeliveryPaper(bol.lines)).toBe(true);
     expect(extractRateCon([invoice, bol], 'Blue Road Transport LLC')?.stops ?? []).toEqual([]);
+  });
+});
+
+describe('stops on a rate con with carrier and billing addresses', () => {
+  it('keeps the carrier, billing and ship-to addresses out of the pickups', () => {
+    const rc = page(
+      2,
+      [
+        'Acme Brokerage LLC | Rate Confirmation',
+        'Order 4411',
+        'Carrier: Kanone LLC',
+        '1420 Renaissance Dr Ste 306',
+        'Park Ridge, IL 60068',
+        'PU 1 Amylu Foods',
+        '1400 W 44th St',
+        'Chicago, IL 60609',
+        'FREIGHT BILL ADDRESS',
+        '9066 State Highway W',
+        'Cassville, MO 65625',
+        'SHIP TO: 8541 Poulty Direct',
+        '3016 Grand Ave',
+        'Fort Smith, AR 72901',
+      ].join('\n')
+    );
+    const stops = extractRateCon([invoice, rc], 'Kanone LLC')?.stops ?? [];
+    expect(stops.map((s) => `${s.type} ${s.place}`)).toEqual(['pickup Chicago, IL', 'delivery Fort Smith, AR']);
   });
 });
