@@ -34,7 +34,7 @@ import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type Kno
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
 import { companyMentioned, isDeliveryPaper, valuePages } from '@/lib/rateCon';
-import { askAi, askVerify, checkAnswer, checkVerified, costOf, disputedFields, withVerified, type BilledFacts, type Verified, wantedFields, withAi, type AiFound } from '@/lib/rateConAi';
+import { askAi, askVerify, checkAnswer, checkVerified, costOf, reviewStops, withStopsReview, type StopsReview, disputedFields, withVerified, type BilledFacts, type Verified, wantedFields, withAi, type AiFound } from '@/lib/rateConAi';
 import {
   carrierKey,
   loadInvoiceLengths,
@@ -234,6 +234,7 @@ export function BatchesPage() {
   /** What the AI filled in per invoice (after checking), and how its run is going. */
   const [aiFound, setAiFound] = useState<Record<number, AiFound>>({});
   const [aiChecked, setAiChecked] = useState<Record<number, Verified>>({});
+  const [aiStops, setAiStops] = useState<Record<number, StopsReview>>({});
   const [aiBusy, setAiBusy] = useState<{ done: number; total: number } | null>(null);
   /** Invoices the AI has been asked about this visit, and what they cost. */
   const [aiSpend, setAiSpend] = useState({ invoices: 0, dollars: 0, unpriced: 0 });
@@ -524,10 +525,10 @@ export function BatchesPage() {
     const out: Record<number, Reading> = {};
     for (const row of invoices ?? []) {
       const reading = textReadings[row.invoice_key];
-      if (reading) out[row.invoice_key] = withVerified(withAi(withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer), aiFound[row.invoice_key]), aiChecked[row.invoice_key], billedFor(row));
+      if (reading) out[row.invoice_key] = withStopsReview(withVerified(withAi(withLogos(reading, logosSeen[row.invoice_key] ?? [], row.customer), aiFound[row.invoice_key]), aiChecked[row.invoice_key], billedFor(row)), aiStops[row.invoice_key]);
     }
     return out;
-  }, [invoices, textReadings, logosSeen, aiFound, aiChecked, loads, carrierName]);
+  }, [invoices, textReadings, logosSeen, aiFound, aiChecked, aiStops, loads, carrierName]);
   /** Each read invoice's broker, checked against what has been learned. */
   /** Each read invoice's rate con set against its bill of lading. */
   const paperwork = useMemo(() => {
@@ -619,12 +620,13 @@ export function BatchesPage() {
       ...(read.rateCon.stops.some((s) => s.type === 'pickup') ? [] : ['pickup']),
       ...(read.rateCon.stops.some((s) => s.type === 'delivery') ? [] : ['delivery']),
     ];
-    const doubt = doubtfulStops(read.rateCon.stops);
+    // Places the AI quoted from the pages have no facility details, which is not a doubt about them.
+    const doubt = doubtfulStops(read.rateCon.stops).filter((d) => !(read.ai?.includes('stops corrected') && d.startsWith('no name')));
     if (check.status === 'mismatch') return { rank: 0, tone: 'text-red', label: 'Wrong', why: [...(read.aiChecked?.length ? [`AI confirmed: ${read.aiChecked.join(', ')}`] : []), ...check.problems, ...(doubt.length ? [`Stops look wrong: ${doubt.join(', ')}`] : [])].join(' · ') };
     const missing = [...check.unverified, ...stops];
     if (missing.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: [`Not found: ${missing.join(', ')}`, ...(doubt.length ? [`Stops look wrong: ${doubt.join(', ')}`] : [])].join(' · ') };
     if (doubt.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: `Stops look wrong: ${doubt.join(', ')}` };
-    return { rank: 4, tone: 'text-green', label: 'Correct', why: [read.ai?.length ? `AI filled: ${read.ai.join(', ')}` : '', read.aiChecked?.length ? `AI confirmed: ${read.aiChecked.join(', ')}` : ''].filter(Boolean).join(' · ') };
+    return { rank: 4, tone: 'text-green', label: 'Correct', why: [read.ai?.length ? `AI: ${read.ai.join(', ')}` : '', read.aiChecked?.length ? `AI confirmed: ${read.aiChecked.join(', ')}` : ''].filter(Boolean).join(' · ') };
   };
   const shownRows = (invoices ?? [])
     .filter((row) => {
@@ -697,6 +699,37 @@ export function BatchesPage() {
         const cost = usage ? costOf(usage) : null;
         setAiSpend((c) => ({ invoices: c.invoices + 1, dollars: c.dollars + (cost ?? 0), unpriced: c.unpriced + (cost == null ? 1 : 0) }));
         setAiChecked((current) => ({ ...current, [row.invoice_key]: checkVerified(fields, pageText.join('\n'), billed, want) }));
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : 'The AI check failed.');
+        break;
+      }
+      setAiBusy({ done: index + 1, total: todo.length });
+    }
+    setAiBusy(null);
+  };
+  /** Invoices whose pickups and deliveries look doubtful, not yet checked by the AI. */
+  const stopsTodo = (invoices ?? []).filter((row) => {
+    const reading = textReadings[row.invoice_key];
+    if (!reading || aiStops[row.invoice_key] !== undefined) return false;
+    const { stops } = reading.rateCon;
+    return doubtfulStops(stops).length > 0 || !stops.some((s) => s.type === 'pickup') || !stops.some((s) => s.type === 'delivery');
+  });
+  const runStops = async () => {
+    const todo = stopsTodo.slice(0, MOST_AI_PER_RUN);
+    setAiError(null);
+    setAiBusy({ done: 0, total: todo.length });
+    const stamp = run.current;
+    for (const [index, row] of todo.entries()) {
+      const result = results[row.invoice_key];
+      const reading = textReadings[row.invoice_key];
+      if (result?.kind !== 'doc' || !reading || stamp !== run.current) continue;
+      const pageText = valuePages(result.pages).filter((p) => !isDeliveryPaper(p.lines)).map((p) => p.lines.join('\n'));
+      try {
+        const { fields, usage } = await askAi(pageText, ['pickup', 'delivery']);
+        const cost = usage ? costOf(usage) : null;
+        setAiSpend((c) => ({ invoices: c.invoices + 1, dollars: c.dollars + (cost ?? 0), unpriced: c.unpriced + (cost == null ? 1 : 0) }));
+        const found = checkAnswer(fields, pageText.join('\n'), ['pickup', 'delivery']);
+        setAiStops((current) => ({ ...current, [row.invoice_key]: reviewStops(reading.rateCon.stops, found) }));
       } catch (err) {
         setAiError(err instanceof Error ? err.message : 'The AI check failed.');
         break;
@@ -1056,6 +1089,16 @@ export function BatchesPage() {
                   className="border border-accent px-2.5 py-1 text-accent"
                 >
                   {`Check ${Math.min(verifyTodo.length, MOST_AI_PER_RUN)} Wrong with AI`}
+                </button>
+              )}
+              {stopsTodo.length > 0 && !aiBusy && (
+                <button
+                  type="button"
+                  onClick={() => void runStops()}
+                  title="Asks the AI to read the pickups and deliveries on invoices whose stops look doubtful, and compares them with what the system read. Only places quoted from the pages are kept."
+                  className="border border-accent px-2.5 py-1 text-accent"
+                >
+                  {`Check ${Math.min(stopsTodo.length, MOST_AI_PER_RUN)} stops with AI`}
                 </button>
               )}
               {aiSpend.invoices > 0 && (

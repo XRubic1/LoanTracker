@@ -219,3 +219,30 @@ export async function askVerify(pages: string[], billed: BilledFacts, want: Veri
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');
   return { fields: payload?.fields ?? {}, usage: payload?.usage ?? null };
 }
+
+// ---- checking the pickups and deliveries ----
+
+/** What the AI made of the stops the reader found. */
+export type StopsReview = { verdict: 'same' } | { verdict: 'fixed'; stops: Stop[] } | { verdict: 'unsure' };
+
+const stopKey = (s: Pick<Stop, 'type' | 'place'>) => `${s.type} ${s.place.toLowerCase()}`;
+
+/** Sets the stops the reader found against the AI's own (quoted) list. */
+export function reviewStops(read: Stop[], found: AiFound): StopsReview {
+  const mine = found.stops;
+  // An answer without both a pickup and a delivery is not trusted over the reader's.
+  if (!mine.some((s) => s.type === 'pickup') || !mine.some((s) => s.type === 'delivery')) return { verdict: 'unsure' };
+  const a = new Set(read.map(stopKey));
+  const b = new Set(mine.map(stopKey));
+  if (a.size === b.size && [...a].every((k) => b.has(k))) return { verdict: 'same' };
+  // The reader's facility names and dates are kept for the places the AI agrees on.
+  const stops = mine.map((s) => read.find((r) => stopKey(r) === stopKey(s)) ?? s);
+  return { verdict: 'fixed', stops: stops.sort((x, y) => Number(x.type === 'delivery') - Number(y.type === 'delivery')) };
+}
+
+/** The reading with the AI's review of its stops. */
+export function withStopsReview(reading: Reading, review: StopsReview | undefined): Reading {
+  if (!review || review.verdict === 'unsure') return reading;
+  if (review.verdict === 'same') return { ...reading, aiChecked: [...(reading.aiChecked ?? []), 'stops'] };
+  return { ...reading, rateCon: { ...reading.rateCon, stops: review.stops }, ai: [...(reading.ai ?? []), 'stops corrected'] };
+}

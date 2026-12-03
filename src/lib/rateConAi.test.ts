@@ -62,3 +62,18 @@ describe('checkVerified', () => {
     expect(ok).toEqual({});
   });
 });
+
+import { reviewStops } from '@/lib/rateConAi';
+describe('reviewStops', () => {
+  const s = (type: 'pickup' | 'delivery', place: string) => ({ type, place, zip: '' });
+  it('agrees when the lists are the same', () => {
+    expect(reviewStops([s('pickup', 'A, OH'), s('delivery', 'B, TX')], { stops: [s('delivery', 'B, TX'), s('pickup', 'A, OH')] }).verdict).toBe('same');
+  });
+  it('corrects the reader with the AI list when both kinds are there', () => {
+    const r = reviewStops([s('pickup', 'A, OH'), s('pickup', 'X, IL'), s('pickup', 'C, MO')], { stops: [s('pickup', 'A, OH'), s('delivery', 'B, TX')] });
+    expect(r).toEqual({ verdict: 'fixed', stops: [s('pickup', 'A, OH'), s('delivery', 'B, TX')] });
+  });
+  it('does not trust an answer without a pickup and a delivery', () => {
+    expect(reviewStops([s('pickup', 'A, OH')], { stops: [s('pickup', 'A, OH')] }).verdict).toBe('unsure');
+  });
+});
