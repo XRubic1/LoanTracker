@@ -351,7 +351,7 @@ const STATES =
   'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|AB|BC|MB|NB|NL|NS|ON|PE|QC|SK';
 const PLACE = new RegExp(`([A-Za-z][A-Za-z.'\\- ]{1,28}?)\\s*[,|]\\s*(${STATES})\\b\\.?(?:\\s+(\\d{5}))?`, 'g');
 const PICKUP = /\b(shipper|ship\s*from|pick\s*-?\s*up|origin|load\s+at)\b|^\s*\d+\s+pick\b|\bpick\s*#?\s*\d\b|\bPU\s*\d\b|(?<![\w,])PU\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
-const DELIVERY = /\b(consignee|ship\s*to|receiver|delivery|deliver to|destination|drop\s*off|consignment)\b|^\s*\d+\s+drop\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b|\bdeliver\s*:|(?<![\w,])DEL\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
+const DELIVERY = /\b(consignee|ship\s*to|receiver|delivery|deliver to|destination|drop\s*off|consignment)\b|^\s*\d+\s+drop\b|\bdrop\s*#?\s*\d\b|\bSO\s*\d\b|^\s*SO\s*(?:\||$)|\bdeliver\s*:|(?<![\w,])DEL\b(?:\s*#?\d+)?\s*(?:[:|]|-\s|$)/i;
 /** Headings after which an address no longer belongs to a stop. */
 const OTHER = /\b(bill(ing)?\s*to|freight\s*bill|bill\s*address|remit|payment|invoic|overnight|rate details|carrier information|terms and conditions)\b/i;
 /** Office addresses (the broker's own, or where to send bills), not stops. */
@@ -437,7 +437,28 @@ function readStops(pages: PdfPage[], carrierName: string, loose: boolean): Stop[
       }
     }
   }
-  return balanceStops(stops);
+  return balanceStops(tidyStops(stops));
+}
+
+/**
+ * A place is one stop: it is not both a pickup and a delivery (the first reading stands), and a city that is only
+ * the tail of another stop's city in the same state ("Nooka" in "Minooka") is a cut-off copy of it.
+ */
+export function tidyStops(stops: Stop[]): Stop[] {
+  const split = (place: string) => {
+    const at = place.lastIndexOf(',');
+    return { city: place.slice(0, at).trim().toLowerCase(), state: place.slice(at + 1).trim() };
+  };
+  return stops.filter((stop, index) => {
+    const mine = split(stop.place);
+    return !stops.some((other, at) => {
+      if (at === index) return false;
+      const theirs = split(other.place);
+      if (theirs.state !== mine.state) return false;
+      if (theirs.city === mine.city) return at < index;
+      return theirs.city.length > mine.city.length && theirs.city.endsWith(mine.city) && /[a-z]/.test(theirs.city[theirs.city.length - mine.city.length - 1] ?? '');
+    });
+  });
 }
 
 function findStops(pages: PdfPage[], carrierName = '', allowLoose = true): Stop[] {

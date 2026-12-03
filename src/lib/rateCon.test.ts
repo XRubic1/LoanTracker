@@ -256,3 +256,40 @@ describe('stops on a rate con with carrier and billing addresses', () => {
     expect(stops.map((s) => `${s.type} ${s.place}`)).toEqual(['pickup Chicago, IL', 'delivery Fort Smith, AR']);
   });
 });
+
+import { tidyStops } from '@/lib/rateCon';
+describe('tidyStops', () => {
+  const s = (type: 'pickup' | 'delivery', place: string) => ({ type, place, zip: '' });
+  it('keeps a place as one stop and drops a cut-off copy of a city', () => {
+    const out = tidyStops([s('pickup', 'Minooka, IL'), s('pickup', 'Nooka, IL'), s('delivery', 'Minooka, IL'), s('delivery', 'Norfolk, VA')]);
+    expect(out.map((x) => `${x.type} ${x.place}`)).toEqual(['pickup Minooka, IL', 'delivery Norfolk, VA']);
+  });
+  it('keeps cities that merely end the same way after a space', () => {
+    expect(tidyStops([s('pickup', 'Salt Lake City, UT'), s('delivery', 'Lake City, UT')])).toHaveLength(2);
+  });
+});
+
+describe('a stops table with PU and SO rows', () => {
+  it('reads the PU row as the pickup and every SO row as a delivery', () => {
+    const rc = page(
+      2,
+      [
+        'RXO | Carrier Rate Confirmation',
+        'Order 24780299',
+        'Carrier: Runforest Inc',
+        'Type | Scheduled Arrival | Name and Address',
+        'PU | Arrival 11/27/26 | US COLD STORAGE MINOOKA 601 TWIN RAIL DR Minooka, IL 60447',
+        'SO | Arrival 11/29/26 | WALMART DC 7016 10695 JAMES MADISON HWY Gordonsville, VA 22942',
+        'SO | Arrival 11/30/26 | VIRGINIA HERITAGE FOODS 9975 LICKINGHOLE RD Ashland, VA 23005',
+        'SO | Arrival 11/30/26 | MDV 1133 KINGWOOD AVE Norfolk, VA 23502',
+      ].join('\n')
+    );
+    const stops = extractRateCon([invoice, rc], 'Runforest Inc')?.stops ?? [];
+    expect(stops.map((x) => `${x.type} ${x.place}`)).toEqual([
+      'pickup Minooka, IL',
+      'delivery Gordonsville, VA',
+      'delivery Ashland, VA',
+      'delivery Norfolk, VA',
+    ]);
+  });
+});
