@@ -15,10 +15,10 @@ export interface OcrWord {
 
 /** Words below this confidence are noise from stamps, lines and specks. */
 const MIN_CONFIDENCE = 40;
-/** Longest side of a page drawn for recognition, in pixels: about 150 DPI on Letter paper. */
-const LONG_SIDE = 1800;
+/** Longest side of a page drawn for recognition, in pixels: about 130 DPI on Letter paper. */
+const LONG_SIDE = 1500;
 /** Scanned pages read per invoice; a scanned packet beyond this is left as pictures. */
-export const MAX_OCR_PAGES = 8;
+export const MAX_OCR_PAGES = 4;
 
 /** Recognised words placed on the page, as lines and runs in PDF points like pdf.js gives. */
 export function wordsToPage(words: OcrWord[], pixelsPerPoint: number, widthPt: number, heightPt: number): PdfPageText {

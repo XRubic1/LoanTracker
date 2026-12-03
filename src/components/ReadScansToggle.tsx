@@ -7,7 +7,7 @@ export function ReadScansToggle({ disabled, className = '' }: { disabled?: boole
   return (
     <label
       className={`flex items-center gap-1.5 text-xs text-muted ${className}`}
-      title="Reads scanned pages (BOLs, delivery papers) by text recognition. Slower: a few seconds per scanned page, up to 8 per invoice."
+      title="Reads scanned pages (BOLs, delivery papers) by text recognition. Slower: a few seconds per scanned page, up to 4 per invoice; leave it off when only the rate cons matter."
     >
       <input
         type="checkbox"
