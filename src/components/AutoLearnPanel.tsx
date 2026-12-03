@@ -144,7 +144,7 @@ export function AutoLearnPanel({
         }
         const pages = markInvoicePages(result.pages, length);
         const load = invoice.poId;
-        const reading = readBatchInvoice(pages, broker.name, carrier, latest.current.rules, load);
+        const reading = readBatchInvoice(pages, broker.name, carrier, latest.current.rules, load, invoice.amount);
         auto.consider({ brokerName: broker.name, invoiceKey: invoice.invoiceKey, pages, reading, portalLoad: load, billed: invoice.amount });
         return {
           viaSupabase,

@@ -112,7 +112,7 @@ export function BrokerLearnPanel({
               return { invoiceKey, sightings: [], empty: true, extraction: extractionOf(who, null) };
             }
             const pages = markInvoicePages(result.pages, invoiceLengths[carrierKey(job.label)] ?? 1);
-            const reading = readBatchInvoice(pages, row.customer, job.label, latestRules.current, portalLoad);
+            const reading = readBatchInvoice(pages, row.customer, job.label, latestRules.current, portalLoad, row.amount);
             auto.consider({ brokerName: row.customer, invoiceKey, pages, reading, portalLoad, billed: row.amount });
             const sightings = sightingsFrom({ pages, brokerName: row.customer, carrierName: job.label, portalLoad, reading });
             // The same figures auto learn keeps, so the rate con profile and the extraction rate fill from batches too.

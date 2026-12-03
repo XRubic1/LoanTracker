@@ -157,7 +157,7 @@ export function extractionOf(
   return {
     ...who,
     textFound: Boolean(reading),
-    amount: rateCon?.amount != null,
+    amount: rateCon?.amount != null || reading?.amountOk === true,
     // Read from a label, or the portal's number was found on the pages (how the billing check reads it).
     load: Boolean(rateCon?.load) || reading?.loadOk === true,
     pickup: Boolean(rateCon?.stops.some((s) => s.type === 'pickup')),

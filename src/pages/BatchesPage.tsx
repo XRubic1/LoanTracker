@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/Badge';
 import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { AutoLearnPanel } from '@/components/AutoLearnPanel';
@@ -180,6 +180,8 @@ const STRIPE: Record<BillingCheck['status'], string> = {
   unverified: 'shadow-[inset_3px_0_0_var(--color-yellow)]',
 };
 
+const check_stripe = (check: BillingCheck | undefined) => (check ? STRIPE[check.status] : '');
+
 /** Test page: read the rate confirmations of a client's batch and compare them with the portal. */
 export function BatchesPage() {
   const [accounts, setAccounts] = useState<PortalAccount[] | null>(null);
@@ -222,6 +224,12 @@ export function BatchesPage() {
   /** The separate window it is shown in; null when the browser blocked it. */
   const [teachWindow, setTeachWindow] = useState<Window | null>(null);
   const [tab, setTab] = useState<Tab>('check');
+  /** How the invoice list is ordered and narrowed, and which rows are open to show their details. */
+  const [sortKey, setSortKey] = useState<'status' | 'invoice' | 'amount' | 'broker'>('status');
+  const [sortDesc, setSortDesc] = useState(false);
+  const [filter, setFilter] = useState<'all' | 'problems' | 'verify' | 'correct'>('all');
+  const [search, setSearch] = useState('');
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
   /** The learn tab stays in place once opened, so a long run carries on behind the other tabs. */
   const [learnOpened, setLearnOpened] = useState(false);
   const [historyOpened, setHistoryOpened] = useState(false);
@@ -495,7 +503,7 @@ export function BatchesPage() {
       if (result?.kind !== 'doc') continue;
       const load = loads[row.invoice_key];
       const reading = memoFor(readingMemo.current, row.invoice_key, [result, row.customer, carrierName, rules, load], () =>
-        readBatchInvoice(result.pages, row.customer, carrierName, rules, load)
+        readBatchInvoice(result.pages, row.customer, carrierName, rules, load, row.amount)
       );
       if (reading) out[row.invoice_key] = reading;
     }
@@ -587,6 +595,58 @@ export function BatchesPage() {
   const failedCount = all.filter((r) => r.kind === 'failed').length;
   const skippedCount = all.length - readCount - failedCount;
   const taughtDoc = teaching ? results[teaching.invoice_key] : null;
+  /** One line saying how an invoice stands: what is wrong, what to check, or that it is right. */
+  const standing = (row: PortalBatchInvoiceRow): { rank: number; tone: string; label: string; why: string } => {
+    const check = checks[row.invoice_key];
+    const result = results[row.invoice_key];
+    const read = readings[row.invoice_key];
+    if (!check || !read) {
+      if (result?.kind === 'failed') return { rank: 2, tone: 'text-red', label: 'Failed', why: result.reason };
+      if (result) return { rank: 3, tone: 'text-muted', label: 'Not read', why: 'No text to read after the invoice' };
+      return { rank: 5, tone: 'text-muted', label: '…', why: progress ? 'Waiting' : 'Not read yet' };
+    }
+    const stops = [
+      ...(read.rateCon.stops.some((s) => s.type === 'pickup') ? [] : ['pickup']),
+      ...(read.rateCon.stops.some((s) => s.type === 'delivery') ? [] : ['delivery']),
+    ];
+    if (check.status === 'mismatch') return { rank: 0, tone: 'text-red', label: 'Wrong', why: check.problems.join(' · ') };
+    const missing = [...check.unverified, ...stops];
+    if (missing.length) return { rank: 1, tone: 'text-yellow', label: 'Check', why: `Not found: ${missing.join(', ')}` };
+    return { rank: 4, tone: 'text-green', label: 'Correct', why: '' };
+  };
+  const shownRows = (invoices ?? [])
+    .filter((row) => {
+      const rank = standing(row).rank;
+      if (filter === 'problems' && rank !== 0 && rank !== 2) return false;
+      if (filter === 'verify' && rank !== 1 && rank !== 3) return false;
+      if (filter === 'correct' && rank !== 4) return false;
+      const q = search.trim().toLowerCase();
+      return !q || `${row.invoice_no} ${row.customer} ${row.amount}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const by =
+        sortKey === 'amount'
+          ? a.amount - b.amount
+          : sortKey === 'broker'
+            ? a.customer.localeCompare(b.customer)
+            : sortKey === 'invoice'
+              ? String(a.invoice_no).localeCompare(String(b.invoice_no), undefined, { numeric: true })
+              : standing(a).rank - standing(b).rank;
+      return (sortDesc ? -by : by) || String(a.invoice_no).localeCompare(String(b.invoice_no), undefined, { numeric: true });
+    });
+  const sortBy = (key: typeof sortKey) => {
+    if (key === sortKey) setSortDesc(!sortDesc);
+    else {
+      setSortKey(key);
+      setSortDesc(false);
+    }
+  };
+  const toggleRow = (key: number) =>
+    setOpenRows((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const th = 'px-4 py-2 text-left text-[10px] font-medium uppercase tracking-widest text-label';
   const td = 'px-4 py-3';
 
@@ -879,27 +939,101 @@ export function BatchesPage() {
             />
           </div>
 
-          <Section title="Invoices" count={invoices.length} noPadding>
+          <Section title="Invoices" count={shownRows.length === invoices.length ? invoices.length : `${shownRows.length} of ${invoices.length}`} noPadding>
+            <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs">
+              {(
+                [
+                  ['all', 'All'],
+                  ['problems', 'Wrong'],
+                  ['verify', 'Check'],
+                  ['correct', 'Correct'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className={`border px-2.5 py-1 ${filter === key ? 'border-accent text-accent' : 'border-border text-muted hover:text-ink'}`}
+                >
+                  {label}
+                </button>
+              ))}
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search invoice, broker, amount"
+                aria-label="Search invoices"
+                className="ml-auto w-[220px] rounded-lg border border-border bg-surface px-3 py-1 text-xs text-ink outline-none focus:border-accent"
+              />
+              <button
+                type="button"
+                onClick={() => setOpenRows(openRows.size ? new Set() : new Set(shownRows.map((r) => r.invoice_key)))}
+                className="border border-border px-2.5 py-1 text-muted hover:text-ink"
+              >
+                {openRows.size ? 'Hide all details' : 'Show all details'}
+              </button>
+            </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] table-fixed text-sm" data-no-sort>
+              <table className="w-full min-w-[560px] table-fixed text-sm" data-no-sort>
                 <colgroup>
-                  <col className="w-[22%]" />
                   <col className="w-[16%]" />
-                  <col className="w-[20%]" />
-                  <col className="w-[26%]" />
-                  <col className="w-[16%]" />
+                  <col className="w-[24%]" />
+                  <col className="w-[14%]" />
+                  <col />
+                  <col className="w-[84px]" />
                 </colgroup>
                 <thead>
                   <tr className="border-b border-border bg-surface">
-                    {['Invoice', 'Amount · Load #', 'Broker · Carrier', 'Route', 'Broker domains'].map((h) => (
-                      <th key={h} className={th}>
-                        {h}
+                    {(
+                      [
+                        ['invoice', 'Invoice #'],
+                        ['broker', 'Broker'],
+                        ['amount', 'Amount'],
+                        ['status', 'Status'],
+                      ] as const
+                    ).map(([key, h]) => (
+                      <th key={key} className={th} aria-sort={sortKey === key ? (sortDesc ? 'descending' : 'ascending') : 'none'}>
+                        <button type="button" onClick={() => sortBy(key)} className="uppercase tracking-widest hover:text-ink">
+                          {h}
+                          {sortKey === key ? (sortDesc ? ' ↓' : ' ↑') : ''}
+                        </button>
                       </th>
                     ))}
+                    <th className={th} />
                   </tr>
                 </thead>
                 <tbody>
-                  {invoices.map((row) => {
+                  {shownRows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-xs text-muted">
+                        No invoice matches.
+                      </td>
+                    </tr>
+                  )}
+                  {shownRows.map((row) => {
+                    const stand = standing(row);
+                    const opened = openRows.has(row.invoice_key);
+                    return (
+                      <Fragment key={row.invoice_key}>
+                        <tr
+                          className={`row-hover cursor-pointer border-b border-border align-top ${check_stripe(checks[row.invoice_key])}`}
+                          onClick={() => toggleRow(row.invoice_key)}
+                        >
+                          <td className="px-4 py-2 text-base font-semibold tabular-nums text-ink">#{row.invoice_no}</td>
+                          <td className="break-words px-4 py-2 text-xs text-ink">{row.customer}</td>
+                          <td className="px-4 py-2 text-xs tabular-nums text-ink">{money(row.amount)}</td>
+                          <td className="px-4 py-2 text-xs">
+                            <span className={`font-semibold ${stand.tone}`}>{stand.label}</span>
+                            {stand.why && <span className="ml-2 break-words text-muted">{stand.why}</span>}
+                          </td>
+                          <td className="px-4 py-2 text-right text-xs text-accent">{opened ? 'Hide' : 'Details'}</td>
+                        </tr>
+                        {opened && (
+                          <tr className="border-b border-border">
+                            <td colSpan={5} className="p-0">
+                              <table className="w-full min-w-[760px] table-fixed text-sm">
+                                <tbody>
+                  {[row].map((row) => {
                     const result = results[row.invoice_key];
                     const doc = result?.kind === 'doc' ? result : null;
                     const read = readings[row.invoice_key];
@@ -1048,6 +1182,14 @@ export function BatchesPage() {
                           </>
                         )}
                       </tr>
+                    );
+                  })}
+                                </tbody>
+                              </table>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

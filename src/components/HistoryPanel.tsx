@@ -82,7 +82,7 @@ function examine(
   const { broker, carrier, rules, invoicePages } = context;
   const pages = documents.kind === 'doc' ? markInvoicePages(documents.pages, invoicePages) : [];
   const rateCon = valuePages(pages);
-  const reading = documents.kind === 'doc' ? readBatchInvoice(pages, broker, carrier, rules, invoice.poId) : null;
+  const reading = documents.kind === 'doc' ? readBatchInvoice(pages, broker, carrier, rules, invoice.poId, invoice.amount) : null;
   return {
     reading,
     sightings:

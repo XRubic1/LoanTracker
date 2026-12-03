@@ -38,6 +38,8 @@ export interface Reading {
   carrierOk: boolean;
   /** The load number against the portal's; null when the portal's is not known. */
   loadOk: boolean | null;
+  /** The billed amount is written on the rate con, though no labelled rate was read. Null when not known. */
+  amountOk?: boolean | null;
   /** The domains taught as this broker's, and whether any is on these pages; null when none are taught. */
   brokerDomains: { expected: string[]; present: string[] } | null;
   /** Walmart, Costco and Target stops, which need additional documents. */
@@ -133,7 +135,10 @@ export function checkBilling(reading: Reading, billed: Billed): BillingCheck {
   const problems: string[] = [];
   const unverified: string[] = [];
 
-  if (rateCon.amount == null) unverified.push('amount');
+  if (rateCon.amount == null) {
+    // Not read from a label, but the billed figure is written on the rate con.
+    if (!reading.amountOk) unverified.push('amount');
+  }
   else {
     const cents = Math.round(billed.amount * 100) - Math.round(rateCon.amount * 100);
     if (cents !== 0) {
@@ -254,7 +259,8 @@ export function readBatchInvoice(
   brokerName: string,
   carrierName: string,
   rules: RuleBook,
-  portalLoad = ''
+  portalLoad = '',
+  billedAmount?: number
 ): Reading | null {
   const automatic = extractRateCon(pages, carrierName);
   const mine = rules[brokerKey(brokerName)] ?? {};
@@ -317,6 +323,7 @@ export function readBatchInvoice(
     rateCon,
     taught,
     extraDocs: extraDocuments(rateCon.stops, chosen.flatMap((p) => p.lines)),
+    amountOk: billedAmount ? candidates.some((p) => p.segments.some((seg) => { const v = readValue('amount', seg.text); return v != null && Math.abs(Number(v.value) - billedAmount) < 0.005; })) : null,
     loadOk: portalLoad.trim()
       ? (rateCon.load != null && asNumber(rateCon.load) === asNumber(portalLoad)) || numberMentioned(portalLoad, chosen)
       : null,
