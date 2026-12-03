@@ -146,3 +146,76 @@ export async function askAi(pages: string[], want: AiField[]): Promise<{ fields:
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI fill-in could not be reached.');
   return { fields: payload?.fields ?? {}, usage: payload?.usage ?? null };
 }
+
+// ---- checking what the reader called wrong ----
+
+export type VerifyField = 'broker' | 'carrier' | 'load' | 'amount';
+
+/** What was billed to the broker. */
+export interface BilledFacts {
+  broker: string;
+  carrier: string;
+  load: string;
+  amount: number;
+}
+
+/** The fields that disagree with the billing or could not be confirmed. */
+export function disputedFields(reading: Reading, billed: BilledFacts): VerifyField[] {
+  const out: VerifyField[] = [];
+  if (!reading.brokerOk) out.push('broker');
+  if (!reading.carrierOk) out.push('carrier');
+  if (billed.load.trim() && !reading.loadOk) out.push('load');
+  const { amount } = reading.rateCon;
+  if ((amount == null && !reading.amountOk) || (amount != null && Math.round(amount * 100) !== Math.round(billed.amount * 100))) out.push('amount');
+  return out;
+}
+
+/** The fields the AI confirmed, each with the words it quoted. */
+export type Verified = Partial<Record<VerifyField, string>>;
+
+const words = (name: string) => name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['inc', 'llc', 'dba', 'the', 'corp', 'ltd'].includes(w));
+
+/** Keeps a confirmation only when its quote is on the pages and holds the billed value. */
+export function checkVerified(fields: Record<string, unknown>, pageText: string, billed: BilledFacts, want: VerifyField[]): Verified {
+  const text = squash(pageText);
+  const out: Verified = {};
+  for (const field of want) {
+    const a = fields[field] as { present?: unknown; quote?: unknown } | undefined;
+    if (!a || a.present !== true || typeof a.quote !== 'string') continue;
+    const quote = squash(a.quote);
+    if (quote.length < 3 || !text.includes(quote)) continue;
+    const holds =
+      field === 'amount'
+        ? (a.quote.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) ?? []).some((n) => Math.abs(Number(n) - billed.amount) < 0.005)
+        : field === 'load'
+          ? quote.includes(squash(billed.load)) || squash(billed.load).includes(quote)
+          : words(field === 'broker' ? billed.broker : billed.carrier).some((w) => quote.includes(w));
+    if (holds) out[field] = a.quote;
+  }
+  return out;
+}
+
+/** The reading with what the AI confirmed: those fields count as read right. */
+export function withVerified(reading: Reading, ok: Verified | undefined, billed: BilledFacts): Reading {
+  if (!ok || Object.keys(ok).length === 0) return reading;
+  const next: Reading = { ...reading, rateCon: { ...reading.rateCon }, aiChecked: Object.keys(ok) };
+  if (ok.broker) next.brokerOk = true;
+  if (ok.carrier) next.carrierOk = true;
+  if (ok.load) next.loadOk = true;
+  if (ok.amount) {
+    next.rateCon.amount = billed.amount;
+    next.rateCon.amountLine = 'Confirmed by the AI';
+  }
+  return next;
+}
+
+/** Asks the AI whether the billed values are on the rate con. */
+export async function askVerify(pages: string[], billed: BilledFacts, want: VerifyField[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'verify', pages, want, billed } });
+  const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');
+  return { fields: payload?.fields ?? {}, usage: payload?.usage ?? null };
+}

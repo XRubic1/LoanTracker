@@ -38,6 +38,14 @@ interface Answer {
   output: number;
 }
 
+const VERIFY = `You check a trucking rate confirmation (rate con) against what was billed. Return JSON only.
+For each field, say whether the billed value is on this rate con in the right role, and copy the exact words that show it ("quote": character for character, one line).
+- broker: the broker (the company that hires the carrier) is the billed broker, a spelling variant of it, or a company clearly the same.
+- carrier: the carrier that hauls the load is the billed carrier or clearly the same company.
+- load: the billed number is the load / order / reference number of this load (formatting such as a prefix, dashes or spaces may differ).
+- amount: the billed dollar amount is the total agreed rate paid to the carrier.
+Answer as {"broker":{"present":true|false,"quote":"..."},...} for only the requested fields. If you cannot find it, present is false. Never guess.`;
+
 async function ask(system: string, user: string): Promise<Answer> {
   const key = Deno.env.get('AI_API_KEY');
   if (!key) throw new Error('The AI key is not set up (supabase secrets set AI_API_KEY).');
@@ -84,12 +92,15 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const caller = await resolveCaller(req, admin);
     if (!caller) return json({ error: 'Sign in to use the AI fill-in.' }, 401);
-    const body = (await req.json().catch(() => ({}))) as { pages?: unknown; want?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { pages?: unknown; want?: unknown; mode?: unknown; billed?: Record<string, unknown> };
     const pages = Array.isArray(body.pages) ? body.pages.map((p) => String(p)) : [];
-    const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => (FIELDS as readonly string[]).includes(f));
+    const verifying = body.mode === 'verify';
+    const allowed: readonly string[] = verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
+    const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     if (pages.length === 0 || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
-    const answer = await ask(PROMPT, `Requested fields: ${want.join(', ')}\n\n${text}`);
+    const billed = verifying ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
+    const answer = await ask(verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
     const raw = answer.text;
     let fields: unknown = {};
     try {

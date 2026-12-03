@@ -48,6 +48,8 @@ export interface Reading {
   logo?: { billed: boolean; broker: string };
   /** Fields the AI filled in because the reader found none. */
   ai?: string[];
+  /** Fields the AI confirmed against the billing after the reader called them wrong. */
+  aiChecked?: string[];
 }
 
 /** The pages teaching can point at, in reading order. */
