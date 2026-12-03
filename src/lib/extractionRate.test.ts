@@ -27,6 +27,14 @@ describe('extractionOf', () => {
     expect(isComplete(row)).toBe(true);
   });
 
+  it('counts a broker or carrier named on the pages, not only one in a letterhead', () => {
+    // A rate con with only the broker's logo has no letterhead name, but the billing check still finds the broker.
+    const logoOnly = { ...reading({ amount: 1200, load: 'L1', stops: [stop('pickup'), stop('delivery')], domains: [{ domain: 'jbhunt.com', free: false, carrier: false }] }), brokerOk: true, carrierOk: true } as Reading;
+    const row = extractionOf(who, logoOnly);
+    expect(row).toMatchObject({ broker: true, carrier: true, domains: true });
+    expect(isComplete(row)).toBe(true);
+  });
+
   it('is incomplete without the carrier or an email domain', () => {
     const base = { amount: 1200, load: 'L1', broker: 'Quillhaul', stops: [stop('pickup'), stop('delivery')] };
     expect(isComplete(extractionOf(who, reading({ ...base, domains: [{ domain: 'q.example', free: false, carrier: false }] })))).toBe(false);

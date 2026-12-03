@@ -161,8 +161,10 @@ export function extractionOf(
     load: Boolean(rateCon?.load),
     pickup: Boolean(rateCon?.stops.some((s) => s.type === 'pickup')),
     delivery: Boolean(rateCon?.stops.some((s) => s.type === 'delivery')),
-    broker: Boolean(rateCon?.broker),
-    carrier: Boolean(rateCon?.carrier),
+    // Found in a letterhead, or named on the pages or by one of their email domains: a rate con that carries only the
+    // broker's logo still shows who it is, which is how the billing check matches it too.
+    broker: Boolean(rateCon?.broker) || Boolean(reading?.brokerOk),
+    carrier: Boolean(rateCon?.carrier) || Boolean(reading?.carrierOk),
     domains: (rateCon?.domains?.length ?? 0) > 0,
     pickupDate: every('pickup', (s) => Boolean(s.date)),
     pickupTime: every('pickup', (s) => Boolean(s.time)),
