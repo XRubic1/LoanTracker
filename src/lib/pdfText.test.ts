@@ -40,3 +40,20 @@ describe('a city and its state set in columns', () => {
     expect(found[0].stop).toMatchObject({ place: 'Humble, TX', zip: '77338' });
   });
 });
+
+describe('an invoice read before cities were joined', () => {
+  it('is joined when its pages are shown for teaching', async () => {
+    const { teachPages } = await import('@/lib/batchReading');
+    const pages = [
+      { file: 'a.pdf', page: 1, lines: ['Invoice #1', 'Bill To: Acme'], segments: [] },
+      {
+        file: 'a.pdf',
+        page: 2,
+        lines: ['Rate Confirmation', 'Carrier: A', 'HUMBLE | TX 77338'],
+        segments: [run('Rate Confirmation', 0.1, 0.1, 0.3), run('HUMBLE', 0.2, 0.24, 0.07), run('TX  77338', 0.4, 0.24, 0.07)],
+      },
+    ];
+    const shown = teachPages(pages as never);
+    expect(shown[0].segments.map((s) => s.text)).toContain('HUMBLE, TX 77338');
+  });
+});

@@ -22,6 +22,7 @@ import {
   type Segment,
   type TeachPage,
 } from '@/lib/rateConRules';
+import { joinSplitPlaces } from '@/lib/pdfText';
 import { describeStops, extraDocuments, type ExtraDocuments } from '@/lib/stopDetails';
 
 export type ReadPage = PdfPage & { segments: Segment[] };
@@ -50,7 +51,8 @@ export function teachPages(pages: ReadPage[]): (TeachPage & { file: string; page
   const usable = new Set<PdfPage>(valuePages(pages));
   return inReadingOrder(pages).filter((p) => usable.has(p.page)).map(({ page, position }) => {
     const read = page as ReadPage;
-    return { file: read.file, page: read.page, position, segments: read.segments };
+    // Invoices read before cities were joined to their state and zip are joined here, so they need no re-reading.
+    return { file: read.file, page: read.page, position, segments: joinSplitPlaces(read.segments) };
   });
 }
 
