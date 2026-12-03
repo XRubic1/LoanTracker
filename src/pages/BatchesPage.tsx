@@ -330,9 +330,11 @@ export function BatchesPage() {
       if (mine !== run.current) return;
       setInvoices(found.invoices);
       // A list that cannot be saved is reported on the Brokers tab; the check carries on.
-      void recordBrokers(found.invoices.map((i) => i.customer))
+      // Waited for, since which brokers are two companies (Trinity Logistics and Trinity Logistics INC) decides their keys.
+      await recordBrokers(found.invoices.map((i) => i.customer))
         .then(refreshDirectory)
         .catch(() => {});
+      if (mine !== run.current) return;
       setBatch({ accountId: account.id });
       setFinding(false);
       // Pick up rules a teammate taught, and brokers they reviewed, since the page was opened.

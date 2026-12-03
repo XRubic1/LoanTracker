@@ -343,12 +343,8 @@ export function parseRule(raw: unknown): Rule | null {
   return rest.length ? { ...first, more: rest } : first;
 }
 
-/** The key a broker's rules are filed under: its name without punctuation or company suffixes. */
-export function brokerKey(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[.']/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w && !['llc', 'inc', 'incorporated', 'corp', 'corporation', 'co', 'ltd', 'the'].includes(w))
-    .join(' ');
-}
+/**
+ * The key a broker's rules are filed under: its name without punctuation or company suffixes, unless two
+ * companies are billed under that name and told apart by their endings (see `brokerSplit.ts`).
+ */
+export { brokerKey } from '@/lib/brokerSplit';

@@ -1,7 +1,7 @@
 /** Every broker the team has come across, and tidying domains typed for them. */
 import { getSupabase } from '@/lib/supabase';
 import { cleanHost, registrableDomain } from '@/lib/brokerDomains';
-import { brokerKey } from '@/lib/rateConRules';
+import { brokerKey, exactKey, setSplitBrokers } from '@/lib/brokerSplit';
 
 export interface KnownBroker {
   key: string;
@@ -62,13 +62,24 @@ export async function loadBrokerList(): Promise<KnownBroker[]> {
       .range(from, from + PAGE - 1);
     if (error) throw explain(error);
     brokers.push(...((data ?? []) as { broker_key: string; broker_name: string }[]).map((r) => ({ key: r.broker_key, name: r.broker_name })));
-    if ((data?.length ?? 0) < PAGE) return brokers;
+    if ((data?.length ?? 0) < PAGE) return keyedApart(brokers);
   }
+}
+
+/**
+ * The list with each broker under its key. Which names are two companies, such as "Trinity Logistics" and
+ * "Trinity Logistics INC", is worked out from the whole list first, since the list holds one row per spelling.
+ */
+export function keyedApart(rows: KnownBroker[]): KnownBroker[] {
+  setSplitBrokers(rows.map((r) => r.name));
+  return mergeBrokers(rows.map((r) => ({ key: brokerKey(r.name), name: r.name })));
 }
 
 /** Remember the brokers billed on a batch that was read. */
 export async function recordBrokers(names: string[]): Promise<void> {
-  const rows = brokersFromNames(names).map((b) => ({ broker_key: b.key, broker_name: b.name }));
+  // One row per exact spelling, so two companies that differ only by INC are both on record.
+  const spellings = new Map(names.filter((n) => exactKey(n)).map((n) => [exactKey(n), n.trim()]));
+  const rows = [...spellings].map(([key, name]) => ({ broker_key: key, broker_name: name }));
   if (rows.length === 0) return;
   const { error } = await client().from(TABLE).upsert(rows, { onConflict: 'broker_key' });
   if (error) throw explain(error);

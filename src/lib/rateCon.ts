@@ -3,6 +3,7 @@
  * rules of thumb: a field that is not clearly labelled is reported as not found rather than guessed.
  */
 
+import { apartByEnding } from '@/lib/brokerSplit';
 import type { Reference } from '@/lib/stopTimes';
 
 export interface PdfPage {
@@ -269,6 +270,8 @@ function marks(name: string): string[] {
 
 /** Whether two spellings mean the same company. */
 export function sameCompany(a: string, b: string): boolean {
+  // "Trinity Logistics" and "Trinity Logistics INC" are two companies once both have been billed.
+  if (apartByEnding(a, b)) return false;
   const [left, right] = [words(a).join(''), words(b).join('')];
   if (!left || !right) return false;
   if (left === right || (Math.min(left.length, right.length) >= 6 && (left.includes(right) || right.includes(left)))) return true;
