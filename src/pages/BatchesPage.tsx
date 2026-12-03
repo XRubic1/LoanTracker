@@ -33,7 +33,7 @@ import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type Kno
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
 import { companyMentioned, isDeliveryPaper, valuePages } from '@/lib/rateCon';
-import { askAi, checkAnswer, wantedFields, withAi, type AiFound } from '@/lib/rateConAi';
+import { askAi, checkAnswer, costOf, wantedFields, withAi, type AiFound } from '@/lib/rateConAi';
 import {
   carrierKey,
   loadInvoiceLengths,
@@ -233,6 +233,8 @@ export function BatchesPage() {
   /** What the AI filled in per invoice (after checking), and how its run is going. */
   const [aiFound, setAiFound] = useState<Record<number, AiFound>>({});
   const [aiBusy, setAiBusy] = useState<{ done: number; total: number } | null>(null);
+  /** Invoices the AI has been asked about this visit, and what they cost. */
+  const [aiSpend, setAiSpend] = useState({ invoices: 0, dollars: 0, unpriced: 0 });
   const [aiError, setAiError] = useState<string | null>(null);
   const [openRows, setOpenRows] = useState<Set<number>>(new Set());
   /** The learn tab stays in place once opened, so a long run carries on behind the other tabs. */
@@ -655,7 +657,9 @@ export function BatchesPage() {
       // Only the rate con's own pages: never a bill of lading or receipt.
       const pageText = valuePages(result.pages).filter((p) => !isDeliveryPaper(p.lines)).map((p) => p.lines.join('\n'));
       try {
-        const fields = await askAi(pageText, want);
+        const { fields, usage } = await askAi(pageText, want);
+        const cost = usage ? costOf(usage) : null;
+        setAiSpend((c) => ({ invoices: c.invoices + 1, dollars: c.dollars + (cost ?? 0), unpriced: c.unpriced + (cost == null ? 1 : 0) }));
         const found = checkAnswer(fields, pageText.join('\n'), want);
         setAiFound((current) => ({ ...current, [row.invoice_key]: found }));
       } catch (err) {
@@ -1007,6 +1011,12 @@ export function BatchesPage() {
                 >
                   {aiBusy ? `AI ${aiBusy.done} of ${aiBusy.total}…` : `Fill ${Math.min(aiTodo.length, MOST_AI_PER_RUN)} gaps with AI`}
                 </button>
+              )}
+              {aiSpend.invoices > 0 && (
+                <span className="text-muted" title="Estimated from token counts and list prices">
+                  AI: {aiSpend.invoices} invoice{aiSpend.invoices === 1 ? '' : 's'} · ${aiSpend.dollars.toFixed(4)} total · ${(aiSpend.dollars / aiSpend.invoices).toFixed(4)} avg
+                  {aiSpend.unpriced > 0 ? ` (${aiSpend.unpriced} unpriced)` : ''}
+                </span>
               )}
               {aiError && <span className="text-red">{aiError}</span>}
               <button

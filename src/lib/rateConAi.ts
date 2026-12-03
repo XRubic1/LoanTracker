@@ -115,13 +115,34 @@ async function errorMessage(error: unknown): Promise<string | null> {
   }
 }
 
+export interface AiUsage {
+  model: string;
+  input: number;
+  output: number;
+}
+
+/** Dollars per million tokens (input, output): list prices, so the cost shown is an estimate. */
+const PRICES: [prefix: string, input: number, output: number][] = [
+  ['gpt-4o-mini', 0.15, 0.6],
+  ['gpt-4o', 2.5, 10],
+  ['gpt-4.1-mini', 0.4, 1.6],
+  ['claude-haiku', 1, 5],
+  ['claude-sonnet', 3, 15],
+];
+
+/** The estimated cost in dollars of one call; null for a model with no known price. */
+export function costOf(usage: AiUsage): number | null {
+  const price = PRICES.find(([prefix]) => usage.model.startsWith(prefix));
+  return price ? (usage.input * price[1] + usage.output * price[2]) / 1_000_000 : null;
+}
+
 /** Asks the AI for these fields. Throws with a plain message when it cannot answer. */
-export async function askAi(pages: string[], want: AiField[]): Promise<Record<string, unknown>> {
+export async function askAi(pages: string[], want: AiField[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
   const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { pages, want } });
-  const payload = data as { fields?: Record<string, unknown>; error?: string } | null;
+  const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI fill-in could not be reached.');
-  return payload?.fields ?? {};
+  return { fields: payload?.fields ?? {}, usage: payload?.usage ?? null };
 }
