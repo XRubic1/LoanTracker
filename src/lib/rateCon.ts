@@ -522,3 +522,16 @@ export function extractRateCon(pages: PdfPage[], carrierName: string): RateCon |
     domains: findDomains(read, carrierName),
   };
 }
+
+/**
+ * Whether the text alone gave the rate, the load number and a pickup and a delivery: when it did, reading
+ * the picture pages (slow) cannot add what matters.
+ */
+export function isRateConComplete(pages: PdfPage[]): boolean {
+  try {
+    const rc = extractRateCon(pages, '');
+    return Boolean(rc && rc.amount != null && rc.load && rc.stops.some((s) => s.type === 'pickup') && rc.stops.some((s) => s.type === 'delivery'));
+  } catch {
+    return false;
+  }
+}

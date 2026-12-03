@@ -2,7 +2,7 @@
 import type { ReadPage } from '@/lib/batchReading';
 import type { GrayPage } from '@/lib/logoMatch';
 import { grayPages } from '@/lib/rasterizePdf';
-import { inReadingOrder } from '@/lib/rateCon';
+import { inReadingOrder, isRateConComplete } from '@/lib/rateCon';
 import { MAX_OCR_PAGES, ocrPdfPages } from '@/lib/ocr';
 import { pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
@@ -75,27 +75,31 @@ async function readFiles(
 ): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
-  const pages: ReadPage[] = [];
   /** Files that gave no pages: not PDFs, or PDFs that would not open. */
   const left = files.filter((f) => !pdfs.includes(f)).map((f) => `${f.file_name} (not a PDF)`);
   let unreadable = 0;
   const budget = { left: MAX_OCR_PAGES };
+  const parts: { name: string; blob: Blob; read: Awaited<ReturnType<typeof pdfPageText>> }[] = [];
   for (const file of pdfs) {
     try {
       if (!file.blob) throw new Error('Not downloaded');
       const began = performance.now();
       const read = await pdfPageText(await bytesOf(file.blob));
       if (times) times.text += performance.now() - began;
-      if (ocr) {
-        const scanning = performance.now();
-        await readScans(read, file.blob, budget);
-        if (times) times.scans += performance.now() - scanning;
-      }
-      read.forEach((p, index) => pages.push({ file: file.file_name, page: index + 1, ...p }));
+      parts.push({ name: file.file_name, blob: file.blob, read });
     } catch {
       unreadable += 1;
       left.push(`${file.file_name} (could not be opened)`);
     }
+  }
+  const build = (): ReadPage[] => parts.flatMap(({ name, read }) => read.map((p, index) => ({ file: name, page: index + 1, ...p })));
+  let pages = build();
+  // Picture pages are read by recognition (slow) only when the text did not give the rate confirmation.
+  if (ocr && pages.some((p) => p.lines.length === 0) && !isRateConComplete(pages)) {
+    const scanning = performance.now();
+    for (const part of parts) await readScans(part.read, part.blob, budget);
+    if (times) times.scans += performance.now() - scanning;
+    pages = build();
   }
   if (unreadable === pdfs.length) return { kind: 'failed', reason: 'The PDF could not be opened' };
   /** Pages that are only a picture: they look like text but hold none. */

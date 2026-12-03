@@ -293,3 +293,14 @@ describe('a stops table with PU and SO rows', () => {
     ]);
   });
 });
+
+import { isRateConComplete } from '@/lib/rateCon';
+describe('isRateConComplete', () => {
+  it('is complete when rate, load and both stops were read', () => {
+    const rc = page(2, 'Acme Brokerage LLC\nRate Confirmation\nCarrier: Blue Road Transport LLC\nLoad #: 5566778\nPickup: Dayton, OH 45402\nDelivery: Dallas, TX 75201\nTotal Rate: $1,000.00');
+    expect(isRateConComplete([invoice, rc])).toBe(true);
+  });
+  it('is not complete when only pictures follow the invoice', () => {
+    expect(isRateConComplete([invoice, page(2, '')])).toBe(false);
+  });
+});
