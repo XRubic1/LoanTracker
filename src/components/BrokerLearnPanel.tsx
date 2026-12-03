@@ -10,6 +10,11 @@ import { recordBrokers } from '@/lib/brokerList';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { readScansSetting } from '@/lib/ocr';
 import { readPortalInvoice } from '@/lib/readInvoiceDocs';
+import { loadReads } from '@/lib/autoLearnDb';
+import { recordExtractions } from '@/lib/extractionDb';
+import { extractionOf } from '@/lib/extractionRate';
+import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
+import { brokerKey } from '@/lib/rateConRules';
 
 const inputClass =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent';
@@ -40,6 +45,19 @@ export function BrokerLearnPanel({
   /** Invoices read from the portal's merged PDF in this run. */
   const [fromMerged, setFromMerged] = useState(0);
   const stop = useRef(false);
+  /** The invoices auto learn has read, per client, loaded once per run. */
+  const readByAuto = useRef(new Map<number, Promise<Set<number>>>());
+  const readBefore = (accountId: number): Promise<Set<number>> => {
+    let known = readByAuto.current.get(accountId);
+    if (!known) {
+      known = loadReads(accountId).then(
+        (reads) => new Set(reads.map((r) => r.invoiceKey)),
+        () => new Set<number>()
+      );
+      readByAuto.current.set(accountId, known);
+    }
+    return known;
+  };
   useEffect(
     () => () => {
       stop.current = true;
@@ -56,6 +74,7 @@ export function BrokerLearnPanel({
     setSkipped(0);
     setFromMerged(0);
     stop.current = false;
+    readByAuto.current.clear();
     setNow('Starting…');
     try {
       const done = await loadLearnedBatches();
@@ -77,18 +96,46 @@ export function BrokerLearnPanel({
             if (result.portalMerged) setFromMerged((count) => count + 1);
             const invoiceKey = row.invoice_key;
             if (result.kind === 'failed') return { invoiceKey, sightings: [], failed: result.reason };
-            if (result.kind === 'skipped') return { invoiceKey, sightings: [], empty: true };
+            const alreadyCounted = done.has(jobKey(job));
+            if (result.kind === 'skipped') {
+              const who = { accountId: job.accountId, invoiceKey, brokerKey: brokerKey(row.customer), brokerName: row.customer, invoiceNo: row.invoice_no, clientName: job.label };
+              return { invoiceKey, sightings: [], empty: true, extraction: extractionOf(who, null) };
+            }
             const pages = markInvoicePages(result.pages, invoiceLengths[carrierKey(job.label)] ?? 1);
             const reading = readBatchInvoice(pages, row.customer, job.label, rules, portalLoad);
             const sightings = sightingsFrom({ pages, brokerName: row.customer, carrierName: job.label, portalLoad, reading });
+            // The same figures auto learn keeps, so the rate con profile and the extraction rate fill from batches too.
+            // Page samples are counted once per invoice: not again when the batch is learned again, and not for an
+            // invoice auto learn has already read.
+            const counted = alreadyCounted || (await readBefore(job.accountId)).has(invoiceKey);
+            const samples = counted
+              ? []
+              : samplesFrom({
+                  pages,
+                  brokerKey: brokerKey(row.customer),
+                  invoicePages: invoiceLengths[carrierKey(job.label)] ?? 1,
+                  billedAmount: row.amount,
+                  portalLoad,
+                  names: [row.customer, job.label],
+                });
             return {
               invoiceKey,
               sightings,
+              samples,
+              extraction: extractionOf(
+                { accountId: job.accountId, invoiceKey, brokerKey: brokerKey(row.customer), brokerName: row.customer, invoiceNo: row.invoice_no, clientName: job.label },
+                reading
+              ),
               empty: !reading && sightings.length === 0,
               failed: loadFailed ? 'The load number could not be looked up' : undefined,
             };
           },
-          save: recordSightings,
+          save: async (job, invoices) => {
+            await recordSightings(job, invoices);
+            // Extras: if they cannot be saved the facts still are.
+            for (const i of invoices) if (i.samples?.length) await recordSamples(i.samples).catch(() => {});
+            await recordExtractions(invoices.flatMap((i) => (i.extraction ? [i.extraction] : []))).catch(() => {});
+          },
           finished: markBatchLearned,
         },
         {

@@ -12,6 +12,7 @@ import {
   phrasesOf,
   profileFromRows,
   samplesFrom,
+  tidyPhrase,
 } from '@/lib/rateConProfile';
 
 // Made-up companies, loads and figures only.
@@ -351,5 +352,56 @@ describe('names next to a heading word', () => {
   it('gives the same layout to pages whose only difference is a contact name', () => {
     const page = (name: string) => phrasesOf(['Load Confirmation', 'Carrier Rate Confirmation', `Contact ${name}`, 'Pickup', 'Delivery', 'Special Instructions']);
     expect(layoutOf(page('Sam Smith'))).toBe(layoutOf(page('Ann Lee')));
+  });
+});
+
+describe('phrases from a scanned rate con, tidied', () => {
+  it('mends scan typos and joins them to the real wording', () => {
+    expect(tidyPhrase('fhone:')).toBe('phone:');
+    expect(tidyPhrase('carrier sighature pickup date')).toBe('carrier signature pickup date');
+    expect(tidyPhrase('order informa')).toBe('order information');
+    expect(tidyPhrase('dll of lading number:')).toBe('bill of lading number:');
+    expect(tidyPhrase('#of handling')).toBe('# of handling');
+  });
+
+  it('leaves out links, words run together and names', () => {
+    expect(tidyPhrase('https:')).toBeNull();
+    expect(tidyPhrase('seal railernumber:')).toBeNull();
+    expect(tidyPhrase('shippercounted:')).toBeNull();
+    // A shipper's name is not a heading.
+    expect(tidyPhrase('thred up')).toBeNull();
+    // The broker's name beside a field word.
+    expect(tidyPhrase('hunt order number:', ['J B Hunt'])).toBeNull();
+    expect(tidyPhrase('hunt order number:')).toBe('hunt order number:');
+  });
+
+  it('keeps ordinary labels', () => {
+    for (const p of ['load number:', 'carrier name:', 'shipper id:', 'power only shipment:', 'package unit', 'grand total']) expect(tidyPhrase(p)).toBe(p);
+  });
+
+  it('is applied to what was saved before, merging a typo into the real wording', () => {
+    const rows = {
+      stats: [],
+      positions: [],
+      layouts: [],
+      phrases: [
+        { kind: 'rate_con' as const, broker_key: 'jb hunt', phrase: 'phone:', pages: 5, invoices: 5 },
+        { kind: 'rate_con' as const, broker_key: 'jb hunt', phrase: 'fhone:', pages: 1, invoices: 1 },
+        { kind: 'rate_con' as const, broker_key: 'jb hunt', phrase: 'thred up', pages: 11, invoices: 10 },
+        { kind: 'rate_con' as const, broker_key: 'jb hunt', phrase: 'hunt order number:', pages: 1, invoices: 1 },
+      ],
+    };
+    const profile = profileFromRows(rows);
+    expect(profile.phrases.rate_con).toEqual({ 'phone:': { pages: 6, invoices: 6, brokers: 1 } });
+  });
+});
+
+describe('a bill of lading inside a rate con packet', () => {
+  const page = (lines: string[]) => ({ file: 'a.pdf', page: 1, lines, segments: [], document: 'a.pdf' }) as never;
+  it('is a delivery paper even without a heading, because it has the fields of one', () => {
+    const rc = ['Load Confirmation', 'Load Number: 5566778', 'Pickup: Springfield, ST', 'Rate: $1,000.00'];
+    const bol = ['Load Number: 5566778', 'Bill of Lading Number: 123', 'Seal Number: 55', 'Pro Number: 77', 'Shipper Signature Date', 'Carrier Signature Pickup Date', 'SCAC: ABCD'];
+    const samples = samplesFrom({ pages: [page(['Invoice #1', 'Bill To: Acme']), page(rc), page(bol)], brokerKey: 'jb hunt', invoicePages: 1, billedAmount: 1000, portalLoad: '5566778' });
+    expect(samples.map((s) => s.kind)).toEqual(['invoice', 'rate_con', 'delivery_paper']);
   });
 });

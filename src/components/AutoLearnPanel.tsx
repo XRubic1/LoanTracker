@@ -143,7 +143,7 @@ export function AutoLearnPanel({
           kept: {
             batchNo,
             sightings: sightingsFrom({ pages, brokerName: broker.name, carrierName: carrier, portalLoad: load, reading }),
-            samples: samplesFrom({ pages, brokerKey: brokerKey(broker.name), invoicePages: length, billedAmount: invoice.amount, portalLoad: load }),
+            samples: samplesFrom({ pages, brokerKey: brokerKey(broker.name), invoicePages: length, billedAmount: invoice.amount, portalLoad: load, names: [broker.name, carrier] }),
             extraction: extractionOf(who, reading),
           },
           read: ledgerRow({ accountId: account.id, invoice, brokerName: broker.name, carrierName: carrier, pages }),

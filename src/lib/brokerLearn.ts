@@ -1,5 +1,7 @@
 /** Learning from many batches at once: the list typed in, and the run through it. */
 import type { Sighting } from '@/lib/brokerKnowledge';
+import type { ExtractionRow } from '@/lib/extractionRate';
+import type { PageSample } from '@/lib/learningTypes';
 
 export interface BatchJob {
   accountId: number;
@@ -64,6 +66,10 @@ export interface LearnedInvoice {
   failed?: string;
   /** Read, but there was no text to learn from (scanned pages, or no rate confirmation). */
   empty?: boolean;
+  /** What the pages showed, for the rate con profile; left out when this invoice was already counted there. */
+  samples?: PageSample[];
+  /** How well the reader did on this invoice, for the extraction rate. */
+  extraction?: ExtractionRow;
 }
 
 export interface LearnSteps<Invoice> {

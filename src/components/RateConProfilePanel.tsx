@@ -286,7 +286,12 @@ export function RateConProfilePanel({
                             )}
                           </td>
                           <td className="py-1 text-right tabular-nums">{extractedCell(extraction?.byBroker[b.brokerKey])}</td>
-                          <td className="py-1 text-right tabular-nums">{b.rateCons}</td>
+                          <td
+                            className={`py-1 text-right tabular-nums ${b.ready ? '' : 'text-muted'}`}
+                            title={b.ready ? 'Enough rate cons to describe this broker’s layout' : 'Too few rate cons yet to describe this broker’s layout'}
+                          >
+                            {b.rateCons}
+                          </td>
                           <td className="py-1 text-right tabular-nums">{b.layouts}</td>
                         </tr>
                       );

@@ -36,6 +36,24 @@ const isDeliveryHeading = (lines: string[]) =>
         !/\b(upon|of invoice|submit|send|require|must|within|and)\b/i.test(line)
     );
 
+/** What a bill of lading or delivery receipt carries; a page with several is one, headed as such or not. */
+const BOL_MARKERS = [
+  /bill\s*of\s*lading|\bb\/?o\/?l\b/i,
+  /shipper'?s?\s*signature/i,
+  /(receiver|consignee)'?s?\s*signature/i,
+  /carrier\s*signature/i,
+  /handling\s*units?/i,
+  /seal\s*(number|no\b)/i,
+  /pro\s*number/i,
+  /trailer\s*(loaded|number)/i,
+  /\bscac\b/i,
+  /freight\s*(charge\s*)?terms/i,
+];
+const looksLikeBol = (lines: string[]) => {
+  const text = lines.join('\n');
+  return BOL_MARKERS.filter((m) => m.test(text)).length >= 4;
+};
+
 const MONEY = /(?:(?:\$|\bUSD)\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?)|(?:\b(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})\s*USD\b)|(?:\b(\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\b)/gi;
 
 /** Whether the billed amount is written on the page as money. */
@@ -61,6 +79,8 @@ export interface SamplesInput {
   portalLoad: string;
   /** Pages a person taught the reader from: a taught page is a rate con page. */
   taught?: ReadPage[];
+  /** The broker's, carrier's and client's names: wording that holds one is a name, not a heading or field label. */
+  names?: string[];
 }
 
 /**
@@ -89,7 +109,7 @@ export function samplesFrom(input: SamplesInput): PageSample[] {
       ...base,
       kind,
       signals,
-      phrases: kind === 'other' && !text ? [] : phrasesOf(lines),
+      phrases: kind === 'other' && !text ? [] : phrasesOf(lines, input.names),
     });
 
     if (index < invoiceCount || page.invoice) return done('invoice', ['invoice_pages']);
@@ -99,6 +119,9 @@ export function samplesFrom(input: SamplesInput): PageSample[] {
     // A copy of the invoice, unless it is headed as a rate confirmation (which may explain how to bill).
     if (text && !titled && isInvoiceText(lines)) return done('invoice', []);
     if (text && isDeliveryHeading(lines)) return done('delivery_paper', ['delivery_heading']);
+    // A bill of lading in the middle of a rate con packet carries the load number and so looks like a rate con page,
+    // but it is a delivery paper: it has several of a bill of lading's fields and is not headed as a rate con.
+    if (text && !titled && looksLikeBol(lines)) return done('delivery_paper', ['delivery_heading']);
 
     const signals: PageSignal[] = [];
     if (text && amountOnPage(lines, input.billedAmount)) signals.push('amount');
@@ -123,7 +146,8 @@ const LEXICON = new Set(
     'advance quick factoring insurance cargo liability claims accept acceptance confirm details information summary requirements ' +
     'tracking check calls tarp hazmat team lane type mode status pod page revised original copy deadhead contract agreed ' +
     'additional charges services service days week hours hour location facility details appt eta pu del bols load# temp ' +
-    'handling unit policy process required rep tms toll base sub all only used ordered ticket'
+    'handling unit policy process required rep tms toll base sub all only used ordered ticket ' +
+    'package packages heavy haul ltl power usage id counted grand nbr'
   ).split(' ')
 );
 const SMALL = new Set('and of to for the or a in on by &'.split(' '));
@@ -146,6 +170,60 @@ export function leaksName(words: string[]): boolean {
   if (PERSON_LEAD.has(words[0]) && words.slice(1).some(unknown)) return true;
   if (words.filter(unknown).length >= 2) return true;
   return words.some((w, i) => unknown(w) && i + 1 < words.length && COMPANY_TAIL.has(words[i + 1]));
+}
+
+const isKnown = (w: string) => LEXICON.has(w) || SMALL.has(w) || w === '&';
+const LEXICON_WORDS = [...LEXICON];
+
+/** Whether two words differ by one letter: swapped, missing or extra. */
+function oneApart(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short.slice(i) === long.slice(i + 1);
+}
+
+/**
+ * A word as the scan most likely meant it: one letter off a heading word ("fhone" is "phone", "sighature" is
+ * "signature"), or the start of a long one cut short ("informa"). Anything else stays as it is.
+ */
+function repairWord(word: string): string {
+  if (isKnown(word) || word.length < 5) return word;
+  const near = LEXICON_WORDS.find((l) => l.length >= 5 && oneApart(word, l));
+  if (near) return near;
+  const cut = LEXICON_WORDS.find((l) => l.length >= 8 && word.length >= 6 && l.startsWith(word) && l.length - word.length <= 4);
+  return cut ?? word;
+}
+
+/** Two words read as one ("shippercounted", "railernumber"): a scan missed the space. */
+const runTogether = (word: string) =>
+  word.length >= 10 && !LEXICON.has(word) && LEXICON_WORDS.some((l) => l.length >= 4 && (word.startsWith(l) || word.endsWith(l)) && word.length - l.length >= 4);
+
+const NOT_LABELS = new Set(['http', 'https', 'www', 'mailto', 'ftp']);
+
+/**
+ * A phrase as it should be counted, or null when it is not worth counting: scan typos mended, and left out when it
+ * is a link, two words run together, a name (a heading must be all heading words; a field label may have one word
+ * of its own, but not one from the broker's, carrier's or client's name in `names`).
+ */
+export function tidyPhrase(phrase: string, names: string[] = []): string | null {
+  const label = phrase.endsWith(':');
+  const text = phrase
+    .replace(/:$/, '')
+    .replace(/#(?=[a-z])/g, '# ')
+    .replace(/\b(dll|bll|bil)(?= of lading\b)/, 'bill')
+    .trim();
+  if (!text) return null;
+  const words = text.split(/\s+/).map(repairWord);
+  if (words.length > MAX_WORDS || words.some((w) => NOT_LABELS.has(w) || runTogether(w))) return null;
+  const unknown = words.filter((w) => !isKnown(w));
+  // A heading is heading words; at most one short abbreviation ("rxo requirements", "special reqs") may be its own.
+  if (!label && (unknown.length > 1 || unknown.some((w) => w.length > 4))) return null;
+  const mine = new Set(names.flatMap((n) => n.toLowerCase().split(/[^a-z]+/)).filter((w) => w.length >= 3));
+  if (unknown.some((w) => mine.has(w))) return null;
+  return `${words.join(' ')}${label ? ':' : ''}`;
 }
 
 /**
@@ -188,10 +266,11 @@ function headingCase(raw: string): boolean {
  * before a colon, kept with a trailing ":"), in the order they appear, at most 40, no repeats.
  * Values are never kept.
  */
-export function phrasesOf(lines: string[]): string[] {
+export function phrasesOf(lines: string[], names: string[] = []): string[] {
   const found: string[] = [];
   const seen = new Set<string>();
-  const add = (phrase: string | null) => {
+  const add = (raw: string | null) => {
+    const phrase = raw && tidyPhrase(raw, names);
     if (phrase && !seen.has(phrase) && found.length < MAX_PHRASES) {
       seen.add(phrase);
       found.push(phrase);
@@ -219,7 +298,8 @@ export const isStoredPhrase = (phrase: string) =>
   STORED.test(phrase) &&
   phrase.replace(/:$/, '').trim().split(' ').length <= MAX_WORDS &&
   // Names saved by an earlier version are left out when counting.
-  !leaksName(phrase.replace(/:$/, '').trim().split(' '));
+  !leaksName(phrase.replace(/:$/, '').trim().split(' ')) &&
+  tidyPhrase(phrase) !== null;
 
 // ---------- the profile ----------
 
@@ -228,6 +308,8 @@ export const PAGE_KINDS: PageKind[] = ['rate_con', 'invoice', 'delivery_paper', 
 export const POSITION_SLOTS = 10;
 /** The detector says nothing until it has learned from this many pages of a kind and of the others. */
 export const MIN_LEARNED_PAGES = 20;
+/** A broker's own layout is described once this many of its invoices have been learned from. */
+export const BROKER_READY_INVOICES = 3;
 
 export interface KindCounts {
   pages: number;
@@ -357,12 +439,20 @@ export function profileFromRows(rows: ProfileRows): RateConProfile {
       counts.invoices += Number(r.invoices);
     }
   }
+  // Phrases saved by earlier versions are tidied as they are counted: scan typos joined to the real wording, and
+  // names (the broker's among them, which the key spells) and links left out.
+  const brokersOf = new Map<string, Set<string>>();
   for (const r of rows.phrases) {
     if (!(r.kind in profile.phrases)) continue;
-    const row = (profile.phrases[r.kind][r.phrase] ??= { pages: 0, invoices: 0, brokers: 0 });
+    const phrase = tidyPhrase(r.phrase, [r.broker_key]);
+    if (!phrase || !isStoredPhrase(phrase)) continue;
+    const row = (profile.phrases[r.kind][phrase] ??= { pages: 0, invoices: 0, brokers: 0 });
     row.pages += Number(r.pages);
     row.invoices += Number(r.invoices);
-    row.brokers += 1;
+    const seen = brokersOf.get(`${r.kind}|${phrase}`) ?? new Set<string>();
+    if (!seen.has(r.broker_key)) row.brokers += 1;
+    seen.add(r.broker_key);
+    brokersOf.set(`${r.kind}|${phrase}`, seen);
   }
   for (const r of rows.positions) {
     if (!(r.kind in profile.positions)) continue;
@@ -491,7 +581,9 @@ export interface ProfileSummary {
   usualPosition: number | null;
   /** Share of rate con pages with no text, 0 to 1. */
   scanShare: number;
-  brokers: { brokerKey: string; rateCons: number; layouts: number }[];
+  brokers: { brokerKey: string; rateCons: number; layouts: number; /** Enough rate cons to describe its layout. */ ready: boolean }[];
+  /** Pages that were not recognised as a rate con, an invoice or a delivery paper. */
+  other: { pages: number; withText: number; usualPosition: number | null };
   /** The summary in plain sentences. */
   sentences: string[];
 }
@@ -527,7 +619,12 @@ export function describeProfile(profile: RateConProfile): ProfileSummary {
   const scanShare = rc.pages ? (rc.pages - rc.withText) / rc.pages : 0;
   const brokers = Object.entries(profile.brokers)
     .filter(([, b]) => b.kinds.rate_con.pages > 0)
-    .map(([brokerKey, b]) => ({ brokerKey, rateCons: b.kinds.rate_con.invoices, layouts: Object.keys(b.layouts).length }))
+    .map(([brokerKey, b]) => ({
+      brokerKey,
+      rateCons: b.kinds.rate_con.invoices,
+      layouts: Object.keys(b.layouts).length,
+      ready: b.kinds.rate_con.invoices >= BROKER_READY_INVOICES,
+    }))
     .sort((a, b) => b.rateCons - a.rateCons || a.brokerKey.localeCompare(b.brokerKey));
 
   const sentences: string[] = [];
@@ -538,7 +635,15 @@ export function describeProfile(profile: RateConProfile): ProfileSummary {
     sentences.push(
       `Learned from ${rc.invoices} invoice${rc.invoices === 1 ? '' : 's'} with a rate con (${rc.pages} page${rc.pages === 1 ? '' : 's'}), by counting wording, not by AI.`
     );
-    if (!enough) sentences.push(`That is not enough yet: ${MIN_LEARNED_PAGES} rate con pages and ${MIN_LEARNED_PAGES} invoice or delivery pages are needed before pages are judged.`);
+    if (!enough) {
+      const needRc = Math.max(0, MIN_LEARNED_PAGES - rc.pages);
+      const needRest = Math.max(0, MIN_LEARNED_PAGES - rest);
+      const plural = (n: number, what: string) => `${n} more ${what}${n === 1 ? '' : 's'}`;
+      const togo = [needRc && plural(needRc, 'rate con page'), needRest && plural(needRest, 'invoice or delivery page')].filter(Boolean).join(' and ');
+      sentences.push(
+        `That is not enough yet: ${MIN_LEARNED_PAGES} rate con pages and ${MIN_LEARNED_PAGES} invoice or delivery pages are needed before pages are judged${togo ? ` (${togo} to go)` : ''}.`
+      );
+    }
     const usualHeadings = headings.filter((h) => h.share >= 0.3).slice(0, 6);
     const usualFields = fields.filter((f) => f.share >= 0.3).slice(0, 8);
     if (usualHeadings.length) sentences.push(`A rate con usually has the headings ${join(quoted(usualHeadings))}.`);
@@ -557,7 +662,23 @@ export function describeProfile(profile: RateConProfile): ProfileSummary {
     if (brokers.length) {
       const many = brokers.filter((b) => b.layouts > 1).length;
       sentences.push(`${brokers.length} broker${brokers.length === 1 ? '' : 's'} seen; ${many} use${many === 1 ? 's' : ''} more than one layout.`);
+      const ready = brokers.filter((b) => b.ready).length;
+      sentences.push(
+        `${ready} of ${brokers.length} ${brokers.length === 1 ? 'has' : 'have'} ${BROKER_READY_INVOICES} or more rate cons learned from, enough to describe that broker's own layout.`
+      );
     }
   }
-  return { enough, rateCons: rc.invoices, pages: rc.pages, headings, fields, telltale, positions, usualPosition, scanShare, brokers, sentences };
+  const otherSlots = profile.positions.other;
+  const mostOther = Math.max(...otherSlots);
+  const other = {
+    pages: profile.kinds.other.pages,
+    withText: profile.kinds.other.withText,
+    usualPosition: mostOther > 0 ? otherSlots.indexOf(mostOther) + 1 : null,
+  };
+  if (other.pages > 0) {
+    sentences.push(
+      `${other.pages} page${other.pages === 1 ? ' was' : 's were'} not recognised as a rate con, invoice or delivery paper${other.usualPosition ? `, most often page ${other.usualPosition === POSITION_SLOTS ? `${POSITION_SLOTS} or later` : other.usualPosition}` : ''}; ${other.pages - other.withText} of them had no text. Their wording is not kept.`
+    );
+  }
+  return { enough, rateCons: rc.invoices, pages: rc.pages, headings, fields, telltale, positions, usualPosition, scanShare, brokers, other, sentences };
 }
