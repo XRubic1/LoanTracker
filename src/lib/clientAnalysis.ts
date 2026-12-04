@@ -273,7 +273,7 @@ export const SLIDE_90_PERCENT = 20;
 export const SALES_DROP_PERCENT = 40;
 /** A/R growing faster than this (percent) in 30 days is worth checking: new invoices may not be real. */
 export const FAST_GROWTH_PERCENT = 50;
-/** The loan is this close to the credit limit (percent of it) or over it. */
+/** A/R is this close to the credit limit (percent of it) or over it. */
 export const NEAR_LIMIT_PERCENT = 95;
 /** Last month's average is compared with the average of this many months before it. */
 export const BASELINE_MONTHS = 3;
@@ -490,8 +490,8 @@ export function compareLastMonth(
 export interface RiskInputs {
   change7?: Change | null;
   change90?: Change | null;
-  /** Loan balance and credit limit on the latest day (0 when the portal gave none). */
-  loan?: number | null;
+  /** A/R balance and credit limit on the latest day (0 when the portal gave none). */
+  ar?: number | null;
   creditLimit?: number | null;
 }
 
@@ -511,11 +511,11 @@ export function reviewReasons(
 ): string[] {
   const reasons: string[] = [];
   const limit = more.creditLimit ?? 0;
-  const loan = more.loan ?? 0;
-  if (limit > 0 && loan > 0) {
-    const used = (loan / limit) * 100;
-    if (used > 100) reasons.push(`Over the credit limit: the loan is ${used.toFixed(0)}% of it.`);
-    else if (used >= NEAR_LIMIT_PERCENT) reasons.push(`Close to the credit limit: the loan is ${used.toFixed(0)}% of it.`);
+  const ar = more.ar ?? 0;
+  if (limit > 0 && ar > 0) {
+    const used = (ar / limit) * 100;
+    if (used > 100) reasons.push(`Over the credit limit: A/R is ${used.toFixed(0)}% of it.`);
+    else if (used >= NEAR_LIMIT_PERCENT) reasons.push(`Close to the credit limit: A/R is ${used.toFixed(0)}% of it.`);
   }
   const s = compare?.sales;
   if (s?.percent != null && s.percent <= -SALES_DROP_PERCENT && s.baseline >= REVIEW_MIN_BALANCE) {
@@ -557,7 +557,7 @@ export function assess(
     review: reviewReasons(change30, compare, latest?.ar_balance ?? null, {
       change7,
       change90,
-      loan: latest?.total_loan ?? null,
+      ar: latest?.ar_balance ?? null,
       creditLimit: latest?.credit_limit ?? null,
     }),
   };

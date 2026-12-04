@@ -323,7 +323,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const accidentsChecked = (motus?.data.accidents.checked ?? 0) > 0;
 
   const change30 = health?.change30 ?? null;
-  const creditUsed = latest && latest.credit_limit > 0 ? (latest.total_loan / latest.credit_limit) * 100 : null;
+  const creditUsed = latest && latest.credit_limit > 0 ? (latest.ar_balance / latest.credit_limit) * 100 : null;
   const lastBatch = pattern.last;
   const daysSinceBatch = lastBatch ? Math.round((Date.parse(today) - Date.parse(lastBatch)) / 86400000) : null;
 
@@ -371,7 +371,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
         { label: 'A/R now', value: latest ? money(latest.ar_balance) : '—', sub: change30 ? `${change30.amount < 0 ? '▼' : '▲'} ${money(Math.abs(change30.amount))} in 30 days` : undefined },
         { label: 'Sales, last 30 days', value: batches.length > 0 ? money(sales.last30) : '—', sub: salesSub, tone: sales.percent != null && sales.percent < 0 ? 'red' : undefined },
         { label: 'Cash reserve', value: latest ? money(latest.cash_reserves) : '—', sub: latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined, tone: latest && latest.cash_reserves < 0 ? 'red' : undefined },
-        { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined, tone: creditUsed != null && creditUsed >= 95 ? 'red' : undefined },
+        { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `A/R ${money(latest.ar_balance)} of ${money(latest.credit_limit)}` : undefined, tone: creditUsed != null && creditUsed >= 95 ? 'red' : undefined },
         { label: 'Loans owed', value: money(facts.loanOwed), sub: `${facts.loans.length} active` },
         { label: 'Fuel / AAA owed', value: money(facts.fuelOwed), sub: `${facts.dues.length} open` },
         { label: 'Last batch', value: daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`, sub: pattern.total ? pattern.daysLabel : undefined, tone: daysSinceBatch != null && daysSinceBatch >= 7 ? 'red' : undefined },
@@ -502,7 +502,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               label="Credit used"
               value={creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—'}
               tone={creditUsed != null && creditUsed >= 95 ? 'red' : 'ink'}
-              sub={latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined}
+              sub={latest && latest.credit_limit > 0 ? `A/R ${money(latest.ar_balance)} of ${money(latest.credit_limit)}` : undefined}
             />
             <Kpi label="Loans owed" value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
             <Kpi label="Fuel / AAA owed" value={money(facts.fuelOwed)} sub={`${facts.dues.length} open`} />

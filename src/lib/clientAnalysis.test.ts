@@ -326,10 +326,10 @@ describe('all clients at a glance', () => {
     });
 
     it('flags a client at or over its credit limit', () => {
-      const at = (loan: number) =>
+      const at = (ar: number) =>
         overviewRow(
           { id: 1, label: 'Client' },
-          [{ ...d(1, '2026-12-02', 300000), total_loan: loan, credit_limit: 300000 }],
+          [{ ...d(1, '2026-12-02', ar), credit_limit: 300000 }],
           [],
           asOf
         ).review.join(' ');
