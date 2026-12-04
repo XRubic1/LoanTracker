@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeReserve, buildBreakdown, classifyNotes, parseReserveRows, portalDay } from './reserveAnalysis';
+import { analyzeReserve, buildBreakdown, classifyNotes, parseReserveRows, portalDay, summarizeSince } from './reserveAnalysis';
 
 const raw = (over: Record<string, unknown>) => ({
   PaymentBatchNo: 1,
@@ -131,5 +131,41 @@ describe('what the balance is made of', () => {
     expect(none.release).toBeNull();
     expect(none.carried).toBe(10);
     expect(none.since).toHaveLength(1);
+  });
+});
+
+describe('summarising what happened since the release', () => {
+  const r = (over: Record<string, unknown>) => ({ PaymentBatchNo: 1, PaymentDate: '2026-11-02', ActivityType: 'Pmt', InvNo: '0', InvoiceKey: 0, Name: '', ReserveAmount: 0, ReserveBalance: 0, ...over });
+  const rows = parseReserveRows([
+    r({ ActivityType: 'Held', ReserveAmount: 5000 }),
+    r({ ActivityType: 'Pmt', ReserveAmount: -5000 }),
+    r({ ActivityType: 'C/B', InvNo: '1220', InvoiceKey: 7, Name: 'C.H. ROBINSON', ReserveAmount: -6467.29, PaymentDate: '2026-12-03' }),
+    r({ ActivityType: 'C/B', InvNo: '1200', InvoiceKey: 8, Name: 'TQL', ReserveAmount: -500, PaymentDate: '2026-10-23' }),
+    r({ ActivityType: 'Pmt', InvNo: '1204', InvoiceKey: 9, Name: 'C.H. ROBINSON', ReserveAmount: 7.5 }),
+    r({ ActivityType: 'Pmt', InvNo: '1205', InvoiceKey: 10, Name: 'C.H. ROBINSON', ReserveAmount: 10 }),
+    r({ ActivityType: 'Pmt', InvNo: 'L733', InvoiceKey: 11, Name: 'TRU FUNDING LLC', ReserveAmount: -324 }),
+    r({ ActivityType: 'S/P', InvNo: '1033', InvoiceKey: 12, Name: 'GRIZZ', ReserveAmount: -100 }),
+  ]);
+  const s = summarizeSince(rows);
+
+  it('keeps funding-batch lines out of the groups and nets them by day', () => {
+    expect(s.batches).toEqual([{ date: '2026-11-02', held: 5000, applied: -5000, net: 0 }]);
+    expect(s.groups.map((g) => g.key)).toEqual(['chargeback', 'short_pay', 'installment', 'payment']);
+  });
+
+  it('lists the big entries, rolls the small ones up, and adds up to the total', () => {
+    const cb = s.groups[0];
+    expect(cb.count).toBe(2);
+    expect(cb.items.map((i) => i.invNo)).toEqual(['1200', '1220']);
+    const pay = s.groups.find((g) => g.key === 'payment');
+    expect(pay).toMatchObject({ count: 2, total: 17.5, restCount: 2, restTotal: 17.5 });
+    expect(pay?.items).toEqual([]);
+    const sum = s.batches.reduce((x, d) => x + d.net, 0) + s.groups.reduce((x, g) => x + g.total, 0);
+    expect(Math.round(sum * 100) / 100).toBe(s.total);
+  });
+
+  it('does not blame funding-batch lines for a negative reserve', () => {
+    const a = analyzeReserve(parseReserveRows([r({ ActivityType: 'Pmt', ReserveAmount: -5000, ReserveBalance: 100 }), r({ ActivityType: 'C/B', InvNo: '1', InvoiceKey: 3, Name: 'X', ReserveAmount: -50 })]));
+    expect(a.drivers.map((d) => d.invNo)).toEqual(['1']);
   });
 });

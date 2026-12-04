@@ -1,6 +1,6 @@
 import { getSupabase } from '@/lib/supabase';
 import type { ConcentrationClient } from '@/lib/brokerConcentration';
-import type { NegativeEpisode, NoteCategory } from '@/lib/reserveAnalysis';
+import type { BatchDay, NegativeEpisode, NoteCategory, SummaryGroup } from '@/lib/reserveAnalysis';
 import type { AnalysisSettings, DailyRow, ManualField, MonthRow, OverviewDay, OverviewMonth } from '@/lib/clientAnalysis';
 
 export interface AnalysisAccount {
@@ -225,7 +225,11 @@ export interface ReserveBreakdown {
   carried: number;
   carriedUnattributed: number;
   carriedInvoices: { invNo: string; invoiceKey: number; loadNo: string; broker: string; net: number; invoiceAmount: number }[];
-  since: { date: string; activity: string; description: string; invNo: string; loadNo: string; broker: string; amount: number }[];
+  /** What happened since the release, in total and by kind (biggest entries listed, small ones rolled up). */
+  sinceTotal: number;
+  groups: SummaryGroup[];
+  /** Funding-batch lines (reserve held and applied on the day a batch was funded). */
+  batches: BatchDay[];
 }
 
 export interface ReserveReport {

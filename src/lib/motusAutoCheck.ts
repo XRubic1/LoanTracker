@@ -1,6 +1,7 @@
 import { getSupabase } from '@/lib/supabase';
 import { fetchPendingCancellationSuggestions } from '@/lib/supabase-db';
 import { isInsuranceCancellationStatus } from '@/lib/clientInsuranceUtils';
+import { cleanDot, type CrashRow } from '@/lib/crashSummary';
 import type { BrokerSnapshotCancellationSuggestion, ClientInsurance } from '@/types';
 
 /** One automatic (or manual) MOTUS check run. */
@@ -25,6 +26,18 @@ export interface MotusInactiveFinding {
   checked_at: string;
 }
 
+/** A client BrokerSnapshot shows with a fatal accident in the last 3 years (saved by the daily check). */
+export interface MotusFatalFinding {
+  dot: string;
+  fatalCrashes: number;
+  fatalities: number;
+  lastDate: string | null;
+  /** More fatal crashes than the check before this one. */
+  isNew: boolean;
+  checkedAt: string;
+  crashes: CrashRow[];
+}
+
 export interface MotusAutoCheckData {
   runs: MotusRun[];
   /** Newly found cancellation dates waiting for approval. */
@@ -33,6 +46,8 @@ export interface MotusAutoCheckData {
   inactive: MotusInactiveFinding[];
   /** Clients MOTUS showed as good (active insurance, no cancellation) in the most recent day of runs. */
   goodIds: number[];
+  /** Clients with a fatal accident, from the last daily accident check. */
+  fatal: MotusFatalFinding[];
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -97,7 +112,53 @@ export async function fetchMotusAutoCheck(ownerId?: string): Promise<MotusAutoCh
       checked_at: log.created_at,
     }));
   }
-  return { runs, suggestions, inactive, goodIds };
+  return { runs, suggestions, inactive, goodIds, fatal: await fetchFatalFindings(ownerId) };
+}
+
+/** Saved accident checks with a fatal crash. A problem here (e.g. the table is not created yet) must not hide the rest. */
+async function fetchFatalFindings(ownerId?: string): Promise<MotusFatalFinding[]> {
+  const supabase = getSupabase();
+  if (!supabase) return [];
+  let query = supabase
+    .from('client_crash_checks')
+    .select('dot, fatal_crashes, fatalities, last_crash_date, previous_fatal_crashes, checked_at, summary')
+    .gt('fatal_crashes', 0)
+    .limit(500);
+  if (ownerId) query = query.eq('owner_id', ownerId);
+  const { data, error } = await query;
+  if (error) return [];
+  return ((data ?? []) as {
+    dot: string;
+    fatal_crashes: number;
+    fatalities: number;
+    last_crash_date: string | null;
+    previous_fatal_crashes: number;
+    checked_at: string;
+    summary: { crashes?: CrashRow[] } | null;
+  }[])
+    .map((r) => ({
+      dot: r.dot,
+      fatalCrashes: r.fatal_crashes,
+      fatalities: r.fatalities,
+      lastDate: r.last_crash_date,
+      isNew: r.fatal_crashes > (r.previous_fatal_crashes ?? 0),
+      checkedAt: r.checked_at,
+      crashes: (r.summary?.crashes ?? []).filter((c) => c.fatalities > 0),
+    }))
+    .sort((a, b) => Number(b.isNew) - Number(a.isNew) || b.fatalities - a.fatalities);
+}
+
+/** The fatal findings that belong to a client we insure-check, with the client's name. */
+export function fatalClients(
+  data: MotusAutoCheckData,
+  clientInsurance: ClientInsurance[]
+): { finding: MotusFatalFinding; client: string }[] {
+  const out: { finding: MotusFatalFinding; client: string }[] = [];
+  for (const finding of data.fatal ?? []) {
+    const match = clientInsurance.find((c) => cleanDot(c.dot) === finding.dot);
+    if (match) out.push({ finding, client: match.client });
+  }
+  return out;
 }
 
 /** Inactive findings that matter: the app still shows the client as fine. */
@@ -124,7 +185,8 @@ export function countMotusIssues(data: MotusAutoCheckData, clientInsurance: Clie
   return (
     data.suggestions.length +
     actionableInactive(data.inactive, clientInsurance).length +
-    pendingRenewals(data, clientInsurance).length
+    pendingRenewals(data, clientInsurance).length +
+    fatalClients(data, clientInsurance).length
   );
 }
 

@@ -5,6 +5,7 @@ import { Section } from '@/components/Section';
 import { approveCancellationSuggestion, rejectCancellationSuggestion } from '@/lib/supabase-db';
 import {
   actionableInactive,
+  fatalClients,
   pendingRenewals,
   runMotusAutoCheckNow,
   type MotusAutoCheckData,
@@ -89,8 +90,9 @@ export function MotusAutoCheckTab({
     [data.inactive, clientInsurance]
   );
   const renewals = useMemo(() => pendingRenewals(data, clientInsurance), [data, clientInsurance]);
+  const fatal = useMemo(() => fatalClients(data, clientInsurance), [data, clientInsurance]);
   const onFile = (id: number) => clientInsurance.find((c) => c.id === id);
-  const issueCount = data.suggestions.length + inactive.length + renewals.length;
+  const issueCount = data.suggestions.length + inactive.length + renewals.length + fatal.length;
 
   async function runNow() {
     setRunning(true);
@@ -178,6 +180,31 @@ export function MotusAutoCheckTab({
         {message ? <p className="mt-3 text-sm text-muted">{message}</p> : null}
         {error ? <p className="mt-3 text-sm text-red">{error}</p> : null}
       </section>
+
+      {fatal.length > 0 ? (
+        <section className="rounded-xl border border-red/40 bg-red/5" role="alert">
+          <div className="px-4 py-2.5 text-sm font-semibold text-red">
+            ⚠ {fatal.length} client{fatal.length === 1 ? ' has' : 's have'} a fatal accident (last 3 years)
+          </div>
+          {fatal.map(({ finding, client }) => (
+            <div key={finding.dot} className="border-t border-red/20 px-4 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-ink">{client}</span>
+                <span className="text-xs text-muted">DOT {finding.dot}</span>
+                {finding.isNew ? <span className="rounded bg-red px-1.5 py-0.5 text-[11px] font-medium text-white">NEW</span> : null}
+                <span className="text-xs font-medium text-red">
+                  {finding.fatalities} {finding.fatalities === 1 ? 'fatality' : 'fatalities'} · {finding.fatalCrashes} crash
+                  {finding.fatalCrashes === 1 ? '' : 'es'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-muted">
+                {finding.crashes.slice(0, 3).map((c) => `${displayDate(c.date)} ${[c.city, c.state].filter(Boolean).join(', ')}`).join(' · ')}
+                {finding.crashes.length ? ' · ' : ''}checked {fmtDateTime(finding.checkedAt)}
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       <Section title="New cancellations found" count={data.suggestions.length} noPadding>
         {data.suggestions.length === 0 ? (

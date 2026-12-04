@@ -149,7 +149,7 @@ export function analyzeReserve(rows: ReserveRow[], opening?: number): ReserveAna
   const lowestIndex = lowestEntry ? ledger.indexOf(lowestEntry) : lastNeg;
   let runStart = from;
   while (runStart >= 0 && ledger[runStart].amount <= 0) runStart -= 1;
-  const window = ledger.slice(runStart + 1, lowestIndex + 1).filter((e) => e.amount < 0);
+  const window = ledger.slice(runStart + 1, lowestIndex + 1).filter((e) => e.amount < 0 && !isBatchLevel(e));
   const byId = new Map<string, Driver>();
   for (const e of window) {
     const id = e.invoiceKey > 0 ? `k${e.invoiceKey}` : `d${e.description || e.activity}`;
@@ -305,4 +305,114 @@ export function buildBreakdown(ledger: LedgerEntry[]): Breakdown {
     carriedUnattributed: cents(carried - explained),
     since: ledger.slice(last + 1).filter((e) => e.amount !== 0),
   };
+}
+
+// --- A readable summary of the movements since the release ---
+
+/** Entries smaller than this are rolled into "N smaller entries" instead of listed one by one. */
+export const NOTABLE_MIN = 50;
+/** Most entries listed for one kind of movement. */
+export const MAX_ITEMS_PER_GROUP = 12;
+
+export type GroupKey = 'chargeback' | 'short_pay' | 'installment' | 'overpay' | 'payment' | 'other';
+
+export const GROUP_LABEL: Record<GroupKey, string> = {
+  chargeback: 'Chargebacks',
+  short_pay: 'Short pays',
+  installment: 'Installments paid to Tru Funding',
+  overpay: 'Overpays',
+  payment: 'Broker payments (reserve share)',
+  other: 'Other',
+};
+const GROUP_ORDER: GroupKey[] = ['chargeback', 'short_pay', 'installment', 'overpay', 'payment', 'other'];
+
+export interface SummaryItem {
+  date: string;
+  activity: string;
+  description: string;
+  invNo: string;
+  loadNo: string;
+  broker: string;
+  amount: number;
+}
+
+export interface SummaryGroup {
+  key: GroupKey;
+  label: string;
+  count: number;
+  total: number;
+  /** The biggest entries (by size), listed one by one. */
+  items: SummaryItem[];
+  /** The rest, rolled up. */
+  restCount: number;
+  restTotal: number;
+}
+
+export interface BatchDay {
+  date: string;
+  /** Reserve held on the purchases funded that day. */
+  held: number;
+  /** Reserve applied against the same funding. */
+  applied: number;
+  net: number;
+}
+
+export interface SinceSummary {
+  total: number;
+  groups: SummaryGroup[];
+  batches: BatchDay[];
+}
+
+/** Held / Pmt lines that belong to a funding batch rather than to an invoice (their invoice number is 0). */
+export const isBatchLevel = (e: Pick<ReserveRow, 'invoiceKey' | 'invNo' | 'activity'>): boolean =>
+  e.invoiceKey <= 0 && (!e.invNo || e.invNo === '0') && /^(held|pmt)$/i.test(e.activity.trim());
+
+function groupOf(e: ReserveRow): GroupKey {
+  if (/tru\s*funding/i.test(e.broker)) return 'installment';
+  const a = e.activity.trim().toUpperCase();
+  if (a === 'C/B') return 'chargeback';
+  if (a === 'S/P') return 'short_pay';
+  if (a === 'O/P') return 'overpay';
+  if (a === 'PMT') return 'payment';
+  return 'other';
+}
+
+/** Group what happened since the release by kind, list the big entries and roll the small ones up. */
+export function summarizeSince(since: ReserveRow[]): SinceSummary {
+  const days = new Map<string, BatchDay>();
+  const groups = new Map<GroupKey, ReserveRow[]>();
+  let total = 0;
+  for (const e of since) {
+    total = cents(total + e.amount);
+    if (isBatchLevel(e)) {
+      const day = days.get(e.date) ?? { date: e.date, held: 0, applied: 0, net: 0 };
+      if (/^held$/i.test(e.activity.trim())) day.held = cents(day.held + e.amount);
+      else day.applied = cents(day.applied + e.amount);
+      day.net = cents(day.net + e.amount);
+      days.set(e.date, day);
+      continue;
+    }
+    const key = groupOf(e);
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  const out: SummaryGroup[] = [];
+  for (const key of GROUP_ORDER) {
+    const list = groups.get(key);
+    if (!list?.length) continue;
+    const sorted = [...list].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    const listed = sorted.filter((e) => Math.abs(e.amount) >= NOTABLE_MIN).slice(0, MAX_ITEMS_PER_GROUP);
+    const rest = sorted.filter((e) => !listed.includes(e));
+    out.push({
+      key,
+      label: GROUP_LABEL[key],
+      count: list.length,
+      total: cents(list.reduce((s, e) => s + e.amount, 0)),
+      items: listed
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((e) => ({ date: e.date, activity: e.activity, description: e.description, invNo: e.invNo, loadNo: '', broker: e.broker, amount: e.amount })),
+      restCount: rest.length,
+      restTotal: cents(rest.reduce((s, e) => s + e.amount, 0)),
+    });
+  }
+  return { total, groups: out, batches: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) };
 }

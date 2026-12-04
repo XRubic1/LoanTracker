@@ -21,6 +21,8 @@ import {
   isClientInsuranceOut,
 } from '@/lib/clientInsuranceUtils';
 import { printCancellationReport } from '@/lib/printClientInsurance';
+import { checkAccidents, loadCachedChecks, type CrashCheck } from '@/lib/crashCheckApi';
+import { cleanDot, crashBadge } from '@/lib/crashSummary';
 import type { UseDataResult } from '@/hooks/useData';
 import type { Client } from '@/types';
 
@@ -58,6 +60,11 @@ export function ClientInsurancePage({
   const [savingVerification, setSavingVerification] = useState(false);
   const [teamScope, setTeamScope] = useState<TeamScopeFilterValue>(effectiveOwnerId);
   const { options: teamOptions } = useLinkedTeams(effectiveOwnerId, 'linked-group');
+  const [crashChecks, setCrashChecks] = useState<Record<string, CrashCheck>>(() => loadCachedChecks());
+  const [crashBusy, setCrashBusy] = useState<{ done: number; total: number } | null>(null);
+  const [crashNote, setCrashNote] = useState<string | null>(null);
+  const [crashError, setCrashError] = useState<string | null>(null);
+  const [crashOpen, setCrashOpen] = useState<{ client: string; dot: string } | null>(null);
 
   useEffect(() => {
     if (!teamOptions.length) return;
@@ -97,6 +104,42 @@ export function ClientInsurancePage({
     () => buildClientInsuranceList(clientInsurance, clients),
     [clientInsurance, clients]
   );
+
+  /** USDOT numbers of this company's own clients: the only ones the accident check will read. */
+  const ownDots = useMemo(
+    () => [
+      ...new Set(
+        clientInsurance
+          .filter((c) => (c.owner_id ?? effectiveOwnerId) === effectiveOwnerId)
+          .map((c) => cleanDot(c.dot))
+          .filter(Boolean)
+      ),
+    ],
+    [clientInsurance, effectiveOwnerId]
+  );
+
+  const runCrashCheck = async () => {
+    setCrashError(null);
+    setCrashNote(null);
+    setCrashBusy({ done: 0, total: ownDots.length });
+    try {
+      const r = await checkAccidents(ownDots, setCrashBusy);
+      setCrashChecks(r.checks);
+      if (r.problems.length) setCrashError(r.problems.join(' '));
+      else
+        setCrashNote(
+          `Checked ${ownDots.length} client${ownDots.length === 1 ? '' : 's'} with ${r.requests} request${r.requests === 1 ? '' : 's'} to BrokerSnapshot${
+            r.mode === 'single' ? ' (BrokerSnapshot would not take a list, so it was one request per client)' : ''
+          }.`
+        );
+    } catch (err) {
+      setCrashError(err instanceof Error ? err.message : 'The accident check failed');
+    } finally {
+      setCrashBusy(null);
+    }
+  };
+
+  const fatalClients = ownDots.filter((d) => crashChecks[d]?.summary.severity === 'fatal').length;
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const list = mergedList
@@ -235,6 +278,28 @@ export function ClientInsurancePage({
         </select>
       </div>
 
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-border bg-panel px-4 py-3">
+        <button
+          type="button"
+          disabled={crashBusy != null || ownDots.length === 0}
+          onClick={() => void runCrashCheck()}
+          className="rounded-lg btn-primary px-3 py-1.5 text-xs font-medium disabled:opacity-60"
+          title="Reads each client's accidents from BrokerSnapshot: up to 100 clients per request"
+        >
+          {crashBusy ? `Checking ${Math.min(crashBusy.done + 1, crashBusy.total)} of ${crashBusy.total}…` : 'Check accidents'}
+        </button>
+        <span className="text-xs text-muted2">
+          {ownDots.length} client{ownDots.length === 1 ? '' : 's'} with a USDOT number, checked together (up to 100 per BrokerSnapshot request).
+        </span>
+        {fatalClients > 0 && (
+          <span className="rounded bg-red/10 px-2 py-0.5 text-xs font-semibold text-red" role="alert">
+            ⚠ {fatalClients} client{fatalClients === 1 ? ' has' : 's have'} a fatal accident in the last 3 years
+          </span>
+        )}
+        {crashNote && <span className="text-xs text-green">{crashNote}</span>}
+        {crashError && <span className="text-xs text-red">{crashError}</span>}
+      </div>
+
       <Section title="Clients" count={list.length}>
         <table className="w-full border-collapse">
           <thead>
@@ -251,13 +316,16 @@ export function ClientInsurancePage({
               <th className="text-[10px] text-label uppercase tracking-widest py-0 pb-1.5 pr-2 text-left border-b border-border">
                 Status
               </th>
+              <th className="text-[10px] text-label uppercase tracking-widest py-0 pb-1.5 pr-2 text-left border-b border-border">
+                Accidents (3 yrs)
+              </th>
               <th className="text-[10px] text-label uppercase tracking-widest py-0 pb-1.5 pr-2 text-left border-b border-border w-16" />
             </tr>
           </thead>
           <tbody>
             {list.length === 0 ? (
               <tr>
-                <td colSpan={5} className="text-center py-6 text-muted text-[13px]">
+                <td colSpan={6} className="text-center py-6 text-muted text-[13px]">
                   {mergedList.length === 0
                     ? 'No clients yet. Add clients on the Clients tab or add insurance here.'
                     : 'No clients to show. Turn off "Hide OUT clients" or change filters.'}
@@ -274,12 +342,66 @@ export function ClientInsurancePage({
                   getFilterValueFromRecord={getFilterValueFromRecord}
                   onViewInsurance={onViewInsurance}
                   onAddInsuranceForClient={onAddInsuranceForClient}
+                  crash={crashChecks[cleanDot(item.kind === 'insurance' ? item.record.dot : '')]}
+                  onOpenCrash={(client, dot) => setCrashOpen({ client, dot })}
                 />
               ))
             )}
           </tbody>
         </table>
       </Section>
+
+      <Modal
+        open={crashOpen != null}
+        onClose={() => setCrashOpen(null)}
+        title={crashOpen ? `Accidents: ${crashOpen.client}` : 'Accidents'}
+      >
+        {crashOpen && crashChecks[crashOpen.dot] && (
+          <div className="space-y-3 text-[13px]">
+            <p className="text-muted2">
+              DOT {crashOpen.dot} · last 3 years · checked {crashChecks[crashOpen.dot].checkedAt.slice(0, 10)}
+            </p>
+            <p className={crashChecks[crashOpen.dot].summary.severity === 'fatal' ? 'font-semibold text-red' : 'text-ink'}>
+              {crashChecks[crashOpen.dot].summary.total} accident{crashChecks[crashOpen.dot].summary.total === 1 ? '' : 's'}
+              {crashChecks[crashOpen.dot].summary.fatalities > 0
+                ? `, ${crashChecks[crashOpen.dot].summary.fatalities} fatalit${crashChecks[crashOpen.dot].summary.fatalities === 1 ? 'y' : 'ies'}`
+                : ', no fatalities'}
+              , {crashChecks[crashOpen.dot].summary.injuries} injur{crashChecks[crashOpen.dot].summary.injuries === 1 ? 'y' : 'ies'},{' '}
+              {crashChecks[crashOpen.dot].summary.towAways} towaway
+            </p>
+            {crashChecks[crashOpen.dot].summary.truncated && (
+              <p className="text-red">This company has more crashes than were read, so the counts may be low.</p>
+            )}
+            <table className="w-full tabular-nums">
+              <thead>
+                <tr className="text-left text-[11px] text-muted2">
+                  <th className="pb-1 font-medium">Date</th>
+                  <th className="pb-1 font-medium">State</th>
+                  <th className="pb-1 font-medium">Report #</th>
+                  <th className="pb-1 text-right font-medium">Fatal</th>
+                  <th className="pb-1 text-right font-medium">Injured</th>
+                </tr>
+              </thead>
+              <tbody>
+                {crashChecks[crashOpen.dot].summary.crashes.map((r, i) => (
+                  <tr key={i} className={`border-t border-border/60 ${r.fatalities > 0 ? 'font-semibold text-red' : 'text-ink'}`}>
+                    <td className="py-1">{r.date.slice(5, 7)}/{r.date.slice(8, 10)}/{r.date.slice(0, 4)}</td>
+                    <td className="py-1">{r.state || '—'}</td>
+                    <td className="py-1 font-mono text-[12px]">{r.reportNumber || '—'}</td>
+                    <td className="py-1 text-right">{r.fatalities || '—'}</td>
+                    <td className="py-1 text-right">{r.injuries || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {crashChecks[crashOpen.dot].summary.total > crashChecks[crashOpen.dot].summary.crashes.length && (
+              <p className="text-muted2">
+                Showing the {crashChecks[crashOpen.dot].summary.crashes.length} most important (fatal first, then newest).
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={recordVerificationOpen}
@@ -340,7 +462,11 @@ function InsuranceTableRow({
   getFilterValueFromRecord,
   onViewInsurance,
   onAddInsuranceForClient,
+  crash,
+  onOpenCrash,
 }: {
+  crash: CrashCheck | undefined;
+  onOpenCrash: (client: string, dot: string) => void;
   item: ClientInsuranceListItem;
   searchQuery: string;
   onSearchQuery: (q: string) => void;
@@ -375,6 +501,7 @@ function InsuranceTableRow({
         <td className="py-1.5 pr-2 border-b border-divider align-middle text-muted2 text-[12px] italic">
           No insurance record
         </td>
+        <td className="py-1.5 pr-2 border-b border-divider align-middle text-muted2 text-[13px]">—</td>
         <td className="py-1.5 pr-2 border-b border-divider align-middle">
           <button
             type="button"
@@ -453,6 +580,27 @@ function InsuranceTableRow({
         >
           {statusLabel}
         </button>
+      </td>
+      <td className="py-1.5 pr-2 border-b border-divider align-middle">
+        {crash ? (
+          <button
+            type="button"
+            onClick={() => onOpenCrash(c.client, cleanDot(c.dot))}
+            title={`Checked ${crash.checkedAt.slice(0, 10)}. Click for the accidents.`}
+            className={
+              crash.summary.severity === 'fatal'
+                ? 'rounded bg-red/10 px-1.5 py-0.5 text-[12px] font-semibold text-red hover:opacity-80'
+                : crash.summary.severity === 'accidents'
+                  ? 'text-[12px] font-medium text-accent hover:underline'
+                  : 'text-[12px] text-muted2 hover:underline'
+            }
+          >
+            {crash.summary.severity === 'fatal' ? '⚠ ' : ''}
+            {crashBadge(crash.summary)}
+          </button>
+        ) : (
+          <span className="text-muted2 text-[13px]">{c.dot.trim() ? 'Not checked' : '—'}</span>
+        )}
       </td>
       <td className="py-1.5 pr-2 border-b border-divider align-middle">
         <button

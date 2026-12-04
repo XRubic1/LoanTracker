@@ -19,6 +19,7 @@ import {
   MAX_REPORT_INVOICES,
   NOTE_CATEGORY_LABEL,
   parseReserveRows,
+  summarizeSince,
   type Driver,
   type NoteCategory,
 } from '../../../src/lib/reserveAnalysis.ts';
@@ -143,7 +144,11 @@ export async function buildReserveReport(session: PortalSession) {
   });
 
   // Load numbers for the invoices in the breakdown, a few at a time.
-  const wanted = [...new Set([...breakdown.since.map((e) => e.invNo), ...breakdown.carriedInvoices.map((h) => h.invNo)].filter(Boolean))].slice(0, MAX_BREAKDOWN_LOOKUPS);
+  const summary = summarizeSince(breakdown.since);
+  const realInvoice = (no: string) => /^d+$/.test(no) && no !== '0';
+  const wanted = [
+    ...new Set([...summary.groups.flatMap((g) => g.items.map((i) => i.invNo)), ...breakdown.carriedInvoices.map((h) => h.invNo)].filter(realInvoice)),
+  ].slice(0, MAX_BREAKDOWN_LOOKUPS);
   const loads = new Map<string, string>();
   (await inParallel(wanted, (no) => findLoadNumber(session, no))).forEach((load, i) => load && loads.set(wanted[i], load));
 
@@ -198,15 +203,9 @@ export async function buildReserveReport(session: PortalSession) {
       carried: breakdown.carried,
       carriedUnattributed: breakdown.carriedUnattributed,
       carriedInvoices: breakdown.carriedInvoices.map((h) => ({ ...h, loadNo: loads.get(h.invNo) ?? '' })),
-      since: breakdown.since.slice(-200).map((e) => ({
-        date: e.date,
-        activity: e.activity,
-        description: e.description,
-        invNo: e.invNo,
-        loadNo: loads.get(e.invNo) ?? '',
-        broker: e.broker,
-        amount: e.amount,
-      })),
+      sinceTotal: summary.total,
+      batches: summary.batches,
+      groups: summary.groups.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, loadNo: loads.get(i.invNo) ?? '' })) })),
     },
     ledger: analysis.ledger
       .slice(-MAX_LEDGER_LINES)

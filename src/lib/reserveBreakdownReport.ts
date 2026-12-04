@@ -7,63 +7,67 @@ const us = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(5, 7)
 const cell = (s: string) => esc(s.trim() || '—');
 
 export function reserveBreakdownHtml(client: string, asOf: string, b: ReserveBreakdown, autoPrint = true): string {
-  const sinceTotal = b.since.reduce((s, e) => s + e.amount, 0);
-  const since = b.since
-    .map(
-      (e) =>
-        `<tr><td>${cell(us(e.date))}</td><td>${cell(e.activity || e.description)}</td><td>${cell(e.invNo)}</td><td>${cell(e.loadNo)}</td><td>${cell(e.broker)}</td><td class="r">${formatMoney(e.amount)}</td></tr>`
-    )
+  const batchNet = b.batches.reduce((s, d) => s + d.net, 0);
+  const summary =
+    `<tr><td>${esc(b.release ? `Left after the ${us(b.release.date)} release` : 'Carried in')}</td><td class="r">${formatMoney(b.carried)}</td></tr>` +
+    b.groups.map((g) => `<tr><td>${esc(g.label)} <span class="m">(${g.count})</span></td><td class="r">${formatMoney(g.total)}</td></tr>`).join('') +
+    (b.batches.length ? `<tr><td>Funding batches, held less applied <span class="m">(${b.batches.length} days)</span></td><td class="r">${formatMoney(batchNet)}</td></tr>` : '');
+
+  const groups = b.groups
+    .map((g) => {
+      const rows = g.items
+        .map(
+          (e) =>
+            `<tr><td>${cell(us(e.date))}</td><td>${cell(e.invNo)}</td><td>${cell(e.loadNo)}</td><td>${cell(e.broker)}</td><td class="r">${formatMoney(e.amount)}</td></tr>`
+        )
+        .join('');
+      const rest = g.restCount
+        ? `<tr class="m"><td colspan="4">+ ${g.restCount} smaller ${g.restCount === 1 ? 'entry' : 'entries'}</td><td class="r">${formatMoney(g.restTotal)}</td></tr>`
+        : '';
+      return `<h2>${esc(g.label)}: ${formatMoney(g.total)}</h2>
+<table><thead><tr><th>Date</th><th>INV #</th><th>Load #</th><th>Broker</th><th class="r">Amount</th></tr></thead><tbody>${rows}${rest}</tbody></table>`;
+    })
     .join('');
-  const carried = b.carriedInvoices
-    .map(
-      (h) =>
-        `<tr><td>${cell(h.invNo)}</td><td>${cell(h.loadNo)}</td><td>${cell(h.broker)}</td><td class="r">${h.invoiceAmount ? formatMoney(h.invoiceAmount) : '—'}</td><td class="r">${formatMoney(h.net)}</td></tr>`
-    )
-    .join('');
+
+  const batches = b.batches.length
+    ? `<h2>Funding batches by day: ${formatMoney(batchNet)}</h2>
+<div class="note">Reserve held on each funded batch, and the reserve applied against it.</div>
+<table><thead><tr><th>Day</th><th class="r">Held</th><th class="r">Applied</th><th class="r">Net</th></tr></thead><tbody>${b.batches
+        .map((d) => `<tr><td>${cell(us(d.date))}</td><td class="r">${formatMoney(d.held)}</td><td class="r">${formatMoney(d.applied)}</td><td class="r">${formatMoney(d.net)}</td></tr>`)
+        .join('')}</tbody></table>`
+    : '';
+
+  const carried = b.carriedInvoices.length || b.carriedUnattributed !== 0
+    ? `<h2>What the ${formatMoney(b.carried)} carried is made of</h2>
+<table><thead><tr><th>INV #</th><th>Load #</th><th>Broker</th><th class="r">Reserve held</th></tr></thead><tbody>${b.carriedInvoices
+        .map((h) => `<tr><td>${cell(h.invNo)}</td><td>${cell(h.loadNo)}</td><td>${cell(h.broker)}</td><td class="r">${formatMoney(h.net)}</td></tr>`)
+        .join('')}${b.carriedUnattributed !== 0 ? `<tr class="m"><td colspan="3">Older invoices (before the history read)</td><td class="r">${formatMoney(b.carriedUnattributed)}</td></tr>` : ''}</tbody></table>`
+    : '';
+
   const releaseLine = b.release
-    ? `After the last reserve release on ${us(b.release.date)} (${formatMoney(b.release.released)} released), ${formatMoney(b.release.balanceAfter)} remained.`
-    : `No reserve release in the history read; the balance carried in was ${formatMoney(b.carried)}.`;
+    ? `Last reserve release: ${us(b.release.date)} (${formatMoney(b.release.released)} released, ${formatMoney(b.release.balanceAfter)} remained).`
+    : 'No reserve release in the history read.';
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>${esc(client)} - Reserve breakdown</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: 'Segoe UI', system-ui, sans-serif; color: #1a1a1a; margin: 0; padding: 28px 36px; font-size: 13px; line-height: 1.45; }
-  h1 { font-size: 20px; margin: 0; } .sub { color: #6b7280; margin: 2px 0 12px; }
-  h2 { font-size: 14px; margin: 18px 0 4px; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; color: #1a1a1a; margin: 0; padding: 28px 36px; font-size: 12.5px; line-height: 1.4; }
+  h1 { font-size: 20px; margin: 0; } .sub { color: #6b7280; margin: 2px 0 0; }
+  h2 { font-size: 13.5px; margin: 16px 0 3px; }
   .head { border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }
-  .total { font-size: 16px; font-weight: 700; margin: 10px 0 0; }
-  table { border-collapse: collapse; width: 100%; margin-top: 4px; }
-  th { text-align: left; font-size: 11px; color: #6b7280; border-bottom: 1px solid #d1d5db; padding: 4px 6px; }
-  td { padding: 4px 6px; border-bottom: 1px solid #eee; } .r { text-align: right; font-variant-numeric: tabular-nums; }
+  table { border-collapse: collapse; width: 100%; margin-top: 3px; }
+  th { text-align: left; font-size: 11px; color: #6b7280; border-bottom: 1px solid #d1d5db; padding: 3px 6px; }
+  td { padding: 3px 6px; border-bottom: 1px solid #eee; } .r { text-align: right; font-variant-numeric: tabular-nums; } th.r { text-align: right; }
+  .m { color: #6b7280; } .note { color: #6b7280; font-size: 12px; }
+  .summary td { font-size: 14px; padding: 5px 6px; }
   tfoot td { font-weight: 700; border-top: 2px solid #1a1a1a; border-bottom: 0; }
-  tr { break-inside: avoid; } .note { color: #6b7280; font-size: 12px; margin-top: 6px; }
+  tr { break-inside: avoid; }
   @media print { body { padding: 0; } @page { margin: 14mm; } }
 </style></head><body>
-<div class="head"><h1>${esc(client)} — Reserve balance breakdown</h1><div class="sub">As of ${esc(us(asOf) || asOf)}</div>
-<div class="total">Current reserve balance: ${formatMoney(b.closing)}</div></div>
-
-<h2>1. Balance carried from the last release: ${formatMoney(b.carried)}</h2>
-<div class="note">${esc(releaseLine)}</div>
-${
-  carried
-    ? `<table><thead><tr><th>INV #</th><th>Load #</th><th>Broker</th><th class="r">Invoice amount</th><th class="r">Reserve held</th></tr></thead><tbody>${carried}</tbody>
-<tfoot><tr><td colspan="4">Invoices listed</td><td class="r">${formatMoney(b.carriedInvoices.reduce((s, h) => s + h.net, 0))}</td></tr></tfoot></table>`
-    : ''
-}
-${b.carriedUnattributed !== 0 ? `<div class="note">${formatMoney(b.carriedUnattributed)} of this balance comes from invoices older than the history read.</div>` : ''}
-
-<h2>2. Movements since the release: ${formatMoney(sinceTotal)}</h2>
-${
-  since
-    ? `<table><thead><tr><th>Date</th><th>Activity</th><th>INV #</th><th>Load #</th><th>Broker</th><th class="r">Amount</th></tr></thead><tbody>${since}</tbody>
-<tfoot><tr><td colspan="5">Total since the release</td><td class="r">${formatMoney(sinceTotal)}</td></tr></tfoot></table>`
-    : '<div class="note">No movements since the release.</div>'
-}
-
-<h2>Total</h2>
-<table><tbody><tr><td>Carried from the last release</td><td class="r">${formatMoney(b.carried)}</td></tr>
-<tr><td>Movements since</td><td class="r">${formatMoney(sinceTotal)}</td></tr></tbody>
-<tfoot><tr><td>Current reserve balance</td><td class="r">${formatMoney(b.carried + sinceTotal)}</td></tr></tfoot></table>
+<div class="head"><h1>${esc(client)} — Reserve balance breakdown</h1><div class="sub">As of ${esc(us(asOf) || asOf)} · ${esc(releaseLine)}</div></div>
+<table class="summary"><tbody>${summary}</tbody>
+<tfoot><tr><td>Current reserve balance</td><td class="r">${formatMoney(b.closing)}</td></tr></tfoot></table>
+${groups}${batches}${carried}
 ${autoPrint ? '<script>window.onload = function () { setTimeout(function () { window.print(); }, 250); };</script>' : ''}
 </body></html>`;
 }

@@ -16,74 +16,47 @@ const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_
 const daysOld = (isoDay: string, today: string) =>
   Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(isoDay + 'T00:00:00Z')) / (24 * 60 * 60 * 1000));
 
-/** A bar from 0 to 25% of A/R, with a mark at the limit. */
-const BAR_SCALE = CONCENTRATION_WARNING_PERCENT * 1.25;
 
-function ClientCard({ row, today }: { row: ConcentrationRow; today: string }) {
+/** One client, one table row: the same five broker columns every time, biggest first. */
+function ClientRow({ row, today }: { row: ConcentrationRow; today: string }) {
   const flagged = row.warnings.length > 0;
   const old = row.asOf ? daysOld(row.asOf, today) : 0;
   return (
-    <div className={`rounded-lg border px-4 py-3 ${flagged ? 'border-red/40 bg-red/5' : 'border-border'}`}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="text-sm font-semibold text-ink">
-          {row.label}
+    <tr className={`border-t border-border align-top ${flagged ? 'bg-red/5' : ''}`}>
+      <td className="px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-sm font-semibold text-ink">{row.label}</span>
           {flagged && (
-            <span className="ml-2 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">
+            <span className="rounded bg-red/10 px-1.5 py-0.5 text-[11px] font-medium text-red" title={row.warnings.join(' ')}>
               ⚠ Over {CONCENTRATION_WARNING_PERCENT}%
             </span>
           )}
-        </h3>
-        <span className="text-xs text-muted tabular-nums">
+        </div>
+        <div className="text-xs text-muted tabular-nums">
           {row.arBalance != null ? `A/R ${whole(row.arBalance)}` : 'No data yet'}
-          {row.asOf ? ` · ${row.asOf}` : ''}
-          {old > 3 ? <span className="ml-1 text-red">· {old} days old</span> : null}
-        </span>
-      </div>
-
-      {row.brokers.length === 0 ? (
-        <p className="mt-2 text-xs text-muted">No balances saved yet. Press “Refresh balances”.</p>
-      ) : (
-        <table className="mt-2 w-full text-sm tabular-nums">
-          <thead>
-            <tr className="border-b border-border text-right text-[11px] text-muted">
-              <th className="py-1 text-left font-semibold text-ink">Broker</th>
-              <th className="py-1 font-semibold text-ink">Balance</th>
-              <th className="w-36 py-1 pl-3 font-semibold text-ink">% of A/R</th>
-            </tr>
-          </thead>
-          <tbody>
-            {row.brokers.slice(0, BROKERS_SHOWN).map((b) => (
-              <tr key={b.name} className={`text-right ${b.over ? 'font-medium text-red' : 'text-ink'}`}>
-                <td className="max-w-[220px] truncate py-1 text-left" title={b.name}>
-                  {b.over ? '⚠ ' : ''}
-                  {b.name}
-                </td>
-                <td className="py-1">{whole(b.balance)}</td>
-                <td className="py-1 pl-3">
-                  <div className="flex items-center justify-end gap-2">
-                    <span className="relative inline-block h-1.5 w-16 overflow-hidden rounded-full bg-border">
-                      <span
-                        className={`absolute inset-y-0 left-0 rounded-full ${b.over ? 'bg-red' : 'bg-accent'}`}
-                        style={{ width: `${Math.min(100, (b.percent / BAR_SCALE) * 100)}%` }}
-                      />
-                    </span>
-                    <span className="w-12">{b.percent.toFixed(1)}%</span>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {flagged && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-red">
-          {row.warnings.map((w) => (
-            <li key={w}>{w}</li>
-          ))}
-        </ul>
-      )}
-    </div>
+          {row.asOf ? ` · ${row.asOf.slice(5, 7)}/${row.asOf.slice(8, 10)}` : ''}
+          {old > 3 ? <span className="text-red"> · {old} days old</span> : null}
+        </div>
+      </td>
+      {Array.from({ length: BROKERS_SHOWN }, (_, i) => {
+        const b = row.brokers[i];
+        return (
+          <td key={i} className="max-w-[170px] px-3 py-2">
+            {b ? (
+              <div title={`${b.name}: ${whole(b.balance)} (${b.percent.toFixed(1)}% of A/R)`}>
+                <div className={`text-sm tabular-nums ${b.over ? 'font-bold text-red' : 'text-ink'}`}>
+                  <span className="font-semibold">{b.percent.toFixed(1)}%</span>
+                  <span className="ml-2 text-xs font-normal text-muted">{whole(b.balance)}</span>
+                </div>
+                <div className={`truncate text-xs ${b.over ? 'text-red' : 'text-muted2'}`}>{b.name}</div>
+              </div>
+            ) : (
+              <span className="text-muted">—</span>
+            )}
+          </td>
+        );
+      })}
+    </tr>
   );
 }
 
@@ -134,14 +107,13 @@ export function BrokerConcentrationPage() {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="page-header">
         <h1 className="page-title">Broker Concentration</h1>
       </div>
-      <p className="text-sm text-muted2">
-        Each client's {BROKERS_SHOWN} biggest brokers by current balance, and how much of the client's A/R each one owes. A
-        client is flagged when one broker is more than {CONCENTRATION_WARNING_PERCENT}% of its A/R. Balances are saved every
-        night.
+      <p className="text-xs text-muted2">
+        Top {BROKERS_SHOWN} brokers per client by share of A/R. Flagged in red when one is more than {CONCENTRATION_WARNING_PERCENT}% of
+        its A/R. Saved every night.
       </p>
 
       {error && (
@@ -153,7 +125,7 @@ export function BrokerConcentrationPage() {
           type="button"
           disabled={!rows || rows.length === 0 || progress != null}
           onClick={() => void refresh()}
-          className="rounded-lg btn-primary px-4 py-2 text-sm disabled:opacity-60"
+          className="rounded-lg btn-primary px-3 py-1.5 text-sm disabled:opacity-60"
         >
           {progress ? `Refreshing ${progress.done + 1} of ${progress.total}…` : 'Refresh balances'}
         </button>
@@ -173,13 +145,13 @@ export function BrokerConcentrationPage() {
       )}
 
       {flagged.length > 0 && (
-        <div className="space-y-1 rounded-lg border border-red/40 bg-red/5 px-3 py-2" role="alert">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-red/40 bg-red/5 px-3 py-1.5" role="alert">
           <p className="text-sm font-medium text-red">
             ⚠ {flagged.length} client{flagged.length === 1 ? ' has' : 's have'} a broker over {CONCENTRATION_WARNING_PERCENT}% of A/R
           </p>
-          <label className="flex items-center gap-2 text-xs text-ink">
+          <label className="flex items-center gap-1.5 text-xs text-ink">
             <input type="checkbox" checked={onlyOver} onChange={(e) => setOnlyOver(e.target.checked)} />
-            Show only these clients
+            Only these
           </label>
         </div>
       )}
@@ -188,11 +160,27 @@ export function BrokerConcentrationPage() {
         <p className="py-6 text-center text-sm text-muted">No client has a portal login yet. Set one up on the Clients tab.</p>
       )}
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        {shown.map((row) => (
-          <ClientCard key={row.id} row={row} today={today} />
-        ))}
-      </div>
+      {shown.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <table className="w-full min-w-[880px] text-left">
+            <thead>
+              <tr className="bg-surface text-xs text-muted">
+                <th className="px-3 py-1.5 font-medium">Client</th>
+                {Array.from({ length: BROKERS_SHOWN }, (_, i) => (
+                  <th key={i} className="px-3 py-1.5 font-medium">
+                    {i === 0 ? 'Biggest broker' : `#${i + 1}`}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => (
+                <ClientRow key={row.id} row={row} today={today} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

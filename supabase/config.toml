@@ -24,3 +24,7 @@ verify_jwt = false
 # Rate con AI fill-in. Auth is checked inside.
 [functions.rate-con-ai]
 verify_jwt = false
+
+# Accident check for Client Insurance. Auth is checked inside.
+[functions.brokersnapshot-crashes]
+verify_jwt = false

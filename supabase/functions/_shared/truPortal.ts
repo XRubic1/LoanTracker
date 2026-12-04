@@ -986,6 +986,7 @@ export async function getInvoiceNotes(session: PortalSession, invoiceKey: number
 /** The broker's load / PO number for an invoice, looked up by invoice number (blank when the portal has none). */
 export async function findLoadNumber(session: PortalSession, invoiceNo: string): Promise<string> {
   const matches = await searchInvoices(session, { invoice: invoiceNo });
-  const exact = matches.find((m) => m.invoiceNo.toLowerCase() === invoiceNo.trim().toLowerCase()) ?? matches[0];
+  // Only an exact invoice number counts: the portal's search also answers with near matches.
+  const exact = matches.find((m) => m.invoiceNo.toLowerCase() === invoiceNo.trim().toLowerCase());
   return exact?.poId ?? '';
 }

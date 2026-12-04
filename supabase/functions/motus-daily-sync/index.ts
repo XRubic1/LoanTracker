@@ -17,6 +17,8 @@ import {
   parseMotusQuery,
 } from '../../../src/lib/motusInsurance.ts';
 import { fetchMotusReport } from '../_shared/motusLookup.ts';
+import { checkCrashes } from '../_shared/brokersnapshotCrashes.ts';
+import { cleanDot, inBatches } from '../../../src/lib/crashSummary.ts';
 
 const CONCURRENCY = 3;
 /** Stop starting new lookups after this long so the function can still write its results. */
@@ -62,6 +64,74 @@ function queryForRow(row: ClientInsuranceRow): string | null {
   const digits = mcText.replace(/\D/g, '');
   const mc = parseMotusQuery(/^(MC|FF|MX)/i.test(mcText) ? mcText : digits ? `MC${digits}` : '');
   return mc?.kind === 'docket' ? `${mc.prefix}${mc.number}` : null;
+}
+
+const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
+/** A check repeated within this time keeps the "previous" count, so a second run the same day does not hide a new fatality. */
+const SAME_DAY_MS = 20 * 60 * 60 * 1000;
+
+/**
+ * Accident check for this run's clients: every client's USDOT number goes to BrokerSnapshot in groups of up to 100
+ * (one request per group), and the latest result is saved for the MOTUS tab to warn about fatal accidents.
+ * Never throws: a problem here must not stop the MOTUS check. Returns what it found.
+ */
+async function saveAccidentChecks(
+  supabase: ReturnType<typeof createClient>,
+  rows: ClientInsuranceRow[]
+): Promise<{ checked: number; fatal: number; requests: number; note: string | null }> {
+  const token = Deno.env.get('BROKERSNAPSHOT_API_TOKEN');
+  if (!token) return { checked: 0, fatal: 0, requests: 0, note: 'Accidents: BROKERSNAPSHOT_API_TOKEN is not set, so accidents were not checked' };
+  const today = todayEt();
+  const byOwner = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const dot = cleanDot(row.dot);
+    if (!row.owner_id || !dot) continue;
+    byOwner.set(row.owner_id, (byOwner.get(row.owner_id) ?? new Set()).add(dot));
+  }
+  let checked = 0;
+  let fatal = 0;
+  let requests = 0;
+  try {
+    for (const [ownerId, dotSet] of byOwner) {
+      for (const dots of inBatches([...dotSet])) {
+        const { data: before } = await supabase
+          .from('client_crash_checks')
+          .select('dot, fatal_crashes, previous_fatal_crashes, checked_at')
+          .eq('owner_id', ownerId)
+          .in('dot', dots);
+        const known = new Map(
+          ((before ?? []) as { dot: string; fatal_crashes: number; previous_fatal_crashes: number; checked_at: string }[]).map((r) => [r.dot, r])
+        );
+        const check = await checkCrashes(token, dots, today);
+        requests += check.apiCalls;
+        const saved = dots.map((dot) => {
+          const s = check.results[dot];
+          const old = known.get(dot);
+          const recent = old != null && Date.now() - Date.parse(old.checked_at) < SAME_DAY_MS;
+          return {
+            owner_id: ownerId,
+            dot,
+            checked_at: new Date().toISOString(),
+            total: s.total,
+            fatal_crashes: s.fatalCrashes,
+            fatalities: s.fatalities,
+            injuries: s.injuries,
+            last_crash_date: s.lastDate,
+            previous_fatal_crashes: old ? (recent ? old.previous_fatal_crashes : old.fatal_crashes) : 0,
+            summary: s,
+          };
+        });
+        const { error } = await supabase.from('client_crash_checks').upsert(saved, { onConflict: 'owner_id,dot' });
+        if (error) throw new Error(error.message);
+        checked += saved.length;
+        fatal += saved.filter((r) => r.fatal_crashes > 0).length;
+      }
+    }
+    return { checked, fatal, requests, note: null };
+  } catch (err) {
+    return { checked, fatal, requests, note: `Accidents: ${err instanceof Error ? err.message : String(err)}` };
+  }
 }
 
 Deno.serve(async (req) => {
@@ -154,6 +224,8 @@ Deno.serve(async (req) => {
     const work = rows.filter((_, i) => i % parts === part).filter((row) => queryForRow(row));
 
     const startedAt = Date.now();
+    // Accidents first: one quick request per 100 clients, so a slow MOTUS run cannot crowd it out.
+    const accidents = await saveAccidentChecks(supabase, work);
     let cursor = 0;
     let checked = 0;
     let suggested = 0;
@@ -278,6 +350,7 @@ Deno.serve(async (req) => {
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
     const skipped = work.length - checked;
+    if (accidents.note) messages.push(accidents.note);
     if (skipped > 0) messages.push(`${skipped} client(s) not reached before the time limit`);
     const finalStatus = errors === 0 ? 'success' : errors < checked ? 'partial' : 'failed';
     await supabase
@@ -302,6 +375,9 @@ Deno.serve(async (req) => {
       suggestions: suggested,
       errors_count: errors,
       hits,
+      accidents_checked: accidents.checked,
+      accidents_fatal: accidents.fatal,
+      accidents_requests: accidents.requests,
     });
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : String(err) }, 500);

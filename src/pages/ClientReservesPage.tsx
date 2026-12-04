@@ -69,12 +69,11 @@ function CauseCard({ cause }: { cause: ReserveCause }) {
   );
 }
 
-/** What the current balance is made of: the balance left after the last release, and every movement since. */
+/** What the current balance is made of: the balance left after the last release, then each kind of movement since. */
 function BreakdownSection({ client, report, b }: { client: string; report: ReserveReport; b: ReserveBreakdown }) {
-  const [more, setMore] = useState(false);
-  const sinceTotal = b.since.reduce((sum, e) => sum + e.amount, 0);
+  const batchNet = b.batches.reduce((sum, d) => sum + d.net, 0);
   return (
-    <div className="space-y-1.5 rounded-lg border border-border px-3 py-2">
+    <div className="space-y-2 rounded-lg border border-border px-3 py-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-medium uppercase tracking-widest text-label">Balance breakdown</p>
         <button
@@ -86,60 +85,121 @@ function BreakdownSection({ client, report, b }: { client: string; report: Reser
           Export PDF
         </button>
       </div>
-      <p className="text-sm text-ink tabular-nums">
-        <span className="font-semibold">{formatMoney(b.closing)}</span> now ={' '}
-        <span className="font-medium">{formatMoney(b.carried)}</span> carried{b.release ? ` after the ${short(b.release.date)} release` : ''} +{' '}
-        <span className="font-medium">{formatMoney(sinceTotal)}</span> since
-      </p>
-      {b.since.length === 0 ? (
-        <p className="text-xs text-muted">No movements since the release.</p>
-      ) : (
-        <table className="w-full text-xs tabular-nums">
-          <tbody>
-            {b.since.map((e, i) => (
-              <tr key={i} className="border-t border-border/60">
-                <td className="py-1 pr-2 text-muted">{short(e.date)}</td>
-                <td className="py-1 pr-2 text-ink">
-                  {e.invNo ? `INV ${e.invNo}` : e.activity || e.description || 'Entry'}
-                  {e.loadNo ? <span className="text-muted"> · Load {e.loadNo}</span> : null}
-                </td>
-                <td className="hidden py-1 pr-2 text-muted sm:table-cell">{e.broker}</td>
-                <td className={`py-1 text-right ${e.amount < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(e.amount)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {(b.carriedInvoices.length > 0 || b.carriedUnattributed !== 0) && (
-        <>
-          <button type="button" onClick={() => setMore((v) => !v)} className="text-xs text-accent underline">
-            {more ? 'Hide' : 'Show'} what the {formatMoney(b.carried)} carried is made of
-          </button>
-          {more && (
-            <table className="w-full text-xs tabular-nums">
-              <tbody>
-                {b.carriedInvoices.map((h) => (
-                  <tr key={h.invoiceKey} className="border-t border-border/60">
-                    <td className="py-1 pr-2 text-ink">
-                      INV {h.invNo}
-                      {h.loadNo ? <span className="text-muted"> · Load {h.loadNo}</span> : null}
-                    </td>
-                    <td className="hidden py-1 pr-2 text-muted sm:table-cell">{h.broker}</td>
-                    <td className="py-1 text-right text-ink">{formatMoney(h.net)}</td>
-                  </tr>
-                ))}
-                {b.carriedUnattributed !== 0 && (
-                  <tr className="border-t border-border/60">
-                    <td colSpan={2} className="py-1 pr-2 text-muted">
-                      Older invoices (before the history read)
-                    </td>
-                    <td className="py-1 text-right text-ink">{formatMoney(b.carriedUnattributed)}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+
+      <table className="w-full text-sm tabular-nums">
+        <tbody>
+          <tr>
+            <td className="py-1 text-ink">
+              {b.release ? `Left after the ${short(b.release.date)} release` : 'Carried in'}
+            </td>
+            <td className="py-1 text-right text-ink">{formatMoney(b.carried)}</td>
+          </tr>
+          {b.groups.map((g) => (
+            <tr key={g.key} className="border-t border-border/60">
+              <td className="py-1 text-ink">
+                {g.label} <span className="text-xs text-muted">({g.count})</span>
+              </td>
+              <td className={`py-1 text-right ${g.total < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(g.total)}</td>
+            </tr>
+          ))}
+          {b.batches.length > 0 && (
+            <tr className="border-t border-border/60">
+              <td className="py-1 text-ink">
+                Funding batches, held less applied <span className="text-xs text-muted">({b.batches.length} days)</span>
+              </td>
+              <td className={`py-1 text-right ${batchNet < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(batchNet)}</td>
+            </tr>
           )}
-        </>
+          <tr className="border-t-2 border-ink/40 font-semibold">
+            <td className="py-1 text-ink">Reserve balance now</td>
+            <td className={`py-1 text-right ${b.closing < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(b.closing)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      {b.groups.map((g) => (
+        <details key={g.key} className="text-xs">
+          <summary className="cursor-pointer text-accent">
+            {g.label}: {g.items.length ? `the ${g.items.length} biggest` : 'all small entries'}
+          </summary>
+          <table className="mt-1 w-full tabular-nums">
+            <tbody>
+              {g.items.map((e, i) => (
+                <tr key={i} className="border-t border-border/60">
+                  <td className="py-1 pr-2 text-muted">{short(e.date)}</td>
+                  <td className="py-1 pr-2 text-ink">
+                    INV {e.invNo || '—'}
+                    {e.loadNo ? <span className="text-muted"> · Load {e.loadNo}</span> : null}
+                  </td>
+                  <td className="hidden py-1 pr-2 text-muted sm:table-cell">{e.broker}</td>
+                  <td className={`py-1 text-right ${e.amount < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(e.amount)}</td>
+                </tr>
+              ))}
+              {g.restCount > 0 && (
+                <tr className="border-t border-border/60 text-muted">
+                  <td colSpan={3} className="py-1 pr-2">
+                    + {g.restCount} smaller {g.restCount === 1 ? 'entry' : 'entries'}
+                  </td>
+                  <td className="py-1 text-right">{formatMoney(g.restTotal)}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </details>
+      ))}
+
+      {b.batches.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-accent">Funding batches by day</summary>
+          <table className="mt-1 w-full tabular-nums">
+            <thead>
+              <tr className="text-right text-muted">
+                <th className="py-1 text-left font-medium">Day</th>
+                <th className="py-1 font-medium">Held</th>
+                <th className="py-1 font-medium">Applied</th>
+                <th className="py-1 font-medium">Net</th>
+              </tr>
+            </thead>
+            <tbody>
+              {b.batches.map((d) => (
+                <tr key={d.date} className="border-t border-border/60 text-right">
+                  <td className="py-1 text-left text-muted">{short(d.date)}</td>
+                  <td className="py-1 text-ink">{formatMoney(d.held)}</td>
+                  <td className="py-1 text-ink">{formatMoney(d.applied)}</td>
+                  <td className={`py-1 ${d.net < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(d.net)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+
+      {(b.carriedInvoices.length > 0 || b.carriedUnattributed !== 0) && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-accent">What the {formatMoney(b.carried)} carried is made of</summary>
+          <table className="mt-1 w-full tabular-nums">
+            <tbody>
+              {b.carriedInvoices.map((h) => (
+                <tr key={h.invoiceKey} className="border-t border-border/60">
+                  <td className="py-1 pr-2 text-ink">
+                    INV {h.invNo}
+                    {h.loadNo ? <span className="text-muted"> · Load {h.loadNo}</span> : null}
+                  </td>
+                  <td className="hidden py-1 pr-2 text-muted sm:table-cell">{h.broker}</td>
+                  <td className="py-1 text-right text-ink">{formatMoney(h.net)}</td>
+                </tr>
+              ))}
+              {b.carriedUnattributed !== 0 && (
+                <tr className="border-t border-border/60">
+                  <td colSpan={2} className="py-1 pr-2 text-muted">
+                    Older invoices (before the history read)
+                  </td>
+                  <td className="py-1 text-right text-ink">{formatMoney(b.carriedUnattributed)}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </details>
       )}
     </div>
   );
