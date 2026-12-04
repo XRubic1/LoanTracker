@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchMotusAutoCheck, type MotusAutoCheckData } from '@/lib/motusAutoCheck';
 
-const EMPTY: MotusAutoCheckData = { runs: [], suggestions: [], inactive: [], goodIds: [], fatal: [] };
+const EMPTY: MotusAutoCheckData = { runs: [], suggestions: [], inactive: [], goodIds: [], fatal: [], accidents: { checked: 0, last: null, error: null } };
 const REFRESH_MS = 5 * 60 * 1000;
 
 /** Latest automatic MOTUS check results; refreshes every few minutes and on demand. */

@@ -7,7 +7,7 @@ const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_
 
 const whole = (n: number | null) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
 
-export const REVIEW_MESSAGE = 'Significant decrease in A/R — manual review required.';
+export const REVIEW_MESSAGE = 'Risk warning — manual review required.';
 
 /** A sales comparison: the verdict, the percent and the amounts behind it. */
 function SalesVs({ vs, label }: { vs: SalesCompare | null; label: string }) {
@@ -249,8 +249,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
       {flagged.length > 0 && (
         <div className="space-y-1.5 rounded-lg border border-red/40 bg-red/5 px-3 py-2" role="alert">
           <p className="text-sm font-medium text-red">
-            ⚠ {flagged.length} client{flagged.length === 1 ? ' shows' : 's show'} a significant decrease in A/R and
-            {flagged.length === 1 ? ' requires' : ' require'} manual review
+            ⚠ {flagged.length} client{flagged.length === 1 ? '' : 's'} need{flagged.length === 1 ? 's' : ''} a manual review
           </p>
           <ul className="space-y-0.5 text-xs text-ink">
             {flagged.map((r) => (
@@ -345,6 +344,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
                         Review
                       </span>
                     )}
+                    {row.review.length > 0 && <div className="mt-0.5 text-[11px] font-normal text-red">{row.review.join(' ')}</div>}
                   </td>
                   {view === 'weekly' ? (
                     <>

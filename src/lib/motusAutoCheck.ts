@@ -48,6 +48,8 @@ export interface MotusAutoCheckData {
   goodIds: number[];
   /** Clients with a fatal accident, from the last daily accident check. */
   fatal: MotusFatalFinding[];
+  /** Whether accidents have been checked at all: how many clients, when last, and any problem reading them. */
+  accidents: { checked: number; last: string | null; error: string | null };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -112,7 +114,19 @@ export async function fetchMotusAutoCheck(ownerId?: string): Promise<MotusAutoCh
       checked_at: log.created_at,
     }));
   }
-  return { runs, suggestions, inactive, goodIds, fatal: await fetchFatalFindings(ownerId) };
+  const [fatal, accidents] = await Promise.all([fetchFatalFindings(ownerId), fetchAccidentStatus(ownerId)]);
+  return { runs, suggestions, inactive, goodIds, fatal, accidents };
+}
+
+/** How many clients have an accident check saved and when the newest was; says so when the table cannot be read. */
+async function fetchAccidentStatus(ownerId?: string): Promise<MotusAutoCheckData['accidents']> {
+  const supabase = getSupabase();
+  if (!supabase) return { checked: 0, last: null, error: null };
+  let query = supabase.from('client_crash_checks').select('checked_at', { count: 'exact' }).order('checked_at', { ascending: false }).limit(1);
+  if (ownerId) query = query.eq('owner_id', ownerId);
+  const { data, count, error } = await query;
+  if (error) return { checked: 0, last: null, error: error.message };
+  return { checked: count ?? 0, last: ((data ?? [])[0] as { checked_at: string } | undefined)?.checked_at ?? null, error: null };
 }
 
 /** Saved accident checks with a fatal crash. A problem here (e.g. the table is not created yet) must not hide the rest. */

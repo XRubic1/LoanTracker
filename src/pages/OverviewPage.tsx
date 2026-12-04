@@ -32,6 +32,7 @@ import {
 import { PastCancellationActions } from '@/components/InsuranceRenewalActions';
 import { AaaPaymentForm } from '@/components/AaaPaymentForm';
 import { AaaDuesSection } from '@/components/AaaDuesSection';
+import { ClientWatchCard } from '@/components/ClientWatchCard';
 
 /* Saturated palette that reads well on a white/light background */
 const CHART_COLORS = ['#7F77DD', '#D85A30', '#D4537E', '#BA7517', '#1D9E75', '#378ADD', '#534AB7', '#888780', '#E24B4A'];
@@ -184,6 +185,8 @@ export function OverviewPage({
             tone={urgentCount > 0 ? 'red' : 'muted'}
           />
         </div>
+
+        <ClientWatchCard loans={loans} aaaDues={aaaDues} clientInsurance={clientInsurance} />
 
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
           {/* ── Main column ── */}

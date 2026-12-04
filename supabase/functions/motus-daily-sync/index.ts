@@ -17,7 +17,7 @@ import {
   parseMotusQuery,
 } from '../../../src/lib/motusInsurance.ts';
 import { fetchMotusReport } from '../_shared/motusLookup.ts';
-import { checkCrashes } from '../_shared/brokersnapshotCrashes.ts';
+import { checkCrashes, saveCrashChecks } from '../_shared/brokersnapshotCrashes.ts';
 import { cleanDot, inBatches } from '../../../src/lib/crashSummary.ts';
 
 const CONCURRENCY = 3;
@@ -68,9 +68,6 @@ function queryForRow(row: ClientInsuranceRow): string | null {
 
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 
-/** A check repeated within this time keeps the "previous" count, so a second run the same day does not hide a new fatality. */
-const SAME_DAY_MS = 20 * 60 * 60 * 1000;
-
 /**
  * Accident check for this run's clients: every client's USDOT number goes to BrokerSnapshot in groups of up to 100
  * (one request per group), and the latest result is saved for the MOTUS tab to warn about fatal accidents.
@@ -95,37 +92,11 @@ async function saveAccidentChecks(
   try {
     for (const [ownerId, dotSet] of byOwner) {
       for (const dots of inBatches([...dotSet])) {
-        const { data: before } = await supabase
-          .from('client_crash_checks')
-          .select('dot, fatal_crashes, previous_fatal_crashes, checked_at')
-          .eq('owner_id', ownerId)
-          .in('dot', dots);
-        const known = new Map(
-          ((before ?? []) as { dot: string; fatal_crashes: number; previous_fatal_crashes: number; checked_at: string }[]).map((r) => [r.dot, r])
-        );
         const check = await checkCrashes(token, dots, today);
         requests += check.apiCalls;
-        const saved = dots.map((dot) => {
-          const s = check.results[dot];
-          const old = known.get(dot);
-          const recent = old != null && Date.now() - Date.parse(old.checked_at) < SAME_DAY_MS;
-          return {
-            owner_id: ownerId,
-            dot,
-            checked_at: new Date().toISOString(),
-            total: s.total,
-            fatal_crashes: s.fatalCrashes,
-            fatalities: s.fatalities,
-            injuries: s.injuries,
-            last_crash_date: s.lastDate,
-            previous_fatal_crashes: old ? (recent ? old.previous_fatal_crashes : old.fatal_crashes) : 0,
-            summary: s,
-          };
-        });
-        const { error } = await supabase.from('client_crash_checks').upsert(saved, { onConflict: 'owner_id,dot' });
-        if (error) throw new Error(error.message);
-        checked += saved.length;
-        fatal += saved.filter((r) => r.fatal_crashes > 0).length;
+        const result = await saveCrashChecks(supabase as never, ownerId, dots, check.results);
+        checked += result.saved;
+        fatal += result.fatal;
       }
     }
     return { checked, fatal, requests, note: null };

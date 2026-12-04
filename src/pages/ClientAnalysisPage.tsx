@@ -353,23 +353,21 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
           {charts.length === 0 && <p className="py-4 text-center text-sm text-muted">No balances yet. Press “Update now”.</p>}
           {pattern.total > 0 && (
             <div className="overflow-x-auto rounded-lg border border-border">
-              <div className="bg-surface px-3 py-1.5 text-xs font-medium text-ink">When this client submits batches (last 6 months)</div>
+              <div className="bg-surface px-3 py-1.5 text-xs font-medium text-ink">Batches sent, by day of the week (last 6 months)</div>
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className="text-xs text-muted">
                     <th className="px-3 py-1 text-left font-medium">Day</th>
                     <th className="px-3 py-1 text-right font-medium">Batches</th>
-                    <th className="px-3 py-1 text-right font-medium">Share</th>
-                    <th className="px-3 py-1 text-right font-medium">Amount</th>
+                    <th className="px-3 py-1 text-right font-medium">Total sent</th>
                   </tr>
                 </thead>
                 <tbody>
                   {WEEKDAYS.map((w, i) => (
-                    <tr key={w} className={`border-t border-border ${pattern.usual?.index === i ? 'bg-accent/10 font-semibold' : ''}`}>
+                    <tr key={w} className={`border-t border-border ${pattern.sendDays.includes(i) ? 'bg-accent/10 font-semibold' : ''}`}>
                       <td className="px-3 py-1 text-ink">{w}</td>
                       <td className="px-3 py-1 text-right text-ink">{pattern.counts[i]}</td>
-                      <td className="px-3 py-1 text-right text-muted">{Math.round((pattern.counts[i] / pattern.total) * 100)}%</td>
-                      <td className="px-3 py-1 text-right text-ink">{Math.round(pattern.amounts[i]).toLocaleString('en-US')}</td>
+                      <td className="px-3 py-1 text-right text-ink">${Math.round(pattern.amounts[i]).toLocaleString('en-US')}</td>
                     </tr>
                   ))}
                 </tbody>

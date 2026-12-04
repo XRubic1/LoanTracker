@@ -9,7 +9,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { resolveCaller } from '../_shared/portalAccess.ts';
-import { checkCrashes } from '../_shared/brokersnapshotCrashes.ts';
+import { checkCrashes, saveCrashChecks } from '../_shared/brokersnapshotCrashes.ts';
 import { CRASH_BATCH_SIZE, cleanDot } from '../../../src/lib/crashSummary.ts';
 
 const cors = {
@@ -43,7 +43,14 @@ Deno.serve(async (req) => {
 
     const today = todayEt();
     const check = await checkCrashes(token, dots, today);
-    return json({ ok: true, checkedAt: new Date().toISOString(), from: check.from, to: today, mode: check.mode, apiCalls: check.apiCalls, results: check.results });
+    // Keep the result so the MOTUS tab and the dashboard show fatal accidents too; a problem saving must not hide the answer.
+    let saveError: string | null = null;
+    try {
+      await saveCrashChecks(admin, caller.ownerId, dots, check.results);
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : 'Could not save the result.';
+    }
+    return json({ ok: true, checkedAt: new Date().toISOString(), from: check.from, to: today, mode: check.mode, apiCalls: check.apiCalls, results: check.results, saveError });
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : 'Something went wrong.' }, 500);
   }

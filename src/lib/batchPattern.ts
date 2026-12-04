@@ -22,6 +22,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const PATTERN_WEEKS = 26;
 /** A day counts as "usual" only when at least this share of batches fall on it. */
 export const STEADY_SHARE = 60;
+/** A weekday is one the client sends on when it holds at least this share of its batches. */
+const SEND_DAY_SHARE = 20;
+/** A client with at least this share on every weekday is simply sending every weekday. */
+const EVERY_DAY_SHARE = 10;
 
 /** 0 = Monday … 6 = Sunday. */
 export const weekdayIndex = (isoDay: string): number => (new Date(isoDay + 'T00:00:00Z').getUTCDay() + 6) % 7;
@@ -41,6 +45,10 @@ export interface Pattern {
   /** The weekday with the most batches (null when there are none). */
   usual: { index: number; name: string; share: number } | null;
   steady: boolean;
+  /** The weekdays it sends on, Monday first (empty with no batches). */
+  sendDays: number[];
+  /** Those days in words: "Every weekday", "Tue", "Mon, Thu". */
+  daysLabel: string;
   /** Batches per week over the weeks looked at. */
   perWeek: number;
   last: string | null;
@@ -68,13 +76,16 @@ export function clientPattern(rows: BatchRow[], today: string): Pattern {
   const perWeek = total === 0 ? 0 : Math.round((total / weeks) * 10) / 10;
   const last = mine.reduce<string | null>((m, r) => (m == null || r.post_date > m ? r.post_date : m), null);
   const steady = usual != null && usual.share >= STEADY_SHARE;
+  const share = (i: number) => (total === 0 ? 0 : (counts[i] / total) * 100);
+  let sendDays = counts.map((_, i) => i).filter((i) => share(i) >= SEND_DAY_SHARE);
+  const everyWeekday = total > 0 && [0, 1, 2, 3, 4].every((i) => share(i) >= EVERY_DAY_SHARE);
+  if (sendDays.length === 0 && usual) sendDays = [usual.index];
+  const daysLabel = total === 0 ? 'No batches' : everyWeekday || sendDays.filter((i) => i < 5).length >= 4 ? 'Every weekday' : sendDays.map((i) => WEEKDAYS[i]).join(', ');
   const sentence =
     usual == null
       ? 'No batches found in the last 6 months.'
-      : steady
-        ? `Usually submits on ${usual.name} (${usual.share}% of ${total} batches), about ${perWeek} a week. Last batch ${md(last as string)}.`
-        : `No fixed day: most often ${usual.name} (${usual.share}% of ${total} batches), about ${perWeek} a week. Last batch ${md(last as string)}.`;
-  return { total, counts, amounts, usual, steady, perWeek, last, sentence };
+      : `Sends batches: ${daysLabel === 'Every weekday' ? 'every weekday' : daysLabel} (${total} batches in 6 months, about ${perWeek} a week). Last batch ${md(last as string)}.`;
+  return { total, counts, amounts, usual, steady, sendDays, daysLabel, perWeek, last, sentence };
 }
 
 /** Batches per week (weeks start Monday), oldest first, for the last `weeks` weeks including this one. */
@@ -91,6 +102,59 @@ export function weeklyBatchCounts(rows: BatchRow[], today: string, weeks = 12): 
   return starts.map((s) => ({ label: md(s), value: counts.get(s) ?? 0 }));
 }
 
+export interface WeekAmounts {
+  /** Monday of the week (YYYY-MM-DD). */
+  start: string;
+  /** Dollars of batches per weekday, Monday first. */
+  amounts: number[];
+  total: number;
+  count: number;
+}
+
+export interface DayDollars {
+  /** Newest week first. */
+  weeks: WeekAmounts[];
+  /** Dollars per weekday over all the weeks, Monday first. */
+  totals: number[];
+  total: number;
+  count: number;
+  avgPerWeek: number;
+  /** The weekday with the most dollars (null when nothing was sent). */
+  bestDay: string | null;
+}
+
+/** What one client's batches came to on each weekday of each of the last `weeks` weeks (this week included). */
+export function dayDollars(rows: BatchRow[], today: string, weeks = 12): DayDollars {
+  const thisWeek = mondayOf(today);
+  const list: WeekAmounts[] = Array.from({ length: weeks }, (_, i) => ({
+    start: new Date(Date.parse(thisWeek + 'T00:00:00Z') - i * 7 * DAY_MS).toISOString().slice(0, 10),
+    amounts: new Array<number>(7).fill(0),
+    total: 0,
+    count: 0,
+  }));
+  const byStart = new Map(list.map((w) => [w.start, w]));
+  for (const r of rows) {
+    if (r.post_date > today) continue;
+    const week = byStart.get(mondayOf(r.post_date));
+    if (!week) continue;
+    week.amounts[weekdayIndex(r.post_date)] += r.amount;
+    week.total += r.amount;
+    week.count += 1;
+  }
+  const totals = new Array<number>(7).fill(0);
+  for (const w of list) w.amounts.forEach((a, i) => (totals[i] += a));
+  const total = list.reduce((sum, w) => sum + w.total, 0);
+  const best = totals.reduce((a, t, i) => (t > totals[a] ? i : a), 0);
+  return {
+    weeks: list,
+    totals,
+    total,
+    count: list.reduce((sum, w) => sum + w.count, 0),
+    avgPerWeek: total / weeks,
+    bestDay: total > 0 ? FULL[best] : null,
+  };
+}
+
 export interface ClientDays extends Pattern {
   id: number;
   label: string;
@@ -100,10 +164,10 @@ export interface BatchDaysOverview {
   clients: ClientDays[];
   /** Batches per weekday across every client, Monday first. */
   totals: number[];
-  /** For each weekday, the clients whose usual day it is (steady ones only), most batches first. */
-  byDay: { day: string; clients: string[] }[];
-  /** Clients with no steady day, or no batches. */
-  noFixedDay: string[];
+  /** Clients grouped by the days they send on ("Every weekday", "Tue", "Mon, Thu"), biggest group first. */
+  groups: { label: string; clients: string[] }[];
+  /** Clients with no batches in the last 6 months. */
+  noBatches: string[];
   weekly: { label: string; value: number }[];
 }
 
@@ -112,18 +176,22 @@ export function batchDaysOverview(accounts: Account[], rows: BatchRow[], today: 
   for (const r of rows) byAccount.set(r.account_id, [...(byAccount.get(r.account_id) ?? []), r]);
   const clients: ClientDays[] = accounts
     .map((a) => ({ id: a.id, label: a.label, ...clientPattern(byAccount.get(a.id) ?? [], today) }))
-    .sort((a, b) => (a.usual?.index ?? 9) - (b.usual?.index ?? 9) || b.total - a.total || a.label.localeCompare(b.label));
+    .sort((a, b) => a.label.localeCompare(b.label));
   const totals = new Array<number>(7).fill(0);
   for (const c of clients) c.counts.forEach((n, i) => (totals[i] += n));
-  const byDay = FULL.map((day, i) => ({
-    day,
-    clients: clients.filter((c) => c.steady && c.usual?.index === i).map((c) => c.label),
-  }));
+  const grouped = new Map<string, string[]>();
+  for (const c of clients) if (c.total > 0) grouped.set(c.daysLabel, [...(grouped.get(c.daysLabel) ?? []), c.label]);
+  const groups = [...grouped.entries()]
+    .map(([label, names]) => ({ label, clients: names }))
+    .sort((a, b) => b.clients.length - a.clients.length || a.label.localeCompare(b.label));
+  // The client list reads best with the biggest groups first.
+  const rank = new Map(groups.map((g, i) => [g.label, i]));
+  clients.sort((a, b) => (rank.get(a.daysLabel) ?? 99) - (rank.get(b.daysLabel) ?? 99) || a.label.localeCompare(b.label));
   return {
     clients,
     totals,
-    byDay,
-    noFixedDay: clients.filter((c) => !c.steady).map((c) => c.label),
+    groups,
+    noBatches: clients.filter((c) => c.total === 0).map((c) => c.label),
     weekly: weeklyBatchCounts(rows, today),
   };
 }

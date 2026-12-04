@@ -11,6 +11,8 @@ import {
   type CrashSummary,
 } from '../../../src/lib/crashSummary.ts';
 
+import type { Admin } from './portalAccess.ts';
+
 const API = 'https://brokersnapshot.com/api/v2';
 /** Pages read for one request: 100 rows each. Past this the counts may be low and the answer says so. */
 const MAX_PAGES = 40;
@@ -145,4 +147,50 @@ export async function checkCrashes(token: string, dots: string[], today: string)
   const results: Record<string, CrashSummary> = {};
   for (const dot of dots) results[dot] = summarizeCrashes(rows.filter((r) => r.dot === dot), today, truncated);
   return { mode, apiCalls, from, results };
+}
+
+/** A check repeated within this time keeps the "previous" count, so a second run the same day does not hide a new fatality. */
+const SAME_DAY_MS = 20 * 60 * 60 * 1000;
+
+/**
+ * Keep each client's latest accident check (one row per owner and USDOT number) for the MOTUS tab and the dashboard.
+ * "previous_fatal_crashes" is the count at the check before, so a fresh fatality can be shown as new.
+ */
+export async function saveCrashChecks(
+  admin: Admin,
+  ownerId: string,
+  dots: string[],
+  results: Record<string, CrashSummary>
+): Promise<{ saved: number; fatal: number }> {
+  const { data: before } = await admin
+    .from('client_crash_checks')
+    .select('dot, fatal_crashes, previous_fatal_crashes, checked_at')
+    .eq('owner_id', ownerId)
+    .in('dot', dots);
+  const known = new Map(
+    ((before ?? []) as { dot: string; fatal_crashes: number; previous_fatal_crashes: number; checked_at: string }[]).map((r) => [r.dot, r])
+  );
+  const rows = dots
+    .filter((dot) => results[dot])
+    .map((dot) => {
+      const s = results[dot];
+      const old = known.get(dot);
+      const recent = old != null && Date.now() - Date.parse(old.checked_at) < SAME_DAY_MS;
+      return {
+        owner_id: ownerId,
+        dot,
+        checked_at: new Date().toISOString(),
+        total: s.total,
+        fatal_crashes: s.fatalCrashes,
+        fatalities: s.fatalities,
+        injuries: s.injuries,
+        last_crash_date: s.lastDate,
+        previous_fatal_crashes: old ? (recent ? old.previous_fatal_crashes : old.fatal_crashes) : 0,
+        summary: s,
+      };
+    });
+  if (rows.length === 0) return { saved: 0, fatal: 0 };
+  const { error } = await admin.from('client_crash_checks').upsert(rows, { onConflict: 'owner_id,dot' });
+  if (error) throw new Error(error.message);
+  return { saved: rows.length, fatal: rows.filter((r) => r.fatal_crashes > 0).length };
 }

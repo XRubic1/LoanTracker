@@ -267,6 +267,14 @@ export const MANUAL_FIELD_FOR = {
 export const REVIEW_DROP_PERCENT = 30;
 /** Balances under this are too small to raise a warning over. */
 export const REVIEW_MIN_BALANCE = 5000;
+/** A slide counts when A/R is down at least this much (percent) over 90 days and still falling in the last 30 and 7 days. */
+export const SLIDE_90_PERCENT = 20;
+/** Last month's sales this far down (percent) on the months before is a warning. */
+export const SALES_DROP_PERCENT = 40;
+/** A/R growing faster than this (percent) in 30 days is worth checking: new invoices may not be real. */
+export const FAST_GROWTH_PERCENT = 50;
+/** The loan is this close to the credit limit (percent of it) or over it. */
+export const NEAR_LIMIT_PERCENT = 95;
 /** Last month's average is compared with the average of this many months before it. */
 export const BASELINE_MONTHS = 3;
 /** A move over 90 days smaller than this (percent) counts as steady. */
@@ -478,9 +486,38 @@ export function compareLastMonth(
   };
 }
 
-/** Reasons a client needs a manual look: its A/R fell by more than REVIEW_DROP_PERCENT. */
-export function reviewReasons(change30: Change | null, compare: MonthCompare | null, latestBalance: number | null): string[] {
+/** More facts about the client that the rules look at (all optional). */
+export interface RiskInputs {
+  change7?: Change | null;
+  change90?: Change | null;
+  /** Loan balance and credit limit on the latest day (0 when the portal gave none). */
+  loan?: number | null;
+  creditLimit?: number | null;
+}
+
+/**
+ * Reasons a client needs a manual look, most serious first:
+ *  - over its credit limit, or within 5% of it
+ *  - A/R down 30% in 30 days, or last month's average down 30% on the months before
+ *  - a steady slide: down 20% over 90 days and still falling this month and this week
+ *  - last month's sales down 40% on the months before
+ *  - A/R up 50% in 30 days (check the new invoices are real)
+ * Small balances (under REVIEW_MIN_BALANCE) never raise a warning.
+ */
+export function reviewReasons(
+  change30: Change | null,
+  compare: MonthCompare | null,
+  latestBalance: number | null,
+  more: RiskInputs = {}
+): string[] {
   const reasons: string[] = [];
+  const limit = more.creditLimit ?? 0;
+  const loan = more.loan ?? 0;
+  if (limit > 0 && loan > 0) {
+    const used = (loan / limit) * 100;
+    if (used > 100) reasons.push(`Over the credit limit: the loan is ${used.toFixed(0)}% of it.`);
+    else if (used >= NEAR_LIMIT_PERCENT) reasons.push(`Close to the credit limit: the loan is ${used.toFixed(0)}% of it.`);
+  }
   if (change30?.percent != null && latestBalance != null) {
     const before = latestBalance - change30.amount;
     if (change30.percent <= -REVIEW_DROP_PERCENT && before >= REVIEW_MIN_BALANCE) {
@@ -490,6 +527,33 @@ export function reviewReasons(change30: Change | null, compare: MonthCompare | n
   const b = compare?.balance;
   if (b?.percent != null && b.percent <= -REVIEW_DROP_PERCENT && b.baseline >= REVIEW_MIN_BALANCE) {
     reasons.push(`Last month's average A/R is down ${Math.abs(b.percent).toFixed(0)}% on the months before.`);
+  }
+
+  const c90 = more.change90;
+  const c7 = more.change7;
+  if (
+    latestBalance != null &&
+    c90?.percent != null &&
+    c90.percent <= -SLIDE_90_PERCENT &&
+    latestBalance - c90.amount >= REVIEW_MIN_BALANCE &&
+    change30 != null &&
+    change30.amount < 0 &&
+    c7 != null &&
+    c7.amount < 0 &&
+    !reasons.some((r) => r.includes('30 days'))
+  ) {
+    reasons.push(`A/R keeps falling: down ${Math.abs(c90.percent).toFixed(0)}% in 90 days and still dropping.`);
+  }
+
+  const s = compare?.sales;
+  if (s?.percent != null && s.percent <= -SALES_DROP_PERCENT && s.baseline >= REVIEW_MIN_BALANCE) {
+    reasons.push(`Last month's sales are down ${Math.abs(s.percent).toFixed(0)}% on the months before.`);
+  }
+
+  if (change30?.percent != null && latestBalance != null && change30.percent >= FAST_GROWTH_PERCENT) {
+    if (latestBalance - change30.amount >= REVIEW_MIN_BALANCE) {
+      reasons.push(`A/R grew ${change30.percent.toFixed(0)}% in 30 days. Check the new invoices are real.`);
+    }
   }
   return reasons;
 }
@@ -504,7 +568,7 @@ export interface Assessment {
 
 /** How one client's A/R is moving: recent changes, last month against the months before, and any warning. */
 export function assess(
-  daily: BalanceDay[],
+  daily: (BalanceDay & Partial<Pick<OverviewDay, 'total_loan' | 'credit_limit'>>)[],
   months: Pick<OverviewMonth, 'month' | 'sales'>[],
   asOf: string
 ): Assessment {
@@ -512,11 +576,18 @@ export function assess(
   const latest = rows[rows.length - 1] ?? null;
   const change30 = latest ? changeSince(rows, latest, 30) : null;
   const compare = compareLastMonth(rows, months, asOf);
+  const change7 = latest ? changeSince(rows, latest, 7) : null;
+  const change90 = latest ? changeSince(rows, latest, 90) : null;
   return {
-    change7: latest ? changeSince(rows, latest, 7) : null,
+    change7,
     change30,
     compare,
-    review: reviewReasons(change30, compare, latest?.ar_balance ?? null),
+    review: reviewReasons(change30, compare, latest?.ar_balance ?? null, {
+      change7,
+      change90,
+      loan: latest?.total_loan ?? null,
+      creditLimit: latest?.credit_limit ?? null,
+    }),
   };
 }
 

@@ -37,6 +37,6 @@ describe('LastMonthCell', () => {
   });
 
   it('uses the wording the review warning should carry', () => {
-    expect(REVIEW_MESSAGE).toBe('Significant decrease in A/R — manual review required.');
+    expect(REVIEW_MESSAGE).toBe('Risk warning — manual review required.');
   });
 });

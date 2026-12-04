@@ -332,6 +332,52 @@ describe('all clients at a glance', () => {
       expect(rowFor(450000, 450000).review).toEqual([]);
     });
 
+    it('flags a client at or over its credit limit', () => {
+      const at = (loan: number) =>
+        overviewRow(
+          { id: 1, label: 'Client' },
+          [{ ...d(1, '2026-12-02', 300000), total_loan: loan, credit_limit: 300000 }],
+          [],
+          asOf
+        ).review.join(' ');
+      expect(at(250000)).toBe('');
+      expect(at(290000)).toContain('Close to the credit limit');
+      expect(at(330000)).toContain('Over the credit limit');
+    });
+
+    it('flags a steady slide that no single month shows', () => {
+      const daily = [
+        d(1, '2026-09-03', 500000),
+        d(1, '2026-11-02', 440000),
+        d(1, '2026-11-25', 410000),
+        d(1, '2026-12-02', 380000),
+      ];
+      const row = overviewRow({ id: 1, label: 'Client' }, daily, [], asOf);
+      expect(row.review.join(' ')).toContain('keeps falling');
+    });
+
+    it('flags sales that collapsed even when A/R has not moved', () => {
+      const months = [
+        { account_id: 1, month: '2026-08-01', sales: 300000, invoice_count: 10 },
+        { account_id: 1, month: '2026-09-01', sales: 300000, invoice_count: 10 },
+        { account_id: 1, month: '2026-10-01', sales: 300000, invoice_count: 10 },
+        { account_id: 1, month: '2026-11-01', sales: 100000, invoice_count: 4 },
+      ];
+      const daily = [
+        ...month(1, '2026-08-01', 400000),
+        ...month(1, '2026-09-01', 400000),
+        ...month(1, '2026-10-01', 400000),
+        ...month(1, '2026-11-01', 400000),
+        d(1, '2026-12-02', 400000),
+      ];
+      expect(overviewRow({ id: 1, label: 'Client' }, daily, months, asOf).review.join(' ')).toContain('sales are down');
+    });
+
+    it('flags A/R that grew very fast', () => {
+      const row = overviewRow({ id: 1, label: 'Client' }, [d(1, '2026-11-02', 100000), d(1, '2026-12-02', 180000)], [], asOf);
+      expect(row.review.join(' ')).toContain('grew 80%');
+    });
+
     it('ignores balances too small to matter', () => {
       const tiny = overviewRow(
         { id: 1, label: 'Tiny' },
