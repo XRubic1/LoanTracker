@@ -1,5 +1,6 @@
 import { getSupabase } from '@/lib/supabase';
 import type { ConcentrationClient } from '@/lib/brokerConcentration';
+import type { NegativeEpisode, NoteCategory } from '@/lib/reserveAnalysis';
 import type { AnalysisSettings, DailyRow, ManualField, MonthRow, OverviewDay, OverviewMonth } from '@/lib/clientAnalysis';
 
 export interface AnalysisAccount {
@@ -166,4 +167,76 @@ export async function loadConcentration(): Promise<ConcentrationClient[]> {
         }
       : null,
   }));
+}
+
+export interface ReserveClient {
+  id: number;
+  label: string;
+  snapshot: {
+    day: string;
+    ar_balance: number;
+    cash_reserves: number;
+    escrow_reserves: number;
+    total_loan: number;
+    credit_limit: number;
+    collected_at: string;
+  } | null;
+}
+
+/** Every client's reserves from its newest saved portal snapshot. */
+export async function loadReserves(): Promise<ReserveClient[]> {
+  const raw = await call<{ clients: { id: number; label: string; snapshot: Record<string, unknown> | null }[] }>({
+    action: 'reserves',
+  });
+  return raw.clients.map((c) => ({
+    id: c.id,
+    label: c.label,
+    snapshot: c.snapshot
+      ? {
+          day: String(c.snapshot.day),
+          ar_balance: Number(c.snapshot.ar_balance),
+          cash_reserves: Number(c.snapshot.cash_reserves),
+          escrow_reserves: Number(c.snapshot.escrow_reserves),
+          total_loan: Number(c.snapshot.total_loan),
+          credit_limit: Number(c.snapshot.credit_limit),
+          collected_at: String(c.snapshot.collected_at),
+        }
+      : null,
+  }));
+}
+
+export interface ReserveCause {
+  invNo: string;
+  invoiceKey: number;
+  loadNo: string;
+  broker: string;
+  total: number;
+  entries: { date: string; activity: string; amount: number; balance: number; description: string }[];
+  notes: { date: string | null; note: string; response: string }[];
+  category: NoteCategory;
+  summary: string;
+  next: string;
+  aiRead: boolean;
+}
+
+export interface ReserveReport {
+  from: string;
+  to: string;
+  opening: number;
+  closing: number;
+  lowest: number;
+  portalReserve: number | null;
+  ledgerMatchesPortal: boolean | null;
+  wentNegative: boolean;
+  episode: NegativeEpisode | null;
+  moreInvoices: number;
+  causes: ReserveCause[];
+  movements: number;
+  ledger: { date: string; activity: string; invNo: string; broker: string; amount: number; balance: number }[];
+}
+
+/** Reads the portal live: the last 30 days of one client's reserve, what took it negative, and what the notes say. */
+export async function generateReserveReport(accountId: number): Promise<ReserveReport> {
+  const raw = await call<{ ok: true; report: ReserveReport }>({ action: 'reserve_report', accountId });
+  return raw.report;
 }

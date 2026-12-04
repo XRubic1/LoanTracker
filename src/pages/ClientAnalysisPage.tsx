@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ClientOverview, LastMonthCell, REVIEW_MESSAGE } from '@/components/ClientOverview';
+import { ClientOverview, LastMonthCell, REVIEW_MESSAGE, Step, Trend } from '@/components/ClientOverview';
 import { Section } from '@/components/Section';
-import { assess, buildRows, MANUAL_FIELD_FOR, totals, type AnalysisRow, type Figure } from '@/lib/clientAnalysis';
+import { assess, buildRows, MANUAL_FIELD_FOR, totals, weeklyBalances, WEEKS_SHOWN, type AnalysisRow, type Figure } from '@/lib/clientAnalysis';
+import { buildTrendModel, printClientTrend, SCREEN_COLORS, trendCharts } from '@/lib/clientTrend';
 import {
   backfillAnalysis,
   listAnalysisAccounts,
@@ -114,6 +115,7 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [view, setView] = useState<'trend' | 'weekly' | 'monthly'>('trend');
   const [from, setFrom] = useState(() => monthInput(5));
   const [to, setTo] = useState(() => monthInput(0));
 
@@ -140,6 +142,22 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
   const total = useMemo(() => totals(shown), [shown]);
   const latest = data?.daily[data.daily.length - 1];
   const health = useMemo(() => (data ? assess(data.daily, data.months, asOf) : null), [data, asOf]);
+  const trend = useMemo(
+    () => (data && accountId != null ? buildTrendModel(accounts.find((a) => a.id === accountId)?.label ?? 'Client', data, asOf) : null),
+    [data, accounts, accountId, asOf]
+  );
+  const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS) : []), [trend]);
+  /** Closing A/R at the end of each of the last 6 weeks (Week 1 oldest, Week 6 now) and the day each ends on. */
+  const weekly = useMemo(() => {
+    const sorted = [...(data?.daily ?? [])].sort((a, b) => a.day.localeCompare(b.day));
+    const last = sorted[sorted.length - 1];
+    if (!last) return null;
+    const balances = weeklyBalances(sorted, last);
+    const ends = balances.map((_, i) =>
+      new Date(Date.parse(last.day + 'T00:00:00Z') - (WEEKS_SHOWN - 1 - i) * 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    );
+    return { balances, ends };
+  }, [data]);
 
   const run = async (name: string, work: () => Promise<unknown>, done: string | ((result: unknown) => string)) => {
     if (accountId == null) return;
@@ -243,6 +261,114 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
       )}
 
       {data && (
+        <div className="flex gap-1" role="tablist" aria-label="What to show">
+          {(
+            [
+              ['trend', 'Trend'],
+              ['weekly', 'Weekly'],
+              ['monthly', 'Monthly'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={view === id}
+              onClick={() => setView(id)}
+              className={`rounded-lg border px-3 py-1 text-xs font-medium ${
+                view === id ? 'border-accent bg-accent/10 text-ink' : 'border-border text-muted hover:text-ink'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={!trend}
+            onClick={() => trend && printClientTrend(trend)}
+            className="ml-auto rounded-lg border border-border px-3 py-1 text-xs font-medium text-ink hover:border-accent disabled:opacity-60"
+            title="Opens the print window: choose Save as PDF"
+          >
+            Export PDF
+          </button>
+        </div>
+      )}
+
+      {data && view === 'trend' && trend && (
+        <div className="space-y-3">
+          {trend.warnings.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-5 text-xs text-red">
+              {trend.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          )}
+          <ul className="list-disc space-y-1 pl-5 text-sm text-ink">
+            {trend.findings.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {trend.stats.map((s) => (
+              <div key={s.label} className="rounded-lg border border-border px-3 py-2">
+                <div className="text-[10px] uppercase tracking-widest text-label">{s.label}</div>
+                <div className="text-sm font-semibold tabular-nums text-ink">{s.value}</div>
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {charts.map((c) => (
+              <div key={c.title} className="rounded-lg border border-border px-3 py-2">
+                <div className="mb-1 text-xs font-medium text-ink">{c.title}</div>
+                {/* The chart is built from numbers and escaped labels in clientTrend.ts. */}
+                <div className="text-ink" dangerouslySetInnerHTML={{ __html: c.svg }} />
+              </div>
+            ))}
+          </div>
+          {charts.length === 0 && <p className="py-4 text-center text-sm text-muted">No balances yet. Press “Update now”.</p>}
+        </div>
+      )}
+
+      {data && view === 'weekly' && (
+        <div className="space-y-2">
+          {!weekly ? (
+            <p className="py-6 text-center text-sm text-muted">No balances yet. Press “Update now”.</p>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-muted">A/R balance at the end of each of the last 6 weeks; Week 6 is now, newest first.</p>
+                <Trend values={weekly.balances.filter((b): b is number => b != null)} />
+              </div>
+              <table className="w-full min-w-[320px] text-sm tabular-nums">
+                <thead>
+                  <tr className="border-b border-border text-right text-[11px]">
+                    <th className="py-2 pr-3 text-left font-semibold text-ink">Week</th>
+                    <th className="px-2 py-2 font-semibold text-ink">Ends</th>
+                    <th className="px-2 py-2 font-semibold text-ink">A/R balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...weekly.balances.keys()].reverse().map((i) => [weekly.balances[i], i] as const).map(([b, i]) => (
+                    <tr key={weekly.ends[i]} className="border-b border-border/60 text-right">
+                      <td className="py-1.5 pr-3 text-left font-medium text-ink">
+                        Week {i + 1}
+                        {i === WEEKS_SHOWN - 1 ? <span className="ml-1 text-[10px] text-muted">now</span> : null}
+                      </td>
+                      <td className="px-2 py-1.5 text-muted">{weekly.ends[i].slice(5, 10).replace('-', '/')}</td>
+                      <td className={`px-2 py-1.5 ${i === WEEKS_SHOWN - 1 ? 'font-semibold' : ''} text-ink`}>
+                        {num(b)}
+                        <Step from={i === 0 ? null : weekly.balances[i - 1]} to={b} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      )}
+
+      {data && view === 'monthly' && (
         <>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[420px] text-sm tabular-nums">

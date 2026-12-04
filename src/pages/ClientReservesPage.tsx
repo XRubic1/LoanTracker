@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  generateReserveReport,
+  loadReserves,
+  snapshotAnalysis,
+  type ReserveCause,
+  type ReserveClient,
+  type ReserveReport,
+} from '@/lib/clientAnalysisApi';
+import { formatMoney, NOTE_CATEGORY_LABEL } from '@/lib/reserveAnalysis';
+
+/** Today in New York, where the portal's business day runs. */
+const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+
+const daysOld = (isoDay: string, today: string) =>
+  Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(isoDay + 'T00:00:00Z')) / (24 * 60 * 60 * 1000));
+
+/** 2026-11-06 -> 11/06 */
+const short = (iso: string | null | undefined) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}` : '—');
+
+const tone = (n: number) => (n < 0 ? 'text-red' : 'text-ink');
+
+type ReportState = { loading: boolean; error: string | null; report: ReserveReport | null };
+
+function CauseCard({ cause }: { cause: ReserveCause }) {
+  const [showNotes, setShowNotes] = useState(false);
+  return (
+    <div className="rounded-lg border border-border px-3 py-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <div className="min-w-0 text-sm font-semibold text-ink">
+          {cause.invNo ? `INV ${cause.invNo}` : 'No invoice'}
+          {cause.loadNo ? <span className="font-normal text-muted"> · Load {cause.loadNo}</span> : null}
+        </div>
+        <div className="text-sm font-semibold tabular-nums text-red">{formatMoney(cause.total)}</div>
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+        {cause.broker && <span>{cause.broker}</span>}
+        <span>
+          {cause.entries.map((e) => `${short(e.date)} ${e.activity || 'entry'} ${formatMoney(e.amount)}`).join(' · ')}
+        </span>
+      </div>
+      <p className="mt-1.5 text-sm text-ink">
+        <span className="mr-1.5 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">
+          {NOTE_CATEGORY_LABEL[cause.category]}
+        </span>
+        {cause.summary}
+      </p>
+      {cause.next && <p className="mt-0.5 text-xs text-muted2">Next: {cause.next}</p>}
+      {cause.notes.length > 0 && (
+        <>
+          <button type="button" onClick={() => setShowNotes((v) => !v)} className="mt-1 text-xs text-accent underline">
+            {showNotes ? 'Hide notes' : `Notes (${cause.notes.length})`}
+          </button>
+          {showNotes && (
+            <ul className="mt-1 space-y-1 border-l-2 border-border pl-2 text-xs text-ink">
+              {cause.notes.map((n, i) => (
+                <li key={i}>
+                  <span className="text-muted">{short(n.date)}</span> {n.note}
+                  {n.response ? <span className="text-muted2"> — {n.response}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ReportView({ report }: { report: ReserveReport }) {
+  const ep = report.episode;
+  const aiOff = report.causes.some((c) => c.notes.length > 0 && !c.aiRead);
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="text-xs text-muted tabular-nums">
+        {short(report.from)} – {short(report.to)} · opened {formatMoney(report.opening)} · now{' '}
+        <span className={tone(report.closing)}>{formatMoney(report.closing)}</span> · {report.movements} movements
+      </p>
+
+      {report.ledgerMatchesPortal === false && report.portalReserve != null && (
+        <p className="rounded border border-red/30 bg-red/5 px-2 py-1 text-xs text-red">
+          The ledger adds up to {formatMoney(report.closing)} but the portal shows cash reserves of{' '}
+          {formatMoney(report.portalReserve)}. Check the figures against the portal before acting.
+        </p>
+      )}
+
+      {!report.wentNegative || !ep ? (
+        <p className="rounded border border-border px-2 py-1.5 text-ink">
+          Not negative in the last 30 days. Lowest {formatMoney(report.lowest)}.
+        </p>
+      ) : (
+        <>
+          <p className="rounded border border-red/30 bg-red/5 px-2 py-1.5 font-medium text-red">
+            {ep.alreadyNegative ? 'Already negative before 30 days ago' : `Went negative ${short(ep.startedOn)}`}
+            {ep.endedOn ? ` · back above zero ${short(ep.endedOn)}` : ' · still negative'} · lowest {formatMoney(ep.lowest)}
+            {ep.lowestOn ? ` (${short(ep.lowestOn)})` : ''}
+          </p>
+          {report.causes.length === 0 ? (
+            <p className="text-xs text-muted">No single entry in the 30 days took it down; it was already negative.</p>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium uppercase tracking-widest text-label">What took it down</p>
+              {report.causes.map((c) => (
+                <CauseCard key={`${c.invoiceKey}-${c.invNo}-${c.entries[0]?.description}`} cause={c} />
+              ))}
+              {report.moreInvoices > 0 && (
+                <p className="text-xs text-muted">+ {report.moreInvoices} smaller item{report.moreInvoices === 1 ? '' : 's'} not shown.</p>
+              )}
+              {aiOff && (
+                <p className="text-xs text-muted">Some notes were sorted by keywords only: the AI reader is not set up or did not answer.</p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Each client's reserve from the portal; one click reads the last 30 days and says what took a negative one down. */
+export function ClientReservesPage() {
+  const cancelRef = useRef(false);
+  const [clients, setClients] = useState<ReserveClient[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [onlyNegative, setOnlyNegative] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
+  const [reports, setReports] = useState<Record<number, ReportState>>({});
+
+  const load = useCallback(async () => {
+    try {
+      setClients(await loadReserves());
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const today = todayEt();
+  // Negative first (most negative at the top), then by name; clients with no figures last.
+  const sorted = useMemo(
+    () =>
+      [...(clients ?? [])].sort((a, b) => {
+        const x = a.snapshot ? a.snapshot.cash_reserves : Infinity;
+        const y = b.snapshot ? b.snapshot.cash_reserves : Infinity;
+        const neg = (n: number) => (n < 0 ? 0 : 1);
+        return neg(x) - neg(y) || (x < 0 && y < 0 ? x - y : 0) || a.label.localeCompare(b.label);
+      }),
+    [clients]
+  );
+  const negativeCount = sorted.filter((c) => c.snapshot && c.snapshot.cash_reserves < 0).length;
+  const shown = onlyNegative ? sorted.filter((c) => c.snapshot && c.snapshot.cash_reserves < 0) : sorted;
+
+  const refresh = async () => {
+    if (!clients) return;
+    cancelRef.current = false;
+    setProblems([]);
+    const failed: string[] = [];
+    for (let i = 0; i < clients.length; i += 1) {
+      if (cancelRef.current) break;
+      setProgress({ done: i, total: clients.length });
+      try {
+        await snapshotAnalysis(clients[i].id);
+      } catch (err) {
+        failed.push(`${clients[i].label}: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+    setProgress(null);
+    setProblems(failed);
+    await load();
+  };
+
+  const generate = async (id: number) => {
+    setOpen(id);
+    setReports((r) => ({ ...r, [id]: { loading: true, error: null, report: null } }));
+    try {
+      const report = await generateReserveReport(id);
+      setReports((r) => ({ ...r, [id]: { loading: false, error: null, report } }));
+    } catch (err) {
+      setReports((r) => ({
+        ...r,
+        [id]: { loading: false, error: err instanceof Error ? err.message : 'The report failed', report: null },
+      }));
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="page-header">
+        <h1 className="page-title">Client Reserves</h1>
+      </div>
+
+      {error && (
+        <p className="rounded-lg border border-red/30 bg-tag-overdue px-3 py-2 text-sm text-tag-overdue-fg">{error}</p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          disabled={!clients || clients.length === 0 || progress != null}
+          onClick={() => void refresh()}
+          className="rounded-lg btn-primary px-3 py-1.5 text-sm disabled:opacity-60"
+        >
+          {progress ? `Reading ${progress.done + 1} of ${progress.total}…` : 'Read reserves from portal'}
+        </button>
+        {progress && (
+          <button type="button" onClick={() => (cancelRef.current = true)} className="text-xs text-muted2 underline hover:text-ink">
+            Stop
+          </button>
+        )}
+        {negativeCount > 0 && (
+          <label className="flex items-center gap-1.5 text-xs text-ink">
+            <input type="checkbox" checked={onlyNegative} onChange={(e) => setOnlyNegative(e.target.checked)} />
+            Only negative ({negativeCount})
+          </label>
+        )}
+      </div>
+
+      {problems.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-red">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+
+      {clients && clients.length === 0 && (
+        <p className="py-6 text-center text-sm text-muted">No client has a portal login yet. Set one up on the Clients tab.</p>
+      )}
+
+      <div className="divide-y divide-border rounded-lg border border-border">
+        {shown.map((c) => {
+          const s = c.snapshot;
+          const state = reports[c.id];
+          const isOpen = open === c.id;
+          const old = s ? daysOld(s.day, today) : 0;
+          return (
+            <div key={c.id} className={s && s.cash_reserves < 0 ? 'bg-red/5' : undefined}>
+              <div className="flex items-center gap-2 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-ink">{c.label}</div>
+                  <div className="text-[11px] text-muted tabular-nums">
+                    {s ? (
+                      <>
+                        {short(s.day)}
+                        {old > 3 ? <span className="text-red"> · {old}d old</span> : null}
+                        {s.escrow_reserves ? ` · escrow ${formatMoney(s.escrow_reserves)}` : ''}
+                      </>
+                    ) : (
+                      'No data yet'
+                    )}
+                  </div>
+                </div>
+                <div className={`text-sm font-semibold tabular-nums ${s ? tone(s.cash_reserves) : 'text-muted'}`}>
+                  {s ? formatMoney(s.cash_reserves) : '—'}
+                </div>
+                <button
+                  type="button"
+                  disabled={state?.loading}
+                  onClick={() => (isOpen && state?.report ? setOpen(null) : void generate(c.id))}
+                  className="rounded-lg border border-border px-2.5 py-1 text-xs text-ink hover:bg-surface disabled:opacity-60"
+                >
+                  {state?.loading ? 'Reading…' : isOpen && state?.report ? 'Hide' : 'Report'}
+                </button>
+              </div>
+              {isOpen && state && (
+                <div className="border-t border-border px-3 py-2">
+                  {state.loading && <p className="text-xs text-muted">Reading the last 30 days and the invoice notes from the portal…</p>}
+                  {state.error && <p className="text-xs text-red">{state.error}</p>}
+                  {state.report && <ReportView report={state.report} />}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

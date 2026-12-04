@@ -200,7 +200,32 @@ describe('all clients at a glance', () => {
     expect(row.weeks).toEqual([null, 400000, 400000, 400000, 440000, 449708.84]);
     expect(row.changeWeeks).toBeNull();
     expect(row.trend).toEqual([400000, 400000, 400000, 440000, 449708.84]);
+    expect(row.monthTrend).toEqual([400000, 440000, 460000, 449708.84]);
     expect(row.review).toEqual([]);
+  });
+
+  it('sets this month and last month against the earlier months', () => {
+    const key = (m: string) => ({ account_id: 1, month: m, invoice_count: 10 });
+    const months = [
+      { ...key('2026-12-01'), sales: 60000 },
+      { ...key('2026-11-01'), sales: 150000 },
+      { ...key('2026-10-01'), sales: 100000 },
+      { ...key('2026-09-01'), sales: 200000 },
+      { ...key('2026-08-01'), sales: 150000 },
+    ];
+    const row = overviewRow({ id: 1, label: 'Sales' }, [d(1, '2026-12-02', 100)], months, '2026-12-02');
+    expect(row.sales4).toEqual([60000, 150000, 100000, 200000]);
+    // December so far (60,000) against the average of Nov, Oct, Sep, Aug (150,000).
+    expect(row.vsAverage).toMatchObject({ current: 60000, baseline: 150000, amount: -90000, basedOn: 4, partial: true, verdict: 'falling' });
+    expect(row.vsAverage?.percent).toBeCloseTo(-60, 5);
+    // November (150,000) against October (100,000).
+    expect(row.lastVsPrev).toMatchObject({ current: 150000, baseline: 100000, amount: 50000, partial: false, verdict: 'growing' });
+  });
+
+  it('has no sales comparison without the months to compare with', () => {
+    const row = overviewRow({ id: 1, label: 'New' }, [d(1, '2026-12-02', 100)], [{ account_id: 1, month: '2026-12-01', sales: 5, invoice_count: 1 }], '2026-12-02');
+    expect(row.vsAverage).toBeNull();
+    expect(row.lastVsPrev).toBeNull();
   });
 
   it('shows six weekly balances, Week 1 the oldest and Week 6 now, and the trend follows them', () => {

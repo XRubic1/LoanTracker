@@ -7,6 +7,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
+import { buildReserveReport } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
   getBalanceHistory,
@@ -356,6 +357,54 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Every client's reserves from its newest real snapshot (history days have no reserves, so they are skipped).
+    if (action === 'reserves') {
+      const { data: list } = await admin
+        .from('portal_upload_accounts')
+        .select('id, label')
+        .eq('owner_id', caller.ownerId)
+        .order('label');
+      const accounts = (list ?? []) as { id: number; label: string }[];
+      if (accounts.length === 0) return json({ clients: [] });
+
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const { data: rows, error } = await admin
+        .from('client_analysis_daily')
+        .select('account_id, day, ar_balance, cash_reserves, escrow_reserves, total_loan, credit_limit, top_debtors, collected_at')
+        .in('account_id', accounts.map((a) => a.id))
+        .gte('day', since)
+        .order('day', { ascending: false })
+        .limit(10000);
+      if (error) return json({ error: error.message }, 500);
+
+      const latest = new Map<number, Record<string, unknown>>();
+      for (const row of (rows ?? []) as Record<string, unknown>[]) {
+        const debtors = row.top_debtors as unknown[] | null;
+        const real = (Array.isArray(debtors) && debtors.length > 0) || Number(row.cash_reserves) !== 0 || Number(row.escrow_reserves) !== 0;
+        if (real && !latest.has(Number(row.account_id))) latest.set(Number(row.account_id), row);
+      }
+      return json({
+        clients: accounts.map((a) => {
+          const row = latest.get(a.id);
+          return {
+            id: a.id,
+            label: a.label,
+            snapshot: row
+              ? {
+                  day: row.day,
+                  ar_balance: row.ar_balance,
+                  cash_reserves: row.cash_reserves,
+                  escrow_reserves: row.escrow_reserves,
+                  total_loan: row.total_loan,
+                  credit_limit: row.credit_limit,
+                  collected_at: row.collected_at,
+                }
+              : null,
+          };
+        }),
+      });
+    }
+
     const accountId = Number(body.accountId);
     const { data: found } = Number.isInteger(accountId)
       ? await admin
@@ -485,6 +534,13 @@ Deno.serve(async (req) => {
       );
       if (error) return json({ error: error.message }, 400);
       return json({ ok: true });
+    }
+
+    // The client reserve report: the last 30 days of reserve movements, what took the reserve negative, and what the
+    // notes on those invoices say. Reads the portal live, so it takes a few seconds.
+    if (action === 'reserve_report') {
+      const session = await login(account);
+      return json({ ok: true, report: await buildReserveReport(session) });
     }
 
     return json({ error: 'Unknown action.' }, 400);

@@ -6,6 +6,7 @@ import { getWeekRange } from '@/lib/utils';
 import { OverviewPage } from '@/pages/OverviewPage';
 import { LoansPage } from '@/pages/LoansPage';
 import { ReservesPage } from '@/pages/ReservesPage';
+import { ClientReservesPage } from '@/pages/ClientReservesPage';
 import { ClosedPage } from '@/pages/ClosedPage';
 import { AaaPaymentsPage } from '@/pages/AaaPaymentsPage';
 import { ClientInsurancePage } from '@/pages/ClientInsurancePage';
@@ -701,6 +702,7 @@ export default function App() {
         {page === 'download' && <DownloadPage />}
         {page === 'analysis' && <ClientAnalysisPage />}
         {page === 'concentration' && <BrokerConcentrationPage />}
+        {page === 'clientReserves' && <ClientReservesPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (
           <ClientInsurancePage

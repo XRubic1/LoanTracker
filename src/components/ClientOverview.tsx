@@ -1,15 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { overviewRow, STEADY_90_PERCENT, WEEKS_SHOWN, type Change, type MonthCompare, type OverviewRow } from '@/lib/clientAnalysis';
+import { overviewRow, SALES_MONTHS_SHOWN, STEADY_90_PERCENT, WEEKS_SHOWN, type Change, type MonthCompare, type OverviewRow, type SalesCompare } from '@/lib/clientAnalysis';
 import { loadOverview, refreshAnalysis, type OverviewData } from '@/lib/clientAnalysisApi';
 
 /** Today in New York, where the portal's business day runs. */
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 
 const whole = (n: number | null) => (n == null ? '—' : Math.round(n).toLocaleString('en-US'));
-const cents = (n: number | null) =>
-  n == null ? '—' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const REVIEW_MESSAGE = 'Significant decrease in A/R — manual review required.';
+
+/** A sales comparison: the verdict, the percent and the amounts behind it. */
+function SalesVs({ vs, label }: { vs: SalesCompare | null; label: string }) {
+  if (!vs) return <span className="text-muted" title="Needs sales for the months being compared.">—</span>;
+  const v = vs.verdict ? VERDICT[vs.verdict] : null;
+  const up = vs.amount >= 0;
+  const title =
+    `${label}: ${whole(vs.current)}${vs.partial ? ' so far this month' : ''} against ${whole(vs.baseline)}` +
+    (vs.basedOn > 1 ? ` (average of the ${vs.basedOn} months before)` : '') + '.';
+  return (
+    <span className="inline-flex flex-col items-end gap-0.5 text-xs" title={title}>
+      {v && (
+        <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${v.style}`}>
+          {v.text}
+          {vs.partial ? ' ~' : ''}
+        </span>
+      )}
+      <span className={up ? 'text-green' : 'text-red'}>
+        {up ? '▲' : '▼'} {vs.percent != null ? `${Math.abs(vs.percent).toFixed(0)}% ` : ''}({up ? '+' : '−'}
+        {whole(Math.abs(vs.amount))})
+      </span>
+      <span className="text-[10px] text-muted">vs {whole(vs.baseline)}</span>
+    </span>
+  );
+}
 
 const arrow = (percent: number | null) =>
   percent == null ? null : (
@@ -87,13 +110,14 @@ export function Trend({ values }: { values: number[] }) {
   );
 }
 
-type SortKey = 'label' | 'balance' | 'changeWeeks' | 'lastMonth' | 'salesThisMonth' | 'avgInvoice';
+type SortKey = 'label' | 'balance' | 'changeWeeks' | 'sales0' | 'sales1' | 'sales2' | 'sales3' | 'vsAverage' | 'lastVsPrev';
 
 const sortValue = (row: OverviewRow, key: SortKey): number | string | null => {
   if (key === 'label') return row.label.toLowerCase();
   if (key === 'changeWeeks') return row.changeWeeks?.percent ?? null;
-  if (key === 'lastMonth') return row.compare?.balance?.percent ?? null;
-  return row[key];
+  if (key === 'vsAverage') return row.vsAverage?.percent ?? null;
+  if (key === 'lastVsPrev') return row.lastVsPrev?.percent ?? null;
+  return row.sales4[Number(key.slice(5))];
 };
 
 /** Every client in one list: where the A/R balance stands and whether it is growing or falling. */
@@ -104,7 +128,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [onlyReview, setOnlyReview] = useState(false);
-  const [view, setView] = useState<'weekly' | 'sales'>('weekly');
+  const [view, setView] = useState<'weekly' | 'monthly'>('weekly');
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: 'balance', down: true });
 
   const load = useCallback(async () => {
@@ -159,7 +183,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
     await load();
   };
 
-  const head = (key: SortKey, label: string, align: 'left' | 'right' = 'right') => (
+  const head = (key: SortKey, label: string, align: 'left' | 'right' = 'right', sub?: string) => (
     <th className={`px-2 py-2 font-semibold text-ink ${align === 'left' ? 'text-left' : 'text-right'}`}>
       <button
         type="button"
@@ -168,6 +192,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
       >
         {label}
         {sort.key === key ? (sort.down ? ' ↓' : ' ↑') : ''}
+        {sub ? <div className="text-[10px] font-normal text-muted">{sub}</div> : null}
       </button>
     </th>
   );
@@ -176,6 +201,9 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
     const d = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 - offset, 1));
     return d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
   };
+  /** Week columns run from the current week back to Week 1. */
+  const NEWEST_FIRST = Array.from({ length: WEEKS_SHOWN }, (_, i) => WEEKS_SHOWN - 1 - i);
+  const MONTH_LABELS = ['This month', 'Last month', '2 months ago', '3 months ago'].slice(0, SALES_MONTHS_SHOWN);
   const noBalances = data != null && data.daily.length === 0;
   /** The day each week column ends on, as MM/DD (the weeks end on today, 7 days apart). */
   const weekEnds = Array.from({ length: WEEKS_SHOWN }, (_, i) => {
@@ -201,8 +229,8 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
         )}
         <span className="text-xs text-muted">
           {view === 'weekly'
-            ? 'A/R balance at the end of each of the last 6 weeks; Week 6 is now. Balances are saved every night. Click a client for details.'
-            : 'Sales this month and the average invoice. Click a client for details.'}
+            ? 'A/R balance at the end of each of the last 6 weeks, newest first: Week 6 is now. Balances are saved every night. Click a client for details.'
+            : 'Sales for this month and the 3 before, the trend, this month against the average of the previous 4, and last month against the month before. Click a client for details.'}
         </span>
       </div>
 
@@ -244,8 +272,8 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
       <div className="flex gap-1" role="tablist" aria-label="What to show">
         {(
           [
-            ['weekly', 'Weekly balances'],
-            ['sales', 'Sales & avg invoice'],
+            ['weekly', 'Weekly'],
+            ['monthly', 'Monthly'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -269,13 +297,13 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
 
       {rows.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm tabular-nums">
+          <table className="w-full min-w-[900px] text-sm tabular-nums">
             <thead>
               <tr className="border-b border-border text-[11px]">
                 {head('label', 'Client', 'left')}
                 {view === 'weekly' ? (
                   <>
-                    {weekEnds.map((end, i) =>
+                    {NEWEST_FIRST.map((i) => [weekEnds[i], i] as const).map(([end, i]) =>
                       i === WEEKS_SHOWN - 1 ? (
                         head('balance', 'Week 6 (now)')
                       ) : (
@@ -285,14 +313,19 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
                         </th>
                       )
                     )}
-                    {head('changeWeeks', 'Week 1 → 6')}
+                    {head('changeWeeks', 'Since Week 1')}
                     <th className="px-2 py-2 text-right font-semibold text-ink">Trend</th>
                   </>
                 ) : (
                   <>
                     {head('balance', 'A/R balance')}
-                    {head('salesThisMonth', `Sales ${monthName(0)}`)}
-                    {head('avgInvoice', 'Avg invoice')}
+                    {MONTH_LABELS.map((sub, i) => head(`sales${i}` as SortKey, `${monthName(i)}`, 'right', sub))}
+                    <th className="px-2 py-2 text-right font-semibold text-ink" title="Sales for the 4 months shown, oldest to newest">
+                      Trend
+                      <div className="text-[10px] font-normal text-muted">4 months</div>
+                    </th>
+                    {head('vsAverage', `${monthName(0)} vs average`, 'right', 'previous 4 months')}
+                    {head('lastVsPrev', `${monthName(1)} vs ${monthName(2)}`, 'right', 'last month')}
                   </>
                 )}
               </tr>
@@ -315,7 +348,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
                   </td>
                   {view === 'weekly' ? (
                     <>
-                      {row.weeks.map((v, i) => (
+                      {NEWEST_FIRST.map((i) => [row.weeks[i], i] as const).map(([v, i]) => (
                         <td
                           key={i}
                           className={`px-2 py-1.5 ${i === WEEKS_SHOWN - 1 ? 'font-semibold text-ink' : 'text-muted2'}`}
@@ -336,9 +369,25 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
                     </>
                   ) : (
                     <>
-                      <td className="px-2 py-1.5 text-ink">{whole(row.balance)}</td>
-                      <td className="px-2 py-1.5 text-ink">{whole(row.salesThisMonth)}</td>
-                      <td className="px-2 py-1.5 text-ink">{cents(row.avgInvoice)}</td>
+                      <td className="px-2 py-1.5 font-medium text-ink" title={row.asOf ? `Closing balance on ${row.asOf}` : undefined}>
+                        {whole(row.balance)}
+                      </td>
+                      {row.sales4.map((v, i) => (
+                        <td key={i} className="px-2 py-1.5 text-ink" title={i === 0 ? 'This month so far' : undefined}>
+                          {whole(v)}
+                        </td>
+                      ))}
+                      <td className="px-2 py-1.5">
+                        <div className="flex justify-end">
+                          <Trend values={[...row.sales4].reverse().filter((v): v is number => v != null)} />
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <SalesVs vs={row.vsAverage} label={`${monthName(0)} against the average`} />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <SalesVs vs={row.lastVsPrev} label={`${monthName(1)} against ${monthName(2)}`} />
+                      </td>
                     </>
                   )}
                 </tr>

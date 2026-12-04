@@ -942,3 +942,50 @@ export async function getBalanceHistory(session: PortalSession, days: string[]):
   await Promise.all(Array.from({ length: 6 }, worker));
   return found.sort((a, b) => a.day.localeCompare(b.day));
 }
+
+// --- Client reserves ---
+
+/** The portal's own Reserve Report page: every reserve movement between two days (MM/DD/YYYY), oldest first. */
+export async function getReserveReport(session: PortalSession, fromUs: string, toUs: string): Promise<unknown[]> {
+  const data = await portalGet(session, 'reservereport_trufunding', 'reservereport', {
+    DateFrom: fromUs,
+    DateTo: toUs,
+    BatchNo: '0',
+    username: session.username,
+    token: session.token,
+    ClientNo: session.clientNo,
+  });
+  return Array.isArray(data) ? data : [];
+}
+
+export interface PortalInvoiceNote {
+  date: string | null;
+  note: string;
+  response: string;
+}
+
+/** The notes written on an invoice in the portal (the Notes tab of its details page), oldest first. */
+export async function getInvoiceNotes(session: PortalSession, invoiceKey: number): Promise<PortalInvoiceNote[]> {
+  const data = await portalGet(session, 'invoicesdetailsNotesUrl_trufunding', 'invoicedetailsnotes', {
+    InvoiceKey: invoiceKey,
+    username: session.username,
+    token: session.token,
+    ClientNo: session.clientNo,
+  });
+  if (!Array.isArray(data)) return [];
+  return (data as Record<string, unknown>[])
+    .map((row) => ({
+      date: portalDate(row.WhenDate),
+      note: String(row.Notes ?? '').trim(),
+      response: String(row.Response ?? '').trim(),
+    }))
+    .filter((n) => n.note || n.response)
+    .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
+}
+
+/** The broker's load / PO number for an invoice, looked up by invoice number (blank when the portal has none). */
+export async function findLoadNumber(session: PortalSession, invoiceNo: string): Promise<string> {
+  const matches = await searchInvoices(session, { invoice: invoiceNo });
+  const exact = matches.find((m) => m.invoiceNo.toLowerCase() === invoiceNo.trim().toLowerCase()) ?? matches[0];
+  return exact?.poId ?? '';
+}

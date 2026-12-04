@@ -318,6 +318,36 @@ export interface MonthCompare {
   partial: boolean;
 }
 
+/** A month's sales set against another figure (an earlier month, or the average of several). */
+export interface SalesCompare {
+  current: number;
+  baseline: number;
+  /** current - baseline. */
+  amount: number;
+  /** Percent of the baseline; null when it was zero. */
+  percent: number | null;
+  /** How many months the baseline is made of. */
+  basedOn: number;
+  /** The current month is still running, so its sales are month to date. */
+  partial: boolean;
+  verdict: Verdict | null;
+}
+
+/** How many months of sales the monthly list shows (this month and the 3 before). */
+export const SALES_MONTHS_SHOWN = 4;
+/** Months before this one that the "this month against the average" figure rests on. */
+export const SALES_AVERAGE_MONTHS = 4;
+
+export function compareSales(current: number | null, earlier: number[], partial: boolean): SalesCompare | null {
+  if (current == null || earlier.length === 0) return null;
+  const baseline = average(earlier);
+  const amount = cents(current - baseline);
+  const percent = baseline > 0 ? ((current - baseline) / baseline) * 100 : null;
+  const verdict: Verdict | null =
+    percent == null ? null : percent >= STEADY_90_PERCENT ? 'growing' : percent <= -STEADY_90_PERCENT ? 'falling' : 'steady';
+  return { current, baseline: cents(baseline), amount, percent, basedOn: earlier.length, partial, verdict };
+}
+
 export interface OverviewRow {
   id: number;
   label: string;
@@ -336,10 +366,18 @@ export interface OverviewRow {
   weeks: (number | null)[];
   /** Week 1 to Week 6: how much the client grew or shrank over the six weeks. */
   changeWeeks: Change | null;
-  /** The weekly balances that exist, oldest first; what the trend line draws. */
+  /** The weekly balances that exist, oldest first; what the weekly trend line draws. */
   trend: number[];
+  /** Closing balances for the last 5 months, oldest first; what the monthly trend line draws. */
+  monthTrend: number[];
   salesThisMonth: number | null;
   salesLastMonth: number | null;
+  /** Sales for this month, last month, 2 and 3 months ago (null when the portal gave none). */
+  sales4: (number | null)[];
+  /** This month so far against the average of the previous 4 months. */
+  vsAverage: SalesCompare | null;
+  /** Last month against the month before it. */
+  lastVsPrev: SalesCompare | null;
   /** Average invoice this month, or last month's until an invoice is bought this month. */
   avgInvoice: number | null;
   compare: MonthCompare | null;
@@ -498,6 +536,16 @@ export function overviewRow(
     m && m.sales != null && m.invoice_count != null && m.invoice_count > 0 ? cents(m.sales / m.invoice_count) : null;
 
   const { change7, change30, compare, review } = assess(rows, mine, asOf);
+  const salesOf = (back: number) => mine.find((m) => m.month === monthStart(asOf, back))?.sales ?? null;
+  const sales4 = Array.from({ length: SALES_MONTHS_SHOWN }, (_, i) => salesOf(i));
+  const present = (values: (number | null)[]) => values.filter((v): v is number => v != null);
+  const monthLength = new Date(Date.UTC(Number(asOf.slice(0, 4)), Number(asOf.slice(5, 7)), 0)).getUTCDate();
+  const vsAverage = compareSales(
+    salesOf(0),
+    present(Array.from({ length: SALES_AVERAGE_MONTHS }, (_, i) => salesOf(i + 1))),
+    Number(asOf.slice(8, 10)) < monthLength
+  );
+  const lastVsPrev = compareSales(salesOf(1), present([salesOf(2)]), false);
   const change90 = latest ? changeSince(rows, latest, 90) : null;
   const change60 = latest ? changeSince(rows, latest, 60) : null;
   const back = (c: Change | null) => (c && latest ? cents(latest.ar_balance - c.amount) : null);
@@ -520,8 +568,12 @@ export function overviewRow(
     weeks,
     changeWeeks,
     trend: weeks.filter((w): w is number => w != null),
+    monthTrend: rows.filter((r) => r.day >= dayBefore(asOf, 150)).map((r) => r.ar_balance),
     salesThisMonth: now?.sales ?? null,
     salesLastMonth: before?.sales ?? null,
+    sales4,
+    vsAverage,
+    lastVsPrev,
     avgInvoice: averageOf(now) ?? averageOf(before),
     compare,
     review,

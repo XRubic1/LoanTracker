@@ -8,6 +8,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { resolveCaller } from '../_shared/portalAccess.ts';
+import { ask } from '../_shared/ai.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -31,13 +32,6 @@ Fields:
 Rules: pickups and deliveries are different places; never use the broker's, the carrier's or a billing address. If a field is not on the document, leave it out. Never guess.
 Answer as {"pickup":[...],"delivery":[...],"carrier":{...},"load":{...},"amount":{...}} with only the requested fields.`;
 
-interface Answer {
-  text: string;
-  model: string;
-  input: number;
-  output: number;
-}
-
 const VERIFY = `You check a trucking rate confirmation (rate con) against what was billed. Return JSON only.
 For each field, say whether the billed value is on this rate con in the right role, and copy the exact words that show it ("quote": character for character, one line).
 - broker: the broker (the company that hires the carrier) is the billed broker, a spelling variant of it, or a company clearly the same.
@@ -45,46 +39,6 @@ For each field, say whether the billed value is on this rate con in the right ro
 - load: the billed number is the load / order / reference number of this load (formatting such as a prefix, dashes or spaces may differ).
 - amount: the billed dollar amount is the total agreed rate paid to the carrier.
 Answer as {"broker":{"present":true|false,"quote":"..."},...} for only the requested fields. If you cannot find it, present is false. Never guess.`;
-
-async function ask(system: string, user: string): Promise<Answer> {
-  const key = Deno.env.get('AI_API_KEY');
-  if (!key) throw new Error('The AI key is not set up (supabase secrets set AI_API_KEY).');
-  const provider = (Deno.env.get('AI_PROVIDER') ?? 'openai').toLowerCase();
-  if (provider === 'anthropic') {
-    const model = Deno.env.get('AI_MODEL') ?? 'claude-haiku-5-5';
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        max_tokens: 700,
-        system,
-        messages: [{ role: 'user', content: user }],
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error?.message ?? 'The AI service refused the request.');
-    return { text: String(data?.content?.[0]?.text ?? ''), model, input: Number(data?.usage?.input_tokens ?? 0), output: Number(data?.usage?.output_tokens ?? 0) };
-  }
-  const model = Deno.env.get('AI_MODEL') ?? 'gpt-4o-mini';
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      max_tokens: 700,
-      temperature: 0,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message ?? 'The AI service refused the request.');
-  return { text: String(data?.choices?.[0]?.message?.content ?? ''), model, input: Number(data?.usage?.prompt_tokens ?? 0), output: Number(data?.usage?.completion_tokens ?? 0) };
-}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
