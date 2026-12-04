@@ -50,6 +50,7 @@ export function OverviewPage({
   onUpdateClientInsurance,
   onOpenCloseInstallment,
   onOpenCloseDeduction,
+  onOpenClient,
 }: Pick<
   UseDataResult,
   | 'loans'
@@ -65,7 +66,27 @@ export function OverviewPage({
   onUpdateClientInsurance?: UseDataResult['updateClientInsuranceById'];
   onOpenCloseInstallment: (loanId: number) => void;
   onOpenCloseDeduction: (reserveId: number) => void;
+  /** Opens the client profile. */
+  onOpenClient?: (name: string) => void;
 }) {
+  /** A client name that opens the profile; it must not also trigger the row it sits in. */
+  const clientLink = (name: string) =>
+    onOpenClient ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenClient(name);
+        }}
+        onKeyDown={(e) => e.stopPropagation()}
+        className="max-w-full truncate text-left hover:text-accent hover:underline"
+        title={`Open ${name}`}
+      >
+        {name}
+      </button>
+    ) : (
+      name
+    );
   const chartRef = useRef<HTMLCanvasElement>(null);
   const chartInstance = useRef<Chart | null>(null);
 
@@ -186,7 +207,7 @@ export function OverviewPage({
           />
         </div>
 
-        <ClientWatchCard loans={loans} aaaDues={aaaDues} clientInsurance={clientInsurance} />
+        <ClientWatchCard loans={loans} aaaDues={aaaDues} clientInsurance={clientInsurance} onOpenClient={onOpenClient} />
 
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
           {/* ── Main column ── */}
@@ -241,7 +262,7 @@ export function OverviewPage({
                           className="row-hover transition-colors cursor-pointer"
                         >
                           <td className="px-4 py-[11px] border-b border-border align-middle overflow-hidden">
-                            <div className="font-medium text-[12px] text-ink truncate">{l.client}</div>
+                            <div className="font-medium text-[12px] text-ink truncate">{clientLink(l.client)}</div>
                             <div className="flex items-center gap-1 text-[10px] text-muted">
                               {l.ref}
                               <CopyButton text={copyLine} label="Copy loan line" />
@@ -330,7 +351,7 @@ export function OverviewPage({
                       className="flex items-center gap-3 px-4 py-[10px] border-b border-border last:border-b-0 row-hover transition-colors"
                     >
                       <div className="flex-1 min-w-0">
-                        <div className="text-[12px] font-medium text-ink truncate">{l.client}</div>
+                        <div className="text-[12px] font-medium text-ink truncate">{clientLink(l.client)}</div>
                         <div className="text-[10px] text-muted truncate">
                           {l.ref} · {getLoanProviderDisplay(l)} · {l.totalInstallments - l.paidCount} left
                         </div>
@@ -364,7 +385,7 @@ export function OverviewPage({
                       >
                         <div className="flex-1 min-w-0">
                           <div className="text-[12px] font-medium text-ink truncate">
-                            {r.client}
+                            {clientLink(r.client)}
                             <span className="ml-1 text-[10px] text-muted font-normal">
                               {r.paidCount + 1}/{r.installments}
                             </span>
@@ -403,7 +424,7 @@ export function OverviewPage({
                       >
                         <div className={`w-[3px] flex-shrink-0 ${bar}`} />
                         <div className="flex-1 min-w-0 py-[10px]">
-                          <div className="text-[12px] font-medium text-ink truncate">{c.client}</div>
+                          <div className="text-[12px] font-medium text-ink truncate">{clientLink(c.client)}</div>
                           <div className="flex flex-wrap items-center gap-x-3 text-[10px] text-muted">
                             {c.mc ? (
                               <span className="inline-flex items-center gap-1">

@@ -3,8 +3,8 @@
  * loudly to flag it. Pure (no network); the edge function and the Client Insurance page both use it.
  */
 
-/** How far back crashes are read. Insurers look at about three years. */
-export const CRASH_WINDOW_MONTHS = 36;
+/** How far back crashes are read: the last six months. */
+export const CRASH_WINDOW_MONTHS = 6;
 /** BrokerSnapshot takes at most this many USDOT numbers in one request, and returns this many rows per page. */
 export const CRASH_BATCH_SIZE = 100;
 

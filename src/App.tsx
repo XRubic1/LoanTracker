@@ -28,6 +28,7 @@ import { UsersPage } from '@/pages/UsersPage';
 import { AddClientModal } from '@/components/modals/AddClientModal';
 import { EditClientModal } from '@/components/modals/EditClientModal';
 import { ClientDetailModal } from '@/components/modals/ClientDetailModal';
+import { ClientProfile } from '@/components/ClientProfile';
 import { WorksheetEntryModal } from '@/components/modals/WorksheetEntryModal';
 import { ImportClientsModal } from '@/components/modals/ImportClientsModal';
 import { normalizeClientName } from '@/lib/importClients';
@@ -87,6 +88,8 @@ export default function App() {
   const [editAaaPaymentId, setEditAaaPaymentId] = useState<number | null>(null);
   const [addClientOpen, setAddClientOpen] = useState(false);
   const [clientDetailId, setClientDetailId] = useState<number | null>(null);
+  /** The client whose full profile is open (its name, as written where it was clicked). */
+  const [profileName, setProfileName] = useState<string | null>(null);
   const [editClientId, setEditClientId] = useState<number | null>(null);
   const [worksheetEntryId, setWorksheetEntryId] = useState<number | null>(null);
   const [importClientsOpen, setImportClientsOpen] = useState(false);
@@ -642,6 +645,7 @@ export default function App() {
             onUpdateClientInsurance={updateClientInsuranceById}
             onOpenCloseInstallment={setOverviewCloseInstallmentLoanId}
             onOpenCloseDeduction={setOverviewCloseDeductionReserveId}
+            onOpenClient={setProfileName}
           />
         )}
         {page === 'loans' &&
@@ -742,7 +746,7 @@ export default function App() {
             isAccountAdmin={isOwner}
             onAddClient={() => setAddClientOpen(true)}
             onImportClients={() => setImportClientsOpen(true)}
-            onViewClient={setClientDetailId}
+            onViewClient={(id) => setProfileName(clients.find((c) => c.id === id)?.name ?? null)}
             onEditClient={setEditClientId}
             onDeleteClient={removeClient}
           />
@@ -886,6 +890,22 @@ export default function App() {
         onClose={() => setAddClientOpen(false)}
         onAdd={addClient}
       />
+      {profileName != null && (
+        <ClientProfile
+          name={profileName}
+          clients={clients}
+          loans={loans}
+          reserves={reserves}
+          aaaDues={aaaDues}
+          clientInsurance={clientInsurance}
+          onClose={() => setProfileName(null)}
+          onEdit={(id) => {
+            setProfileName(null);
+            setEditClientId(id);
+          }}
+          onDetails={setClientDetailId}
+        />
+      )}
       <ClientDetailModal
         open={clientDetailId != null}
         client={selectedClient}

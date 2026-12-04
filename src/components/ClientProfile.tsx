@@ -1,0 +1,446 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ClientDollars } from '@/components/BatchDays';
+import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
+import { clientPattern, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
+import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
+import { assess, concentration } from '@/lib/clientAnalysis';
+import {
+  listAnalysisAccounts,
+  loadAnalysis,
+  loadBatches,
+  type AnalysisAccount,
+  type AnalysisData,
+} from '@/lib/clientAnalysisApi';
+import { matchAccount, profileFacts, reserveLeft } from '@/lib/clientProfile';
+import { buildTrendModel, compact, SCREEN_COLORS, trendCharts } from '@/lib/clientTrend';
+import { getDaysUntilCancellation, isInsuranceCancellationStatus } from '@/lib/clientInsuranceUtils';
+import { formatExpenseFee } from '@/lib/clientUtils';
+import { fatalClients } from '@/lib/motusAutoCheck';
+import { nameKey } from '@/lib/watchList';
+import {
+  fmt,
+  fmtDate,
+  fmtDeductionDay,
+  getLoanProviderDisplay,
+  getLoanRemaining,
+  getNextDueDate,
+  getReserveNextDueDate,
+  isLoanPastDue,
+} from '@/lib/utils';
+import { aaaDueRemaining } from '@/lib/aaaDues';
+import type { AaaDue, Client, ClientInsurance, Loan, Reserve } from '@/types';
+
+/** Today in New York, where the portal's business day runs. */
+const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
+const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const WEEKDAY_COLUMNS = WEEKDAYS.slice(0, 5);
+
+/** The portal logins are the same for everyone opening a profile, so they are read once. */
+let accountsCache: Promise<AnalysisAccount[]> | null = null;
+const loadAccounts = () => (accountsCache ??= listAnalysisAccounts().then((r) => r.accounts).catch((err) => {
+  accountsCache = null;
+  throw err;
+}));
+
+function Card({ title, right, children, className = '' }: { title: string; right?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`rounded-xl border border-border ${className}`}>
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-label">{title}</h3>
+        {right}
+      </div>
+      <div className="px-4 py-3">{children}</div>
+    </section>
+  );
+}
+
+function Kpi({ label, value, sub, tone = 'ink' }: { label: string; value: string; sub?: ReactNode; tone?: 'ink' | 'red' | 'green' | 'muted' }) {
+  const color = tone === 'red' ? 'text-red' : tone === 'green' ? 'text-green' : tone === 'muted' ? 'text-muted' : 'text-ink';
+  return (
+    <div className="rounded-xl border border-border px-3 py-2.5">
+      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+      <div className={`mt-0.5 text-xl font-bold tabular-nums ${color}`}>{value}</div>
+      {sub ? <div className="text-xs text-muted">{sub}</div> : null}
+    </div>
+  );
+}
+
+const Empty = ({ children }: { children: ReactNode }) => <p className="text-sm text-muted">{children}</p>;
+
+interface Props {
+  /** The client's name as written in loans / insurance / the clients list. */
+  name: string;
+  clients: Client[];
+  loans: Loan[];
+  reserves: Reserve[];
+  aaaDues: AaaDue[];
+  clientInsurance: ClientInsurance[];
+  onClose: () => void;
+  onEdit?: (clientId: number) => void;
+  /** Opens the client details (expenses and the new-client review). */
+  onDetails?: (clientId: number) => void;
+}
+
+/** One client on one page: money, A/R trend, batches, brokers, loans, reserves, fuel, insurance and accidents. */
+export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientInsurance, onClose, onEdit, onDetails }: Props) {
+  const client = useMemo(() => clients.find((c) => nameKey(c.name) === nameKey(name)) ?? null, [clients, name]);
+  const facts = useMemo(() => profileFacts(name, { loans, reserves, aaaDues, clientInsurance }), [name, loans, reserves, aaaDues, clientInsurance]);
+  const motus = useMotusAutoCheckContext();
+  const today = todayEt();
+
+  const [status, setStatus] = useState<'loading' | 'ready' | 'none' | 'error'>('loading');
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<AnalysisData | null>(null);
+  const [batches, setBatches] = useState<BatchRow[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    setStatus('loading');
+    setData(null);
+    setBatches([]);
+    (async () => {
+      const account = matchAccount(await loadAccounts(), client, name);
+      if (!account) {
+        if (live) setStatus('none');
+        return;
+      }
+      const [analysis, b] = await Promise.all([loadAnalysis(account.id), loadBatches(account.id).catch(() => ({ batches: [] as BatchRow[] }))]);
+      if (!live) return;
+      setData(analysis);
+      setBatches(b.batches);
+      setStatus('ready');
+    })().catch((err) => {
+      if (!live) return;
+      setError(err instanceof Error ? err.message : 'Could not load the portal figures');
+      setStatus('error');
+    });
+    return () => {
+      live = false;
+    };
+  }, [name, client]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const latest = data?.latest ?? data?.daily[data.daily.length - 1] ?? null;
+  const health = useMemo(() => (data ? assess(data.daily, data.months, today) : null), [data, today]);
+  const trend = useMemo(() => (data ? buildTrendModel(name, data, today) : null), [data, name, today]);
+  const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS) : []), [trend]);
+  const arChart = charts.find((c) => c.title.startsWith('A/R balance, last'));
+  const salesChart = charts.find((c) => c.title === 'Sales by month');
+  const pattern = useMemo(() => clientPattern(batches, today), [batches, today]);
+  const brokers = useMemo(() => {
+    const top = data?.latest?.top_debtors;
+    if (!top || !data?.latest) return [];
+    return concentration([...top].sort((a, b) => b.balance - a.balance).slice(0, 5), data.latest.ar_balance);
+  }, [data]);
+  const months = useMemo(() => [...(data?.months ?? [])].sort((a, b) => b.month.localeCompare(a.month)).slice(0, 4), [data]);
+
+  const fatal = motus ? fatalClients(motus.data, facts.insurance).map((f) => f.finding) : [];
+  const accidentsChecked = (motus?.data.accidents.checked ?? 0) > 0;
+
+  const change30 = health?.change30 ?? null;
+  const creditUsed = latest && latest.credit_limit > 0 ? (latest.total_loan / latest.credit_limit) * 100 : null;
+  const lastBatch = pattern.last;
+  const daysSinceBatch = lastBatch ? Math.round((Date.parse(today) - Date.parse(lastBatch)) / 86400000) : null;
+
+  /** Everything worth a warning, in one place. */
+  const alerts: string[] = [];
+  for (const f of fatal) alerts.push(`Fatal accident: ${f.fatalities} ${f.fatalities === 1 ? 'death' : 'deaths'} in the last 6 months${f.isNew ? ' (new)' : ''}.`);
+  for (const c of facts.insurance) {
+    if (!isInsuranceCancellationStatus(c.status)) continue;
+    const d = getDaysUntilCancellation(c);
+    alerts.push(d == null ? 'Insurance cancellation pending.' : d < 0 ? `Insurance cancelled ${Math.abs(d)} days ago.` : `Insurance cancels in ${d} days.`);
+  }
+  for (const r of health?.review ?? []) alerts.push(r);
+  if (facts.loansPastDue > 0) alerts.push(`${facts.loansPastDue} loan payment${facts.loansPastDue === 1 ? ' is' : 's are'} past due.`);
+  if (client?.warning_note?.trim()) alerts.push(client.warning_note.trim());
+
+  return (
+    <div className="fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
+      <div className="panel-surface ml-auto flex h-full w-full max-w-[1150px] flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-xl font-bold tracking-tight text-ink">{name}</h2>
+              {client?.is_new_client && <span className="rounded bg-accent/15 px-2 py-0.5 text-xs font-medium text-accent">New client</span>}
+            </div>
+            <p className="mt-0.5 text-xs text-muted">
+              {client?.email?.trim() ? <>✉ {client.email.trim()} · </> : null}
+              {client?.expenses ? (
+                <>
+                  Pays by {client.expenses} ({formatExpenseFee(client.expenses === 'ACH' ? client.ach_expense : client.wire_expense)}) ·{' '}
+                </>
+              ) : null}
+              {client?.started_date ? <>Client since {fmtDate(client.started_date)}</> : null}
+              {!client ? 'Not in the Clients list' : null}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {client && onDetails && (
+              <button type="button" onClick={() => onDetails(client.id)} className="rounded-lg border border-border px-3 py-1.5 text-sm text-muted2 hover:text-accent">
+                Details
+              </button>
+            )}
+            {client && onEdit && (
+              <button type="button" onClick={() => onEdit(client.id)} className="rounded-lg border border-border px-3 py-1.5 text-sm text-muted2 hover:text-accent">
+                Edit
+              </button>
+            )}
+            <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface">
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {alerts.length > 0 && (
+            <div className="rounded-xl border border-red/40 bg-red/5 px-4 py-3" role="alert">
+              <p className="text-sm font-semibold text-red">⚠ Needs attention</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-ink">
+                {alerts.map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Key figures */}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <Kpi
+              label="A/R now"
+              value={latest ? money(latest.ar_balance) : '—'}
+              sub={
+                change30 ? (
+                  <span className={change30.amount < 0 ? 'text-red' : 'text-green'}>
+                    {change30.amount < 0 ? '▼' : '▲'} {money(Math.abs(change30.amount))} in 30 days
+                  </span>
+                ) : (
+                  status === 'loading' ? 'Loading…' : 'No portal data'
+                )
+              }
+            />
+            <Kpi
+              label="Cash reserve"
+              value={latest ? money(latest.cash_reserves) : '—'}
+              tone={latest && latest.cash_reserves < 0 ? 'red' : 'ink'}
+              sub={latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined}
+            />
+            <Kpi
+              label="Credit used"
+              value={creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—'}
+              tone={creditUsed != null && creditUsed >= 95 ? 'red' : 'ink'}
+              sub={latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined}
+            />
+            <Kpi label="Loans owed" value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
+            <Kpi label="Fuel / AAA owed" value={money(facts.fuelOwed)} sub={`${facts.dues.length} open`} />
+            <Kpi
+              label="Last batch"
+              value={daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`}
+              tone={daysSinceBatch != null && daysSinceBatch >= 7 ? 'red' : 'ink'}
+              sub={pattern.total ? pattern.daysLabel : undefined}
+            />
+          </div>
+
+          {status === 'none' && <Empty>This client has no portal login yet, so A/R, reserves and batches are not available. Set one up on the Clients tab.</Empty>}
+          {status === 'error' && <p className="text-sm text-red">{error}</p>}
+
+          {status !== 'none' && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card title="A/R, last 90 days">
+                {arChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
+              </Card>
+              <Card title="Sales by month">
+                {salesChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: salesChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No sales yet.'}</Empty>}
+                {months.length > 0 && (
+                  <table className="mt-2 w-full text-sm tabular-nums">
+                    <tbody>
+                      {months.map((m) => (
+                        <tr key={m.month} className="border-t border-border">
+                          <td className="py-1 text-muted">{new Date(m.month + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</td>
+                          <td className="py-1 text-right text-ink">{m.sales != null ? money(m.sales) : '—'}</td>
+                          <td className="py-1 text-right text-xs text-muted">{m.invoice_count != null ? `${m.invoice_count} invoices` : ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+            </div>
+          )}
+
+          {status === 'ready' && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card title="Biggest brokers (share of A/R)">
+                {brokers.length === 0 ? (
+                  <Empty>No broker list yet.</Empty>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {brokers.map((b) => {
+                      const over = b.percent > CONCENTRATION_WARNING_PERCENT;
+                      return (
+                        <li key={b.name} className="text-sm">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="truncate text-ink">{b.name}</span>
+                            <span className={`shrink-0 tabular-nums ${over ? 'font-semibold text-red' : 'text-muted'}`}>
+                              {b.percent.toFixed(0)}% · ${compact(b.balance)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-border">
+                            <div className={`h-full rounded-full ${over ? 'bg-red' : 'bg-accent'}`} style={{ width: `${Math.min(100, b.percent)}%` }} />
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Card>
+              <Card title="Insurance & accidents">
+                {facts.insurance.length === 0 ? (
+                  <Empty>No insurance record for this client.</Empty>
+                ) : (
+                  <div className="space-y-2">
+                    {facts.insurance.map((c) => {
+                      const d = isInsuranceCancellationStatus(c.status) ? getDaysUntilCancellation(c) : null;
+                      return (
+                        <div key={c.id} className="text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`rounded px-2 py-0.5 text-xs font-medium ${isInsuranceCancellationStatus(c.status) ? 'bg-red/15 text-red' : 'bg-green/15 text-green'}`}>{c.status || '—'}</span>
+                            {d != null && <span className="text-xs text-muted">{d < 0 ? `${Math.abs(d)} days ago` : `in ${d} days`}</span>}
+                          </div>
+                          <p className="mt-1 text-xs text-muted">
+                            {c.dot ? `DOT ${c.dot}` : 'No DOT'}
+                            {c.mc ? ` · MC ${c.mc}` : ''}
+                            {c.expiration_date ? ` · Date ${fmtDate(c.expiration_date)}` : ''}
+                          </p>
+                        </div>
+                      );
+                    })}
+                    <p className={`text-sm ${fatal.length ? 'font-medium text-red' : 'text-muted'}`}>
+                      {fatal.length
+                        ? `⚠ Fatal accident: ${fatal.reduce((s, f) => s + f.fatalities, 0)} in the last 6 months`
+                        : accidentsChecked
+                          ? 'No fatal accident in the last 6 months.'
+                          : 'Accidents have not been checked yet.'}
+                    </p>
+                  </div>
+                )}
+              </Card>
+            </div>
+          )}
+
+          <Card title={`Loans (${facts.loans.length} active)`}>
+            {facts.loans.length === 0 ? (
+              <Empty>No active loans{facts.closedLoans ? `; ${facts.closedLoans} closed.` : '.'}</Empty>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-sm tabular-nums">
+                  <thead>
+                    <tr className="text-xs text-muted">
+                      <th className="py-1 text-left font-medium">Loan</th>
+                      <th className="py-1 text-left font-medium">Provider</th>
+                      <th className="py-1 text-right font-medium">Left</th>
+                      <th className="py-1 text-right font-medium">Installment</th>
+                      <th className="py-1 text-right font-medium">Paid</th>
+                      <th className="py-1 text-left font-medium pl-4">Next due</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {facts.loans.map((l) => {
+                      const next = getNextDueDate(l);
+                      const late = isLoanPastDue(l);
+                      return (
+                        <tr key={l.id} className="border-t border-border">
+                          <td className="py-1 text-ink">{l.ref || `#${l.id}`}</td>
+                          <td className="py-1 text-muted">{getLoanProviderDisplay(l)}</td>
+                          <td className="py-1 text-right font-medium text-ink">{fmt(getLoanRemaining(l))}</td>
+                          <td className="py-1 text-right text-ink">{fmt(l.installment)}</td>
+                          <td className="py-1 text-right text-muted">{l.paidCount}/{l.totalInstallments}</td>
+                          <td className={`py-1 pl-4 ${late ? 'font-medium text-red' : 'text-ink'}`}>
+                            {next ? fmtDate(next) : '—'}
+                            {l.deductionDay != null ? <span className="text-xs text-muted"> · {fmtDeductionDay(l.deductionDay)}</span> : null}
+                            {late ? ' · past due' : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card title={`Reserve deductions (${facts.reserves.length})`} right={facts.reserveLeft > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.reserveLeft)} left</span> : undefined}>
+              {facts.reserves.length === 0 ? (
+                <Empty>No reserve deductions running.</Empty>
+              ) : (
+                <table className="w-full text-sm tabular-nums">
+                  <tbody>
+                    {facts.reserves.map((r) => {
+                      const next = getReserveNextDueDate(r);
+                      return (
+                        <tr key={r.id} className="border-t border-border first:border-t-0">
+                          <td className="py-1 text-ink">{fmt(r.amount)}</td>
+                          <td className="py-1 text-muted">{r.paidCount}/{r.installments} deducted</td>
+                          <td className="py-1 text-right text-ink">{money(reserveLeft(r))} left</td>
+                          <td className="py-1 pl-3 text-right text-xs text-muted">{next ? `next ${fmtDate(next)}` : ''}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+            <Card title={`Fuel / AAA payments (${facts.dues.length} open)`} right={facts.fuelOwed > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.fuelOwed)} owed</span> : undefined}>
+              {facts.dues.length === 0 ? (
+                <Empty>Nothing open.</Empty>
+              ) : (
+                <table className="w-full text-sm tabular-nums">
+                  <tbody>
+                    {facts.dues.map((d) => (
+                      <tr key={d.id} className="border-t border-border first:border-t-0">
+                        <td className="py-1 text-ink">{d.payee}</td>
+                        <td className="py-1 text-muted">week of {fmtDate(d.weekStart)}</td>
+                        <td className="py-1 text-right font-medium text-ink">{fmt(aaaDueRemaining(d))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </Card>
+          </div>
+
+          {status !== 'none' && (
+            <Card title="Batches" right={pattern.total ? <span className="text-xs text-muted">{pattern.sentence}</span> : undefined}>
+              {status === 'loading' ? (
+                <Empty>Loading…</Empty>
+              ) : batches.length === 0 ? (
+                <Empty>No batches saved yet. Press “Read batches from portal” in Client Analysis.</Empty>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="text-muted">Sends on</span>
+                    {WEEKDAY_COLUMNS.map((w, i) => (
+                      <span
+                        key={w}
+                        className={`inline-flex h-7 w-10 items-center justify-center rounded-lg text-xs font-semibold ${pattern.sendDays.includes(i) ? 'bg-accent/20 text-accent' : 'bg-surface text-muted/50'}`}
+                      >
+                        {w}
+                      </span>
+                    ))}
+                  </div>
+                  <ClientDollars label={name} rows={batches} today={today} />
+                </div>
+              )}
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

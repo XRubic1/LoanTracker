@@ -37,7 +37,7 @@ function LastBatch({ iso, today }: { iso: string | null; today: string }) {
 const shortMoney = (n: number) => (n === 0 ? '—' : `${compact(n)}`);
 
 /** One client's last 12 weeks: what its batches came to on each weekday. */
-function ClientDollars({ label, rows, today }: { label: string; rows: BatchRow[]; today: string }) {
+export function ClientDollars({ label, rows, today }: { label: string; rows: BatchRow[]; today: string }) {
   const d = useMemo(() => dayDollars(rows, today, 12), [rows, today]);
   const weekend = d.totals[5] + d.totals[6] > 0;
   const columns = weekend ? WEEKDAYS : COLUMNS;

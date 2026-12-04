@@ -7,7 +7,7 @@ export interface CrashCheck {
   checkedAt: string;
 }
 
-const CACHE_KEY = 'crash-check-v1';
+const CACHE_KEY = 'crash-check-v2';
 
 /** What this browser last saw for each USDOT number, so a reload does not spend the API allowance again. */
 export function loadCachedChecks(): Record<string, CrashCheck> {

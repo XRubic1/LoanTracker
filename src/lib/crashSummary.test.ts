@@ -26,12 +26,12 @@ const rows = parseCrashes([
 describe('crash summary', () => {
   const s = summarizeCrashes(rows, today);
 
-  it('counts what is inside the three-year window, once each', () => {
-    expect(s.total).toBe(4);
+  it('counts what is inside the six-month window, once each', () => {
+    expect(s.total).toBe(2); // 04/02, 2024 and 2022 are older than six months
     expect(s.fatalCrashes).toBe(1);
     expect(s.fatalities).toBe(1);
-    expect(s.injuries).toBe(2);
-    expect(s.towAways).toBe(3);
+    expect(s.injuries).toBe(0);
+    expect(s.towAways).toBe(2);
     expect(s.lastDate).toBe('2026-09-25');
   });
 
@@ -44,7 +44,7 @@ describe('crash summary', () => {
   it('is accidents without a death, and clean with none', () => {
     const none = summarizeCrashes(rows.filter((r) => r.fatalities === 0), today);
     expect(none.severity).toBe('accidents');
-    expect(crashBadge(none)).toBe('3 accidents');
+    expect(crashBadge(none)).toBe('1 accident');
     expect(summarizeCrashes([], today).severity).toBe('clean');
     expect(crashBadge(summarizeCrashes([], today))).toBe('No accidents');
   });

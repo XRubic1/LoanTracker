@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS public.client_crash_checks (
   owner_id UUID NOT NULL,
   dot TEXT NOT NULL,
   checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  -- Crashes in the last 3 years.
+  -- Crashes in the last 6 months.
   total INTEGER NOT NULL DEFAULT 0,
   fatal_crashes INTEGER NOT NULL DEFAULT 0,
   fatalities INTEGER NOT NULL DEFAULT 0,

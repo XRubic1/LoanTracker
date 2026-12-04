@@ -26,7 +26,7 @@ export interface MotusInactiveFinding {
   checked_at: string;
 }
 
-/** A client BrokerSnapshot shows with a fatal accident in the last 3 years (saved by the daily check). */
+/** A client BrokerSnapshot shows with a fatal accident in the last 6 months (saved by the daily check). */
 export interface MotusFatalFinding {
   dot: string;
   fatalCrashes: number;

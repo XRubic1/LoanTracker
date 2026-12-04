@@ -293,7 +293,7 @@ export function ClientInsurancePage({
         </span>
         {fatalClients > 0 && (
           <span className="rounded bg-red/10 px-2 py-0.5 text-xs font-semibold text-red" role="alert">
-            ⚠ {fatalClients} client{fatalClients === 1 ? ' has' : 's have'} a fatal accident in the last 3 years
+            ⚠ {fatalClients} client{fatalClients === 1 ? ' has' : 's have'} a fatal accident in the last 6 months
           </span>
         )}
         {crashNote && <span className="text-xs text-green">{crashNote}</span>}
@@ -317,7 +317,7 @@ export function ClientInsurancePage({
                 Status
               </th>
               <th className="text-[10px] text-label uppercase tracking-widest py-0 pb-1.5 pr-2 text-left border-b border-border">
-                Accidents (3 yrs)
+                Accidents (6 mo)
               </th>
               <th className="text-[10px] text-label uppercase tracking-widest py-0 pb-1.5 pr-2 text-left border-b border-border w-16" />
             </tr>
@@ -359,7 +359,7 @@ export function ClientInsurancePage({
         {crashOpen && crashChecks[crashOpen.dot] && (
           <div className="space-y-3 text-[13px]">
             <p className="text-muted2">
-              DOT {crashOpen.dot} · last 3 years · checked {crashChecks[crashOpen.dot].checkedAt.slice(0, 10)}
+              DOT {crashOpen.dot} · last 6 months · checked {crashChecks[crashOpen.dot].checkedAt.slice(0, 10)}
             </p>
             <p className={crashChecks[crashOpen.dot].summary.severity === 'fatal' ? 'font-semibold text-red' : 'text-ink'}>
               {crashChecks[crashOpen.dot].summary.total} accident{crashChecks[crashOpen.dot].summary.total === 1 ? '' : 's'}

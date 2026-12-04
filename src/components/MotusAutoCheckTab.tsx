@@ -184,7 +184,7 @@ export function MotusAutoCheckTab({
       {fatal.length > 0 ? (
         <section className="rounded-xl border border-red/40 bg-red/5" role="alert">
           <div className="px-4 py-2.5 text-sm font-semibold text-red">
-            ⚠ {fatal.length} client{fatal.length === 1 ? ' has' : 's have'} a fatal accident (last 3 years)
+            ⚠ {fatal.length} client{fatal.length === 1 ? ' has' : 's have'} a fatal accident (last 6 months)
           </div>
           {fatal.map(({ finding, client }) => (
             <div key={finding.dot} className="border-t border-red/20 px-4 py-2">

@@ -21,6 +21,7 @@ interface Props {
   loans: Loan[];
   aaaDues: AaaDue[];
   clientInsurance: ClientInsurance[];
+  onOpenClient?: (name: string) => void;
 }
 
 /** A small coloured tag; the full sentence is the tooltip. */
@@ -39,7 +40,7 @@ function Chip({ children, title, tone }: { children: ReactNode; title?: string; 
  * insurance, fatal accident, and what the client owes on a loan or fuel. Hidden when nothing is wrong (or when this
  * user cannot read the client analysis data).
  */
-export function ClientWatchCard({ loans, aaaDues, clientInsurance }: Props) {
+export function ClientWatchCard({ loans, aaaDues, clientInsurance, onOpenClient }: Props) {
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [showAll, setShowAll] = useState(false);
@@ -92,7 +93,7 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance }: Props) {
     if (motus) {
       for (const { finding, client } of fatalClients(motus.data, clientInsurance)) {
         accidents.set(nameKey(client), {
-          note: `Fatal accident: ${finding.fatalities} ${finding.fatalities === 1 ? 'death' : 'deaths'} in the last 3 years${finding.isNew ? ' (new)' : ''}`,
+          note: `Fatal accident: ${finding.fatalities} ${finding.fatalities === 1 ? 'death' : 'deaths'} in the last 6 months${finding.isNew ? ' (new)' : ''}`,
           short: finding.isNew ? 'Fatal · new' : 'Fatal',
           urgent: finding.isNew,
         });
@@ -132,7 +133,15 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance }: Props) {
           <tbody>
             {shown.map((r) => (
               <tr key={r.id} className="border-t border-border">
-                <td className="px-4 py-1 font-medium text-ink">{r.label}</td>
+                <td className="px-4 py-1 font-medium text-ink">
+                  {onOpenClient ? (
+                    <button type="button" onClick={() => onOpenClient(r.label)} className="text-left hover:text-accent hover:underline" title={`Open ${r.label}`}>
+                      {r.label}
+                    </button>
+                  ) : (
+                    r.label
+                  )}
+                </td>
                 <td className="px-2 py-1 text-right tabular-nums text-muted">{r.balance != null ? money(r.balance) : '—'}</td>
                 <td className="px-2 py-1">
                   <span className="flex flex-wrap gap-1">
