@@ -36,6 +36,10 @@ export interface TrendModel {
   monthlySales: Point[];
   /** Average A/R per month, oldest first. */
   monthlyBalance: Point[];
+  /** Batches submitted per weekday, Monday first (only when the batches were read). */
+  weekdayBatches?: Point[];
+  /** Batches submitted per week, oldest first. */
+  weeklyBatches?: Point[];
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -246,6 +250,8 @@ export function trendCharts(model: TrendModel, colors: ChartColors): TrendCharts
     { title: `A/R balance, last ${model.daily.length} days`, svg: lineChartSvg(model.daily, colors, 'A/R balance by day', false) },
     { title: 'Sales by month', svg: barChartSvg(model.monthlySales, colors, 'Sales by month') },
     { title: 'Average A/R balance by month', svg: barChartSvg(model.monthlyBalance, colors, 'Average A/R balance by month') },
+    { title: 'Batches by weekday (last 6 months)', svg: model.weekdayBatches?.some((p) => p.value > 0) ? barChartSvg(model.weekdayBatches, colors, 'Batches by weekday') : '' },
+    { title: 'Batches per week', svg: model.weeklyBatches?.some((p) => p.value > 0) ? barChartSvg(model.weeklyBatches, colors, 'Batches per week') : '' },
   ].filter((c) => c.svg);
 }
 

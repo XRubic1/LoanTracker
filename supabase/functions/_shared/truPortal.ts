@@ -571,6 +571,30 @@ export async function findBatch(session: PortalSession, batchNo: number): Promis
   return null;
 }
 
+/** Every purchased batch posted in the last `days` days, read in 90-day windows so no list reaches the portal's 1000-row cap. */
+export async function listRecentBatches(session: PortalSession, days: number): Promise<PortalBatchSummary[]> {
+  const DAY = 24 * 60 * 60 * 1000;
+  const end = Date.now();
+  const found = new Map<number, PortalBatchSummary>();
+  for (let from = end - days * DAY; from < end; from += 90 * DAY) {
+    const to = Math.min(end, from + 90 * DAY);
+    for (const hit of await scheduleRows(session, usDate(new Date(from)), usDate(new Date(to)))) {
+      const postDate = portalDate(hit.PostDate);
+      const transKey = Number(hit.TransKey);
+      if (!postDate || !Number.isFinite(transKey)) continue;
+      found.set(transKey, {
+        transKey,
+        batchNo: Number(hit.BatchNo),
+        postDate,
+        checkAmount: Number(hit.CheckAmt ?? 0),
+        status: String(hit.TransStatus ?? ''),
+        invoiceCount: Number(hit.NumberOfInvoices ?? 0),
+      });
+    }
+  }
+  return [...found.values()];
+}
+
 export async function listBatchInvoices(session: PortalSession, transKey: number): Promise<PortalBatchInvoice[]> {
   const query = JSON.stringify({
     TransKey: String(transKey),

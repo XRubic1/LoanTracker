@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BatchDays } from '@/components/BatchDays';
 import { ClientOverview, LastMonthCell, REVIEW_MESSAGE, Step, Trend } from '@/components/ClientOverview';
 import { Section } from '@/components/Section';
 import { assess, buildRows, MANUAL_FIELD_FOR, totals, weeklyBalances, WEEKS_SHOWN, type AnalysisRow, type Figure } from '@/lib/clientAnalysis';
+import { clientPattern, weeklyBatchCounts, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { buildTrendModel, printClientTrend, SCREEN_COLORS, trendCharts } from '@/lib/clientTrend';
 import {
   backfillAnalysis,
   listAnalysisAccounts,
   loadAnalysis,
+  loadBatches,
   refreshAnalysis,
   setManualFigure,
   type AnalysisAccount,
@@ -116,6 +119,7 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
   const [note, setNote] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [view, setView] = useState<'trend' | 'weekly' | 'monthly'>('trend');
+  const [batchRows, setBatchRows] = useState<BatchRow[]>([]);
   const [from, setFrom] = useState(() => monthInput(5));
   const [to, setTo] = useState(() => monthInput(0));
 
@@ -136,16 +140,37 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
     if (accountId != null) void load(accountId);
   }, [accountId, load]);
 
+  // The client's batches for the submission pattern; a failure here only leaves that part out.
+  useEffect(() => {
+    setBatchRows([]);
+    if (accountId == null) return;
+    let live = true;
+    loadBatches(accountId)
+      .then((r) => live && setBatchRows(r.batches))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [accountId]);
+
   const asOf = todayEt();
   const rows = useMemo(() => (data ? buildRows(data.months, data.daily, data.settings, asOf) : []), [data, asOf]);
   const shown = showAll ? rows : rows.slice(-12);
   const total = useMemo(() => totals(shown), [shown]);
   const latest = data?.daily[data.daily.length - 1];
   const health = useMemo(() => (data ? assess(data.daily, data.months, asOf) : null), [data, asOf]);
-  const trend = useMemo(
-    () => (data && accountId != null ? buildTrendModel(accounts.find((a) => a.id === accountId)?.label ?? 'Client', data, asOf) : null),
-    [data, accounts, accountId, asOf]
-  );
+  const pattern = useMemo(() => clientPattern(batchRows, asOf), [batchRows, asOf]);
+  const trend = useMemo(() => {
+    if (!data || accountId == null) return null;
+    const model = buildTrendModel(accounts.find((a) => a.id === accountId)?.label ?? 'Client', data, asOf);
+    if (batchRows.length === 0) return model;
+    return {
+      ...model,
+      findings: [...model.findings, pattern.sentence],
+      weekdayBatches: WEEKDAYS.map((w, i) => ({ label: w, value: pattern.counts[i] })),
+      weeklyBatches: weeklyBatchCounts(batchRows, asOf),
+    };
+  }, [data, accounts, accountId, asOf, batchRows, pattern]);
   const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS) : []), [trend]);
   /** Closing A/R at the end of each of the last 6 weeks (Week 1 oldest, Week 6 now) and the day each ends on. */
   const weekly = useMemo(() => {
@@ -326,6 +351,31 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
             ))}
           </div>
           {charts.length === 0 && <p className="py-4 text-center text-sm text-muted">No balances yet. Press “Update now”.</p>}
+          {pattern.total > 0 && (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <div className="bg-surface px-3 py-1.5 text-xs font-medium text-ink">When this client submits batches (last 6 months)</div>
+              <table className="w-full text-sm tabular-nums">
+                <thead>
+                  <tr className="text-xs text-muted">
+                    <th className="px-3 py-1 text-left font-medium">Day</th>
+                    <th className="px-3 py-1 text-right font-medium">Batches</th>
+                    <th className="px-3 py-1 text-right font-medium">Share</th>
+                    <th className="px-3 py-1 text-right font-medium">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {WEEKDAYS.map((w, i) => (
+                    <tr key={w} className={`border-t border-border ${pattern.usual?.index === i ? 'bg-accent/10 font-semibold' : ''}`}>
+                      <td className="px-3 py-1 text-ink">{w}</td>
+                      <td className="px-3 py-1 text-right text-ink">{pattern.counts[i]}</td>
+                      <td className="px-3 py-1 text-right text-muted">{Math.round((pattern.counts[i] / pattern.total) * 100)}%</td>
+                      <td className="px-3 py-1 text-right text-ink">{Math.round(pattern.amounts[i]).toLocaleString('en-US')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -457,7 +507,7 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
 }
 
 export function ClientAnalysisPage() {
-  const [view, setView] = useState<'all' | 'one'>('all');
+  const [view, setView] = useState<'all' | 'one' | 'days'>('all');
   const [accounts, setAccounts] = useState<AnalysisAccount[]>([]);
   const [accountId, setAccountId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -485,6 +535,7 @@ export function ClientAnalysisPage() {
           [
             ['all', 'All clients'],
             ['one', 'One client'],
+            ['days', 'Batch days & total A/R'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -510,6 +561,10 @@ export function ClientAnalysisPage() {
               setView('one');
             }}
           />
+        </Section>
+      ) : view === 'days' ? (
+        <Section title="Batch days & total A/R" noPadding>
+          <BatchDays />
         </Section>
       ) : accounts.length === 0 ? (
         <p className="px-1 py-6 text-center text-sm text-muted">No client has a portal login yet. Set one up on the Clients tab.</p>

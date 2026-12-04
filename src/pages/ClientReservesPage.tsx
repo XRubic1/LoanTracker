@@ -9,6 +9,7 @@ import {
   type ReserveReport,
 } from '@/lib/clientAnalysisApi';
 import { formatMoney, NOTE_CATEGORY_LABEL } from '@/lib/reserveAnalysis';
+import { copyClientEmail } from '@/lib/reserveClientEmail';
 import { printReserveBreakdown } from '@/lib/reserveBreakdownReport';
 
 /** Today in New York, where the portal's business day runs. */
@@ -227,6 +228,7 @@ function SimpleCause({ cause }: { cause: ReserveCause }) {
 
 function ReportView({ client, report }: { client: string; report: ReserveReport }) {
   const [details, setDetails] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const ep = report.episode;
   const negative = report.closing < 0;
   const top = report.causes.slice(0, SIMPLE_CAUSES);
@@ -240,15 +242,33 @@ function ReportView({ client, report }: { client: string; report: ReserveReport 
             {negative && ep && !ep.alreadyNegative ? ` It went below zero on ${short(ep.startedOn)}.` : ''}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => printReserveBreakdown(client, report.to, report.breakdown)}
-          className="rounded-lg btn-primary px-3 py-1.5 text-sm"
-          title="Opens the print window: choose Save as PDF"
-        >
-          Export PDF
-        </button>
+        <div className="flex items-center gap-2">
+          {negative && (
+            <button
+              type="button"
+              onClick={() =>
+                copyClientEmail(report.closing, report.causes).then(
+                  () => setCopied('Copied: paste it into your email'),
+                  () => setCopied('Could not copy')
+                )
+              }
+              className="rounded-lg btn-primary px-3 py-1.5 text-sm"
+              title="Copies the letter and table for the client"
+            >
+              Copy client email
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => printReserveBreakdown(client, report.to, report.breakdown)}
+            className="rounded-lg border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface"
+            title="Opens the print window: choose Save as PDF"
+          >
+            Export PDF
+          </button>
+        </div>
       </div>
+      {copied && <p className="text-xs text-muted">{copied}</p>}
 
       {report.ledgerMatchesPortal === false && report.portalReserve != null && (
         <p className="rounded border border-red/30 bg-red/5 px-2 py-1 text-xs text-red">

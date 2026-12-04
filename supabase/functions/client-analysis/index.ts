@@ -12,6 +12,7 @@ import {
   getAnalysisSnapshot,
   getBalanceHistory,
   getMonthFigures,
+  listRecentBatches,
   normalizePortalUrl,
   portalLogin,
   type PortalSession,
@@ -161,11 +162,32 @@ async function fillHistory(admin: Admin, session: PortalSession, accountId: numb
   return balances.length;
 }
 
+/** Keep this client's recent purchased batches (one row each) so the weekday pattern can be worked out. */
+async function saveBatches(admin: Admin, session: PortalSession, accountId: number, days: number): Promise<number> {
+  const batches = await listRecentBatches(session, days);
+  if (batches.length === 0) return 0;
+  const { error } = await admin.from('client_analysis_batches').upsert(
+    batches.map((b) => ({
+      account_id: accountId,
+      trans_key: b.transKey,
+      batch_no: Number.isFinite(b.batchNo) ? b.batchNo : null,
+      post_date: b.postDate,
+      amount: b.checkAmount,
+      invoice_count: b.invoiceCount,
+      status: b.status,
+      collected_at: new Date().toISOString(),
+    })),
+    { onConflict: 'account_id,trans_key' }
+  );
+  if (error) throw new Error(error.message);
+  return batches.length;
+}
+
 /** One client: log in once, then take the snapshot and refresh the months asked for. Returns problems, if any. */
 async function refreshAccount(
   admin: Admin,
   account: AccountRow,
-  work: { snapshot: boolean; months: Month[]; history?: { from: string; to: string }; stats?: { months: number; days: number } }
+  work: { snapshot: boolean; months: Month[]; batchDays?: number; history?: { from: string; to: string }; stats?: { months: number; days: number } }
 ): Promise<string[]> {
   const problems: string[] = [];
   let session: PortalSession;
@@ -179,6 +201,13 @@ async function refreshAccount(
       await saveSnapshot(admin, session, account.id);
     } catch (err) {
       problems.push(`Balances: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+  if (work.batchDays) {
+    try {
+      await saveBatches(admin, session, account.id, work.batchDays);
+    } catch (err) {
+      problems.push(`Batches: ${err instanceof Error ? err.message : 'failed'}`);
     }
   }
   // Months first: they are quick, and the long balance history must not cost them if it runs out of time.
@@ -254,7 +283,7 @@ async function runScheduled(admin: Admin, body: Record<string, unknown>): Promis
       late += 1;
       continue;
     }
-    const problems = await refreshAccount(admin, account, { snapshot: mode === 'daily', months });
+    const problems = await refreshAccount(admin, account, { snapshot: mode === 'daily', months, batchDays: mode === 'daily' ? 45 : undefined });
     if (problems.length) {
       failed += 1;
       console.log('client-analysis', mode, 'account', account.id, problems.join(' | '));
@@ -323,6 +352,35 @@ Deno.serve(async (req) => {
         .in('account_id', ids)
         .in('month', Array.from({ length: 5 }, (_, i) => monthKey(monthsBack(thisMonth, i))));
       return json({ accounts, daily, months: months ?? [] });
+    }
+
+    // Purchased batches of every client (or one) over the last 9 months, for the weekday pattern.
+    if (action === 'batch_overview') {
+      const { data: list } = await admin
+        .from('portal_upload_accounts')
+        .select('id, label')
+        .eq('owner_id', caller.ownerId)
+        .order('label');
+      const accounts = ((list ?? []) as { id: number; label: string }[]).filter(
+        (a) => body.accountId == null || a.id === Number(body.accountId)
+      );
+      if (accounts.length === 0) return json({ accounts: [], batches: [] });
+      const since = new Date(Date.now() - 280 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const batches: Record<string, unknown>[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data: page, error } = await admin
+          .from('client_analysis_batches')
+          .select('account_id, post_date, amount, invoice_count')
+          .in('account_id', accounts.map((a) => a.id))
+          .gte('post_date', since)
+          .order('account_id')
+          .order('post_date')
+          .range(from, from + 999);
+        if (error) return json({ error: error.message }, 500);
+        batches.push(...((page ?? []) as Record<string, unknown>[]));
+        if ((page ?? []).length < 1000) break;
+      }
+      return json({ accounts, batches });
     }
 
     // The largest debtors (brokers) of every client, from each client's latest snapshot.
@@ -442,6 +500,16 @@ Deno.serve(async (req) => {
         latest: latest.data ?? null,
         settings: settings.data ?? { advance_rate: 98, hold_accounts: 0, active_debtors: null },
       });
+    }
+
+    // Read this client's batches from the portal (9 months back) and keep them.
+    if (action === 'batches') {
+      try {
+        const session = await login(account);
+        return json({ ok: true, batches: await saveBatches(admin, session, account.id, 280) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the batches.' }, 502);
+      }
     }
 
     // Just today's balances and debtors for one client (quick), without the months and history.

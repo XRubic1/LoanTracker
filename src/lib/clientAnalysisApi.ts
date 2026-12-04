@@ -1,3 +1,4 @@
+import type { BatchRow } from '@/lib/batchPattern';
 import { getSupabase } from '@/lib/supabase';
 import type { ConcentrationClient } from '@/lib/brokerConcentration';
 import type { BatchDay, NegativeEpisode, NoteCategory, SummaryGroup } from '@/lib/reserveAnalysis';
@@ -145,6 +146,26 @@ export async function loadOverview(): Promise<OverviewData> {
   };
 }
 
+/** Batches of every client (or one) over the last 9 months, for the weekday pattern. */
+export async function loadBatches(accountId?: number): Promise<{ accounts: { id: number; label: string }[]; batches: BatchRow[] }> {
+  const raw = await call<{ accounts: { id: number; label: string }[]; batches: Record<string, unknown>[] }>({
+    action: 'batch_overview',
+    ...(accountId != null ? { accountId } : {}),
+  });
+  return {
+    accounts: raw.accounts,
+    batches: raw.batches.map((b) => ({
+      account_id: Number(b.account_id),
+      post_date: String(b.post_date),
+      amount: Number(b.amount),
+      invoice_count: Number(b.invoice_count),
+    })),
+  };
+}
+
+/** Read one client's batches from the portal and keep them. */
+export const readBatches = (accountId: number) => call<{ ok: true; batches: number }>({ action: 'batches', accountId });
+
 /** Today's balances and debtors for one client, without the months and history (quick). */
 export const snapshotAnalysis = (accountId: number) => call<{ ok: true }>({ action: 'snapshot', accountId });
 
@@ -216,6 +237,8 @@ export interface ReserveCause {
   category: NoteCategory;
   summary: string;
   next: string;
+  /** Why the money was taken back or not paid in full, as the notes say it (can be empty). */
+  reason: string;
   aiRead: boolean;
 }
 
