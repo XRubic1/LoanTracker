@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { overviewRow, type Change, type MonthCompare, type OverviewRow } from '@/lib/clientAnalysis';
+import { overviewRow, STEADY_90_PERCENT, WEEKS_SHOWN, type Change, type MonthCompare, type OverviewRow } from '@/lib/clientAnalysis';
 import { loadOverview, refreshAnalysis, type OverviewData } from '@/lib/clientAnalysisApi';
 
 /** Today in New York, where the portal's business day runs. */
@@ -10,18 +10,6 @@ const cents = (n: number | null) =>
   n == null ? '—' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const REVIEW_MESSAGE = 'Significant decrease in A/R — manual review required.';
-
-function Moved({ change }: { change: Change | null }) {
-  if (!change) return <span className="text-muted">—</span>;
-  if (Math.round(change.amount) === 0) return <span className="text-muted">0</span>;
-  const up = change.amount > 0;
-  return (
-    <span className={up ? 'text-green' : 'text-red'}>
-      {up ? '▲' : '▼'} {whole(Math.abs(change.amount))}
-      {change.percent != null ? ` (${Math.abs(change.percent).toFixed(1)}%)` : ''}
-    </span>
-  );
-}
 
 const arrow = (percent: number | null) =>
   percent == null ? null : (
@@ -35,6 +23,33 @@ const VERDICT = {
   steady: { text: 'Steady', style: 'bg-surface text-muted2' },
   falling: { text: 'Falling', style: 'bg-red/10 text-red' },
 } as const;
+
+/** A small line under a balance: how much it moved from the previous column. */
+export function Step({ from, to }: { from: number | null; to: number | null }) {
+  if (from == null || to == null || from <= 0) return null;
+  const p = ((to - from) / from) * 100;
+  if (Math.abs(p) < 0.5) return <div className="text-[10px] text-muted">flat</div>;
+  return (
+    <div className={`text-[10px] ${p > 0 ? 'text-green' : 'text-red'}`}>
+      {p > 0 ? '▲' : '▼'} {Math.abs(p).toFixed(0)}%
+    </div>
+  );
+}
+
+/** The plain answer: is this client bigger or smaller than it was in Week 1? */
+function Overall({ change }: { change: Change | null }) {
+  if (!change || change.percent == null) return <span className="text-muted" title="Needs saved balances back to Week 1.">—</span>;
+  const p = change.percent;
+  const v = p >= STEADY_90_PERCENT ? VERDICT.growing : p <= -STEADY_90_PERCENT ? VERDICT.falling : VERDICT.steady;
+  return (
+    <span className="inline-flex flex-col items-end gap-0.5">
+      <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${v.style}`}>{v.text}</span>
+      <span className={`text-xs ${p >= 0 ? 'text-green' : 'text-red'}`}>
+        {p >= 0 ? '▲' : '▼'} {Math.abs(p).toFixed(0)}% ({p >= 0 ? '+' : '−'}{whole(Math.abs(change.amount))})
+      </span>
+    </span>
+  );
+}
 
 /** How last month did against the months before it, in a few words. */
 export function LastMonthCell({ compare }: { compare: MonthCompare | null }) {
@@ -56,7 +71,7 @@ export function LastMonthCell({ compare }: { compare: MonthCompare | null }) {
 }
 
 /** A small line of the closing balances, coloured by whether they ended up higher or lower. */
-function Trend({ values }: { values: number[] }) {
+export function Trend({ values }: { values: number[] }) {
   if (values.length < 2) return <span className="text-muted">—</span>;
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -72,12 +87,11 @@ function Trend({ values }: { values: number[] }) {
   );
 }
 
-type SortKey = 'label' | 'balance' | 'change7' | 'change30' | 'lastMonth' | 'salesThisMonth' | 'avgInvoice';
+type SortKey = 'label' | 'balance' | 'changeWeeks' | 'lastMonth' | 'salesThisMonth' | 'avgInvoice';
 
 const sortValue = (row: OverviewRow, key: SortKey): number | string | null => {
   if (key === 'label') return row.label.toLowerCase();
-  if (key === 'change7') return row.change7?.amount ?? null;
-  if (key === 'change30') return row.change30?.amount ?? null;
+  if (key === 'changeWeeks') return row.changeWeeks?.percent ?? null;
   if (key === 'lastMonth') return row.compare?.balance?.percent ?? null;
   return row[key];
 };
@@ -90,6 +104,7 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [onlyReview, setOnlyReview] = useState(false);
+  const [view, setView] = useState<'weekly' | 'sales'>('weekly');
   const [sort, setSort] = useState<{ key: SortKey; down: boolean }>({ key: 'balance', down: true });
 
   const load = useCallback(async () => {
@@ -162,6 +177,11 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
     return d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
   };
   const noBalances = data != null && data.daily.length === 0;
+  /** The day each week column ends on, as MM/DD (the weeks end on today, 7 days apart). */
+  const weekEnds = Array.from({ length: WEEKS_SHOWN }, (_, i) => {
+    const d = new Date(Date.parse(today + 'T00:00:00Z') - (WEEKS_SHOWN - 1 - i) * 7 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(5, 10).replace('-', '/');
+  });
 
   return (
     <div className="space-y-3 px-4 py-4">
@@ -180,7 +200,9 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
           </button>
         )}
         <span className="text-xs text-muted">
-          Goes back 5 months. Balances are also saved every night. Click a client to see its months.
+          {view === 'weekly'
+            ? 'A/R balance at the end of each of the last 6 weeks; Week 6 is now. Balances are saved every night. Click a client for details.'
+            : 'Sales this month and the average invoice. Click a client for details.'}
         </span>
       </div>
 
@@ -219,24 +241,60 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
         </div>
       )}
 
+      <div className="flex gap-1" role="tablist" aria-label="What to show">
+        {(
+          [
+            ['weekly', 'Weekly balances'],
+            ['sales', 'Sales & avg invoice'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={view === id}
+            onClick={() => setView(id)}
+            className={`rounded-lg border px-3 py-1 text-xs font-medium ${
+              view === id ? 'border-accent bg-accent/10 text-ink' : 'border-border text-muted hover:text-ink'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {data && data.accounts.length === 0 && (
         <p className="py-6 text-center text-sm text-muted">No client has a portal login yet. Set one up on the Clients tab.</p>
       )}
 
       {rows.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-sm tabular-nums">
+          <table className="w-full min-w-[760px] text-sm tabular-nums">
             <thead>
               <tr className="border-b border-border text-[11px]">
                 {head('label', 'Client', 'left')}
-                {head('balance', 'A/R balance')}
-                {head('change7', 'Last 7 days')}
-                {head('change30', 'Last 30 days')}
-                <th className="px-2 py-2 text-right font-semibold text-ink">Trend (5 months)</th>
-                {head('lastMonth', `${monthName(1)} vs before`)}
-                {head('salesThisMonth', `Sales ${monthName(0)}`)}
-                <th className="px-2 py-2 text-right font-semibold text-ink">Sales {monthName(1)}</th>
-                {head('avgInvoice', 'Avg invoice')}
+                {view === 'weekly' ? (
+                  <>
+                    {weekEnds.map((end, i) =>
+                      i === WEEKS_SHOWN - 1 ? (
+                        head('balance', 'Week 6 (now)')
+                      ) : (
+                        <th key={end} className="px-2 py-2 text-right font-semibold text-ink" title={`Balance at the end of ${end}`}>
+                          Week {i + 1}
+                          <div className="text-[10px] font-normal text-muted">{end}</div>
+                        </th>
+                      )
+                    )}
+                    {head('changeWeeks', 'Week 1 → 6')}
+                    <th className="px-2 py-2 text-right font-semibold text-ink">Trend</th>
+                  </>
+                ) : (
+                  <>
+                    {head('balance', 'A/R balance')}
+                    {head('salesThisMonth', `Sales ${monthName(0)}`)}
+                    {head('avgInvoice', 'Avg invoice')}
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -255,26 +313,34 @@ export function ClientOverview({ onOpen }: { onOpen: (accountId: number) => void
                       </span>
                     )}
                   </td>
-                  <td className="px-2 py-1.5 font-medium text-ink" title={row.asOf ? `Closing balance on ${row.asOf}` : undefined}>
-                    {whole(row.balance)}
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Moved change={row.change7} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <Moved change={row.change30} />
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <div className="flex justify-end">
-                      <Trend values={row.trend} />
-                    </div>
-                  </td>
-                  <td className="px-2 py-1.5">
-                    <LastMonthCell compare={row.compare} />
-                  </td>
-                  <td className="px-2 py-1.5 text-ink">{whole(row.salesThisMonth)}</td>
-                  <td className="px-2 py-1.5 text-ink">{whole(row.salesLastMonth)}</td>
-                  <td className="px-2 py-1.5 text-ink">{cents(row.avgInvoice)}</td>
+                  {view === 'weekly' ? (
+                    <>
+                      {row.weeks.map((v, i) => (
+                        <td
+                          key={i}
+                          className={`px-2 py-1.5 ${i === WEEKS_SHOWN - 1 ? 'font-semibold text-ink' : 'text-muted2'}`}
+                          title={i === WEEKS_SHOWN - 1 && row.asOf ? `Closing balance on ${row.asOf}` : undefined}
+                        >
+                          {whole(v)}
+                          <Step from={i === 0 ? null : row.weeks[i - 1]} to={v} />
+                        </td>
+                      ))}
+                      <td className="px-2 py-1.5">
+                        <Overall change={row.changeWeeks} />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="flex justify-end">
+                          <Trend values={row.trend} />
+                        </div>
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="px-2 py-1.5 text-ink">{whole(row.balance)}</td>
+                      <td className="px-2 py-1.5 text-ink">{whole(row.salesThisMonth)}</td>
+                      <td className="px-2 py-1.5 text-ink">{cents(row.avgInvoice)}</td>
+                    </>
+                  )}
                 </tr>
               ))}
             </tbody>

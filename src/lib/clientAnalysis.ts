@@ -269,6 +269,8 @@ export const REVIEW_DROP_PERCENT = 30;
 export const REVIEW_MIN_BALANCE = 5000;
 /** Last month's average is compared with the average of this many months before it. */
 export const BASELINE_MONTHS = 3;
+/** A move over 90 days smaller than this (percent) counts as steady. */
+export const STEADY_90_PERCENT = 10;
 /** A month-on-month move smaller than this (percent) counts as steady. */
 const STEADY_PERCENT = 5;
 
@@ -324,7 +326,17 @@ export interface OverviewRow {
   asOf: string | null;
   change7: Change | null;
   change30: Change | null;
-  /** Closing balances for the last 5 months, oldest first. */
+  change90: Change | null;
+  /** Closing balance 90, 60 and 30 days before the latest day; null when there is no history that far back. */
+  past: { d90: number | null; d60: number | null; d30: number | null };
+  /**
+   * Closing A/R balance at the end of each of the last 6 weeks: Week 1 is the oldest, Week 6 ends on the latest
+   * day. Null for a week the saved history does not reach back to.
+   */
+  weeks: (number | null)[];
+  /** Week 1 to Week 6: how much the client grew or shrank over the six weeks. */
+  changeWeeks: Change | null;
+  /** The weekly balances that exist, oldest first; what the trend line draws. */
   trend: number[];
   salesThisMonth: number | null;
   salesLastMonth: number | null;
@@ -344,6 +356,9 @@ export function monthStart(isoDay: string, back = 0): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** How many weekly columns the list shows. */
+export const WEEKS_SHOWN = 6;
+
 /** A day's closing A/R balance; all the comparisons need. */
 export type BalanceDay = Pick<OverviewDay, 'day' | 'ar_balance'>;
 
@@ -357,6 +372,24 @@ function changeSince(rows: BalanceDay[], latest: BalanceDay, days: number): Chan
   if (!earlier) return null;
   const amount = cents(latest.ar_balance - earlier.ar_balance);
   return { amount, percent: earlier.ar_balance > 0 ? (amount / earlier.ar_balance) * 100 : null };
+}
+
+/** The closing balance on a day, or the latest one before it; null when the history starts later. */
+function balanceOnOrBefore(rows: BalanceDay[], target: string): number | null {
+  let found: number | null = null;
+  for (const row of rows) {
+    if (row.day <= target) found = row.ar_balance;
+    else break;
+  }
+  return found;
+}
+
+/** Closing balance at the end of each of the last WEEKS_SHOWN 7-day weeks; the last one ends on `latest`. */
+export function weeklyBalances(rows: BalanceDay[], latest: BalanceDay): (number | null)[] {
+  return Array.from({ length: WEEKS_SHOWN }, (_, i) => {
+    const weeksBack = WEEKS_SHOWN - 1 - i;
+    return weeksBack === 0 ? latest.ar_balance : balanceOnOrBefore(rows, dayBefore(latest.day, weeksBack * 7));
+  });
 }
 
 const average = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
@@ -465,6 +498,16 @@ export function overviewRow(
     m && m.sales != null && m.invoice_count != null && m.invoice_count > 0 ? cents(m.sales / m.invoice_count) : null;
 
   const { change7, change30, compare, review } = assess(rows, mine, asOf);
+  const change90 = latest ? changeSince(rows, latest, 90) : null;
+  const change60 = latest ? changeSince(rows, latest, 60) : null;
+  const back = (c: Change | null) => (c && latest ? cents(latest.ar_balance - c.amount) : null);
+  const weeks = latest ? weeklyBalances(rows, latest) : Array.from({ length: WEEKS_SHOWN }, () => null);
+  const first = weeks[0];
+  const last = weeks[WEEKS_SHOWN - 1];
+  const changeWeeks: Change | null =
+    first != null && last != null
+      ? { amount: cents(last - first), percent: first > 0 ? ((last - first) / first) * 100 : null }
+      : null;
   return {
     id: account.id,
     label: account.label,
@@ -472,7 +515,11 @@ export function overviewRow(
     asOf: latest?.day ?? null,
     change7,
     change30,
-    trend: rows.filter((r) => r.day >= dayBefore(asOf, 150)).map((r) => r.ar_balance),
+    change90,
+    past: { d90: back(change90), d60: back(change60), d30: back(change30) },
+    weeks,
+    changeWeeks,
+    trend: weeks.filter((w): w is number => w != null),
     salesThisMonth: now?.sales ?? null,
     salesLastMonth: before?.sales ?? null,
     avgInvoice: averageOf(now) ?? averageOf(before),

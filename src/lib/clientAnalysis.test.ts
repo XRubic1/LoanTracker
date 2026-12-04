@@ -196,8 +196,26 @@ describe('all clients at a glance', () => {
     expect(row.salesLastMonth).toBe(409058.84);
     // No invoices bought yet this month, so last month's average is shown.
     expect(row.avgInvoice).toBeCloseTo(1818.04, 2);
-    expect(row.trend).toEqual([400000, 440000, 460000, 449708.84]);
+    // Weeks end 7 days apart on the latest day; the history starts 2 November, so Week 1 (28 October) has no balance.
+    expect(row.weeks).toEqual([null, 400000, 400000, 400000, 440000, 449708.84]);
+    expect(row.changeWeeks).toBeNull();
+    expect(row.trend).toEqual([400000, 400000, 400000, 440000, 449708.84]);
     expect(row.review).toEqual([]);
+  });
+
+  it('shows six weekly balances, Week 1 the oldest and Week 6 now, and the trend follows them', () => {
+    const daily = [
+      d(1, '2026-10-28', 100),
+      d(1, '2026-11-04', 120),
+      d(1, '2026-11-11', 110),
+      d(1, '2026-11-18', 130),
+      d(1, '2026-11-25', 150),
+      d(1, '2026-12-02', 180),
+    ];
+    const row = overviewRow({ id: 1, label: 'Grow' }, daily, [], '2026-12-02');
+    expect(row.weeks).toEqual([100, 120, 110, 130, 150, 180]);
+    expect(row.trend).toEqual([100, 120, 110, 130, 150, 180]);
+    expect(row.changeWeeks).toEqual({ amount: 80, percent: 80 });
   });
 
   it('has no change until there is an earlier balance to compare with', () => {

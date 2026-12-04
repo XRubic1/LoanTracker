@@ -12,7 +12,7 @@ export interface StampPlacement {
 }
 
 export interface StampImage {
-  /** PNG with a transparent background. */
+  /** PNG with a white background. */
   dataUrl: string;
   /** Height divided by width. */
   ratio: number;
@@ -63,6 +63,9 @@ export function stampImage(): StampImage {
   canvas.width = Math.ceil(widest) + FONT_SIZE;
   canvas.height = LINES.length * LINE_HEIGHT + FONT_SIZE / 2;
   const ctx = canvas.getContext('2d')!;
+  // White background, so the stamp stays readable over whatever is printed under it.
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#000000';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
