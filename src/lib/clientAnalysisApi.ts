@@ -272,7 +272,7 @@ export interface ReserveReport {
   ledger: { date: string; activity: string; invNo: string; broker: string; amount: number; balance: number }[];
 }
 
-/** Reads the portal live: the last 30 days of one client's reserve, what took it negative, and what the notes say. */
+/** Reads the portal live: the last 90 days of one client's reserve, what took it negative, and what the notes say. */
 export async function generateReserveReport(accountId: number): Promise<ReserveReport> {
   const raw = await call<{ ok: true; report: ReserveReport }>({ action: 'reserve_report', accountId });
   return raw.report;

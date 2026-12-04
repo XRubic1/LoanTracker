@@ -49,7 +49,7 @@ export interface NegativeEpisode {
   endedOn: string | null;
   lowest: number;
   lowestOn: string;
-  /** The balance was already below zero when the 30-day window opened. */
+  /** The balance was already below zero when the 90-day window opened. */
   alreadyNegative: boolean;
 }
 

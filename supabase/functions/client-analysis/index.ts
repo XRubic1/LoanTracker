@@ -604,7 +604,7 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-    // The client reserve report: the last 30 days of reserve movements, what took the reserve negative, and what the
+    // The client reserve report: the last 90 days of reserve movements, what took the reserve negative, and what the
     // notes on those invoices say. Reads the portal live, so it takes a few seconds.
     if (action === 'reserve_report') {
       const session = await login(account);

@@ -306,7 +306,7 @@ function ReportView({ client, report }: { client: string; report: ReserveReport 
   );
 }
 
-/** Each client's reserve from the portal; one click reads the last 30 days and says what took a negative one down. */
+/** Each client's reserve from the portal; one click reads the last 90 days and says what took a negative one down. */
 export function ClientReservesPage() {
   const cancelRef = useRef(false);
   const [clients, setClients] = useState<ReserveClient[] | null>(null);
@@ -459,7 +459,7 @@ export function ClientReservesPage() {
               </div>
               {isOpen && state && (
                 <div className="border-t border-border px-3 py-2">
-                  {state.loading && <p className="text-xs text-muted">Reading the last 30 days and the invoice notes from the portal…</p>}
+                  {state.loading && <p className="text-xs text-muted">Reading the last 90 days and the invoice notes from the portal…</p>}
                   {state.error && <p className="text-xs text-red">{state.error}</p>}
                   {state.report && <ReportView client={c.label} report={state.report} />}
                 </div>

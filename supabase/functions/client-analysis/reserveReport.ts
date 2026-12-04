@@ -1,5 +1,5 @@
 /**
- * Client reserve report: reads a client's last 30 days of reserve movements from the portal, finds what took the
+ * Client reserve report: reads a client's last 90 days of reserve movements from the portal, finds what took the
  * reserve below zero, then reads the portal's notes on those invoices and says what is going on with each.
  */
 import { ask } from '../_shared/ai.ts';
@@ -25,7 +25,7 @@ import {
 } from '../../../src/lib/reserveAnalysis.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WINDOW_DAYS = 30;
+const WINDOW_DAYS = 90;
 /** How far back the ledger is read, so the balance after the last release can be broken down. */
 const HISTORY_DAYS = 400;
 /** Most invoices whose load numbers are looked up for the breakdown. */
@@ -114,7 +114,7 @@ export async function buildReserveReport(session: PortalSession) {
   const historyStart = new Date(end.getTime() - HISTORY_DAYS * DAY_MS);
   const allRows = parseReserveRows(await getReserveReport(session, usDate(historyStart), usDate(end)));
   const fullLedger = analyzeReserve(allRows).ledger;
-  // The last 30 days, opening with the balance the day before (rows with no date follow the row before them).
+  // The last 90 days, opening with the balance the day before (rows with no date follow the row before them).
   const from = start.toISOString().slice(0, 10);
   let seen = '';
   const firstIn = fullLedger.findIndex((e) => {
