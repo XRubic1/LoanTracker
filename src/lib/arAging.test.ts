@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildAging } from './arAging';
+import { brokerOpen, buildAging } from './arAging';
 
 const inv = (invoiceNo: string, date: string, balance: number) => ({ invoiceNo, broker: 'TQL', balance, date });
 
@@ -18,6 +18,10 @@ describe('A/R aging', () => {
   it('lists the oldest invoices first', () => {
     expect(aging.oldest.map((i) => i.invoiceNo)).toEqual(['C', 'B']);
     expect(aging.oldest[0].days).toBe(75);
+  });
+  it('adds up what is open with each broker', () => {
+    const open = brokerOpen([inv('A', '2026-12-01', 1000), inv('B', '2026-10-10', 2000), { ...inv('C', '2026-09-20', 500), broker: 'tql ' }, inv('D', '2026-09-01', 0)]);
+    expect(open.get('TQL')).toEqual({ amount: 3500, count: 3 });
   });
   it('handles no open invoices', () => {
     const none = buildAging([], '2026-12-04');

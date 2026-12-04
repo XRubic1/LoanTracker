@@ -33,6 +33,18 @@ const DAY = 86_400_000;
 export const AGING_FIRST = 45;
 export const AGING_SECOND = 60;
 
+/** What is open with each broker (all open invoices, not only the old ones), keyed by upper-case broker name. */
+export function brokerOpen(invoices: AgingInvoice[]): Map<string, { amount: number; count: number }> {
+  const out = new Map<string, { amount: number; count: number }>();
+  for (const i of invoices) {
+    if (i.balance <= 0) continue;
+    const key = i.broker.trim().toUpperCase();
+    const cur = out.get(key) ?? { amount: 0, count: 0 };
+    out.set(key, { amount: cur.amount + i.balance, count: cur.count + 1 });
+  }
+  return out;
+}
+
 export const invoiceAge = (date: string, today: string) => Math.round((Date.parse(today) - Date.parse(date)) / DAY);
 
 export function buildAging(invoices: AgingInvoice[], today: string, listSize = 8): Aging {

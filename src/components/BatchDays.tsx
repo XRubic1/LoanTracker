@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { batchDaysOverview, dailyTotalAr, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
+import { batchDaysOverview, dayDollars, weekdayIndex, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { loadBatches, loadOverview, readBatches, type OverviewData } from '@/lib/clientAnalysisApi';
 import { compact, lineChartSvg, SCREEN_COLORS } from '@/lib/clientTrend';
 
@@ -13,6 +13,9 @@ const dayName = (iso: string) =>
   `${new Date(iso + 'T00:00:00Z').toLocaleString('en-US', { weekday: 'short', timeZone: 'UTC' })} ${iso.slice(5, 7)}/${iso.slice(8, 10)}`;
 const daysBetween = (from: string, to: string) =>
   Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / (24 * 60 * 60 * 1000));
+
+/** How far back the A/R chart and table go. */
+const SIX_MONTHS_DAYS = 182;
 
 /** The weekdays shown as columns (Saturday and Sunday are almost never used). */
 const COLUMNS = WEEKDAYS.slice(0, 5);
@@ -100,6 +103,16 @@ export function ClientDollars({ label, rows, today }: { label: string; rows: Bat
   );
 }
 
+function Stat({ label, value, sub, valueClass = 'text-ink' }: { label: string; value: string; sub?: string; valueClass?: string }) {
+  return (
+    <div className="rounded-xl border border-border px-3 py-2.5">
+      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+      <div className={`mt-0.5 text-xl font-bold tabular-nums ${valueClass}`}>{value}</div>
+      {sub ? <div className="text-xs text-muted">{sub}</div> : null}
+    </div>
+  );
+}
+
 /** All clients together: which weekday each client sends batches, and the total A/R each day. */
 export function BatchDays() {
   const cancelRef = useRef(false);
@@ -157,27 +170,43 @@ export function BatchDays() {
     [days, arNow]
   );
 
-  const dailyRows = useMemo(() => {
-    const all = overview?.daily ?? [];
-    if (!filtered) return all;
+  /**
+   * Sales = the dollars in the clients' batches (A/R also drops when invoices are paid, so it is not used here).
+   * Over the last 6 months, one point per day: every business day, or only the weekdays picked (every Monday, say),
+   * counting only the clients that send on those days. Each day is compared with the one before it in the list.
+   */
+  const series = useMemo(() => {
     const ids = new Set(shownClients.map((c) => c.id));
-    return all.filter((r) => ids.has(r.account_id));
-  }, [overview, filtered, shownClients]);
-  const totalAr = useMemo(() => dailyTotalAr(dailyRows), [dailyRows]);
+    const sold = new Map<string, number>();
+    for (const r of batches?.rows ?? []) {
+      if (filtered && !ids.has(r.account_id)) continue;
+      sold.set(r.post_date, (sold.get(r.post_date) ?? 0) + r.amount);
+    }
+    const list: { day: string; total: number }[] = [];
+    for (let back = SIX_MONTHS_DAYS; back >= 0; back -= 1) {
+      const day = new Date(Date.parse(today + 'T00:00:00Z') - back * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const w = weekdayIndex(day);
+      if (filtered ? !picked.includes(w) : w > 4 && !sold.has(day)) continue;
+      list.push({ day, total: sold.get(day) ?? 0 });
+    }
+    return list.map((d, i) => ({ day: d.day, total: d.total, change: i > 0 ? d.total - list[i - 1].total : null }));
+  }, [batches, shownClients, picked, filtered, today]);
   const arChart = useMemo(
     () =>
       lineChartSvg(
-        totalAr.slice(-60).map((d) => ({ label: d.day.slice(5).replace('-', '/'), value: d.total })),
+        series.map((d) => ({ label: d.day.slice(5).replace('-', '/'), value: d.total })),
         SCREEN_COLORS,
-        'Total A/R by day',
+        filtered ? 'Sales on ' + picked.map((i) => WEEKDAYS[i]).join(' + ') : 'Sales by day',
         false
       ),
-    [totalAr]
+    [series, filtered, picked]
   );
   const pickedNames = picked.map((i) => WEEKDAYS[i]).join(' + ');
-  const latest = totalAr[totalAr.length - 1];
-  const weekAgo = latest?.weekChange ?? null;
-  const lastDays = totalAr.slice(-7).reverse();
+  const latest = series[series.length - 1];
+  const previousName = picked.length === 1 ? 'last ' + WEEKDAYS[picked[0]] : filtered ? 'the day before in this list' : 'the day before';
+  const best = series.reduce<(typeof series)[number] | null>((m, d) => (m == null || d.total > m.total ? d : m), null);
+  const average = series.length > 0 ? series.reduce((sum, d) => sum + d.total, 0) / series.length : 0;
+  const tableDays = [...series].reverse().slice(0, filtered ? 26 : 7);
   const anyBatches = (batches?.rows.length ?? 0) > 0;
 
   const readAll = async () => {
@@ -333,53 +362,56 @@ export function BatchDays() {
         )}
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-3">
         <h2 className="text-base font-semibold text-ink">
-          {filtered ? `Total A/R of the ${pickedNames} clients` : 'Total A/R, all clients together'}
+          {filtered ? `Sales on ${pickedNames}s, from the clients that send on ${pickedNames}` : 'Sales, all clients together'}
         </h2>
-        {totalAr.length === 0 ? (
-          <p className="text-sm text-muted">No balances yet. Open the All clients tab and press Update.</p>
+        {series.length === 0 || !latest ? (
+          <p className="text-sm text-muted">No batches saved on those days yet.</p>
         ) : (
           <>
-            <div>
-              <p className="text-3xl font-bold tabular-nums text-ink">{money(latest.total)}</p>
-              <p className="text-sm text-muted">
-                on {dayName(latest.day)}
-                {weekAgo != null && weekAgo !== 0 ? (
-                  <>
-                    {' · '}
-                    <span className={tone(weekAgo)}>
-                      {weekAgo > 0 ? 'up' : 'down'} {money(Math.abs(weekAgo))} from a week ago
-                    </span>
-                  </>
-                ) : null}
-              </p>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Stat label={`Sales · ${dayName(latest.day)}`} value={money(latest.total)} />
+              <Stat
+                label={`Change from ${previousName}`}
+                value={latest.change == null ? '—' : signed(latest.change)}
+                valueClass={tone(latest.change)}
+              />
+              <Stat label={filtered ? `Average ${pickedNames}` : 'Average day'} value={money(average)} sub="last 6 months" />
+              <Stat label="Best day, 6 months" value={best ? money(best.total) : '—'} sub={best ? dayName(best.day) : undefined} />
             </div>
             <div className="grid gap-3 lg:grid-cols-2">
-              <div className="rounded-lg border border-border px-3 py-2">
-                <div className="mb-1 text-xs font-medium text-ink">Last 60 days</div>
+              <div className="rounded-xl border border-border">
+                <div className="border-b border-border px-4 py-2 text-xs font-semibold uppercase tracking-wider text-label">
+                  {filtered ? `Every ${pickedNames}, last 6 months` : 'Every business day, last 6 months'}
+                </div>
                 {/* The chart is built from numbers and escaped labels in clientTrend.ts. */}
-                <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart }} />
+                <div className="px-4 py-3 text-ink" dangerouslySetInnerHTML={{ __html: arChart }} />
               </div>
-              <div className="overflow-x-auto rounded-lg border border-border">
-                <table className="w-full text-sm tabular-nums">
-                  <thead>
-                    <tr className="bg-surface text-xs text-muted">
-                      <th className="px-3 py-1.5 text-left font-medium">Day</th>
-                      <th className="px-3 py-1.5 text-right font-medium">Total A/R</th>
-                      <th className="px-3 py-1.5 text-right font-medium">Change from the day before</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {lastDays.map((d) => (
-                      <tr key={d.day} className="border-t border-border">
-                        <td className="px-3 py-1.5 text-ink">{dayName(d.day)}</td>
-                        <td className="px-3 py-1.5 text-right font-medium text-ink">{money(d.total)}</td>
-                        <td className={`px-3 py-1.5 text-right ${tone(d.dayChange)}`}>{signed(d.dayChange)}</td>
+              <div className="overflow-hidden rounded-xl border border-border">
+                <div className="border-b border-border px-4 py-2 text-xs font-semibold uppercase tracking-wider text-label">
+                  {filtered ? `${pickedNames}s, newest first` : 'Last 7 days'}
+                </div>
+                <div className="max-h-[340px] overflow-y-auto">
+                  <table className="w-full text-sm tabular-nums">
+                    <thead>
+                      <tr className="text-[11px] text-muted">
+                        <th className="px-4 py-1.5 text-left font-medium">Day</th>
+                        <th className="px-2 py-1.5 text-right font-medium">Sales</th>
+                        <th className="px-4 py-1.5 text-right font-medium">{filtered ? `vs ${picked.length === 1 ? 'last ' + WEEKDAYS[picked[0]] : 'before'}` : 'vs day before'}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {tableDays.map((d) => (
+                        <tr key={d.day} className="border-t border-border">
+                          <td className="px-4 py-1.5 text-ink">{dayName(d.day)}</td>
+                          <td className="px-2 py-1.5 text-right font-medium text-ink">{money(d.total)}</td>
+                          <td className={`px-4 py-1.5 text-right ${tone(d.change)}`}>{signed(d.change)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </>

@@ -239,6 +239,10 @@ export interface ReserveCause {
   next: string;
   /** Why the money was taken back or not paid in full, as the notes say it (can be empty). */
   reason: string;
+  /** The note line that backs the reason, with its date. */
+  evidence: string;
+  /** The amount the notes say was taken back, when they say one. */
+  amountNoted: number | null;
   aiRead: boolean;
 }
 

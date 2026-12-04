@@ -26,7 +26,7 @@ export interface ProfileReport {
     parts: { label: string; amount: string; count: number; percent: string }[];
     oldest: { invoice: string; broker: string; open: string; age: string }[];
     /** What the AI found on the invoices over 45 days; undefined until it has been run. */
-    review?: { note: string; items: { invoice: string; broker: string; open: string; age: string; issue: string; amount: string; summary: string }[] };
+    review?: { note: string; items: { invoice: string; broker: string; open: string; age: string; issue: string; amount: string; brokerOpen?: string; summary: string }[] };
   } | null;
 }
 
@@ -77,9 +77,9 @@ export function profileReportHtml(m: ProfileReport): string {
   const review = m.aging?.review
     ? `<p class="note">${esc(m.aging.review.note)}</p>` +
       table(
-        ['Invoice', 'Broker', 'Open', 'Age', 'Issue', 'Amount', 'What the notes say'],
-        m.aging.review.items.map((r) => [r.invoice, r.broker, r.open, r.age, r.issue, r.amount, r.summary]),
-        [2]
+        ['Invoice', 'Broker', 'Open', 'Age', 'Issue', 'Amount', 'Broker open (claims)', 'What the notes say'],
+        m.aging.review.items.map((r) => [r.invoice, r.broker, r.open, r.age, r.issue, r.amount, r.brokerOpen ?? '', r.summary]),
+        [2, 6]
       )
     : '';
   const insurance = m.insurance.length ? `<ul>${m.insurance.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';

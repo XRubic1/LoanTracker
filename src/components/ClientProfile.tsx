@@ -3,7 +3,7 @@ import { ClientDollars } from '@/components/BatchDays';
 import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
-import { buildAging } from '@/lib/arAging';
+import { brokerOpen, buildAging } from '@/lib/arAging';
 import { costOf } from '@/lib/rateConAi';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
@@ -86,7 +86,8 @@ function AgeBox({ label, part, tone }: { label: string; part: { amount: number; 
 }
 
 /** The AI's findings on the old invoices: three totals, then one tidy row per invoice. */
-function ReviewResults({ review }: { review: AgingReview }) {
+function ReviewResults({ review, openInvoices }: { review: AgingReview; openInvoices: OpenInvoice[] }) {
+  const withBroker = brokerOpen(openInvoices);
   const problems = review.invoices.filter((i) => i.problem);
   const openOnProblems = problems.reduce((s, i) => s + i.balance, 0);
   const named = problems.reduce((s, i) => s + (i.amount ?? 0), 0);
@@ -112,26 +113,42 @@ function ReviewResults({ review }: { review: AgingReview }) {
           </>
         )}
       </p>
-      <ul>
-        {review.invoices.map((i) => (
-          <li key={i.invoiceKey} className="border-t border-border px-4 py-3">
-            <div className="flex items-baseline justify-between gap-3">
-              <p className="min-w-0 truncate text-sm font-semibold text-ink">
-                {i.invoiceNo} <span className="font-normal text-muted">· {i.broker}</span>
-              </p>
-              <p className="shrink-0 text-sm tabular-nums text-ink">
-                {money(i.balance)} <span className="text-xs text-muted">· {i.days} days</span>
-              </p>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${i.problem ? 'bg-red/15 text-red' : 'bg-border text-muted'}`}>{i.label}</span>
-              {i.amount != null && <span className="text-xs font-semibold tabular-nums text-red">{money(i.amount)}</span>}
-            </div>
-            <p className="mt-1.5 text-sm leading-snug text-muted2">{i.summary}</p>
-            {i.next && <p className="mt-1 text-xs text-muted">Next: {i.next}</p>}
-          </li>
-        ))}
-      </ul>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm tabular-nums">
+          <thead>
+            <tr className="text-[11px] text-muted">
+              <th className="px-4 py-1.5 text-left font-medium">Invoice</th>
+              <th className="px-2 py-1.5 text-left font-medium">Broker</th>
+              <th className="px-2 py-1.5 text-left font-medium">Issue</th>
+              <th className="px-2 py-1.5 text-right font-medium">At issue</th>
+              <th className="px-2 py-1.5 text-right font-medium" title="Everything this client has open with that broker, shown when there is a claim">Broker open</th>
+              <th className="px-2 py-1.5 text-right font-medium">Open</th>
+              <th className="px-2 py-1.5 text-right font-medium">Age</th>
+              <th className="px-4 py-1.5 text-left font-medium">What the notes say</th>
+            </tr>
+          </thead>
+          <tbody>
+            {review.invoices.map((i) => (
+              <tr key={i.invoiceKey} className="border-t border-border">
+                <td className="px-4 py-1 font-semibold text-ink">{i.invoiceNo}</td>
+                <td className="max-w-[170px] truncate px-2 py-1 text-muted" title={i.broker}>{i.broker}</td>
+                <td className="whitespace-nowrap px-2 py-1">
+                  <span className={`rounded px-1.5 py-px text-[11px] font-medium ${i.problem ? 'bg-red/15 text-red' : 'bg-border text-muted'}`}>{i.label}</span>
+                </td>
+                <td className="px-2 py-1 text-right font-medium text-red">{i.amount != null ? money(i.amount) : ''}</td>
+                <td className="px-2 py-1 text-right text-ink" title={i.category === 'claim' ? `${withBroker.get(i.broker.trim().toUpperCase())?.count ?? 0} open invoices with this broker` : undefined}>
+                  {i.category === 'claim' && withBroker.has(i.broker.trim().toUpperCase()) ? money(withBroker.get(i.broker.trim().toUpperCase())!.amount) : ''}
+                </td>
+                <td className="px-2 py-1 text-right text-ink">{money(i.balance)}</td>
+                <td className={`px-2 py-1 text-right font-medium ${i.days > 60 ? 'text-red' : 'text-yellow'}`}>{i.days} days</td>
+                <td className="max-w-[320px] truncate px-4 py-1 text-xs text-muted" title={i.summary + (i.next ? ` Next: ${i.next}` : '')}>
+                  {i.summary}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/50 px-4 py-1.5 text-[11px] text-muted">
         <span>
           {review.notReviewed > 0 ? `${review.notReviewed} older invoices were not read. ` : ''}
@@ -158,7 +175,8 @@ function reviewSentence(r: AgingReview): string {
 }
 
 /** The aging figures as plain lines for the printed report. */
-function agingLines(a: ReturnType<typeof buildAging>, review: AgingReview | null) {
+function agingLines(a: ReturnType<typeof buildAging>, review: AgingReview | null, openInvoices: OpenInvoice[]) {
+  const brokers = brokerOpen(openInvoices);
   const row = (label: string, p: { amount: number; count: number; percent: number }) => ({ label, amount: money(p.amount), count: p.count, percent: `${p.percent.toFixed(0)}%` });
   return {
     parts: [row('Up to 45 days', a.current), row('Over 45 days', a.over45), row('Over 60 days', a.over60)],
@@ -173,6 +191,7 @@ function agingLines(a: ReturnType<typeof buildAging>, review: AgingReview | null
             age: `${i.days} days`,
             issue: i.label,
             amount: i.amount != null ? money(i.amount) : '—',
+            brokerOpen: i.category === 'claim' && brokers.has(i.broker.trim().toUpperCase()) ? money(brokers.get(i.broker.trim().toUpperCase())!.amount) : '',
             summary: i.summary,
           })),
         }
@@ -371,7 +390,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
         return { amount: fmt(r.amount), deducted: `${r.paidCount}/${r.installments}`, left: money(reserveLeft(r)), next: next ? fmtDate(next) : '—' };
       }),
       fuel: facts.dues.map((d) => ({ payee: d.payee, week: `week of ${fmtDate(d.weekStart)}`, left: fmt(aaaDueRemaining(d)) })),
-      aging: aging && aging.total.count > 0 ? agingLines(aging, review) : null,
+      aging: aging && aging.total.count > 0 ? agingLines(aging, review, openInvoices ?? []) : null,
       batches: batches.length > 0 ? { sentence: pattern.sentence, days: dayDollars(batches, today, 12) } : null,
     });
   };
@@ -555,7 +574,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                         </button>
                       </div>
                       {reviewError && <p className="border-t border-border px-4 py-2 text-xs text-red">{reviewError}</p>}
-                      {review && <ReviewResults review={review} />}
+                      {review && <ReviewResults review={review} openInvoices={openInvoices ?? []} />}
                     </div>
                   )}
                   {aging.oldest.length > 0 && !review && (

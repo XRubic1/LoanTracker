@@ -240,7 +240,7 @@ export function formatMoney(n: number): string {
 }
 
 /** How many invoices the report goes and reads the notes for. */
-export const MAX_REPORT_INVOICES = 8;
+export const MAX_REPORT_INVOICES = 12;
 
 // --- What the current balance is made of ---
 

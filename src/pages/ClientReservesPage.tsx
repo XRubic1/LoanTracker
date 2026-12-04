@@ -42,12 +42,16 @@ function CauseCard({ cause }: { cause: ReserveCause }) {
           {cause.entries.map((e) => `${short(e.date)} ${e.activity || 'entry'} ${formatMoney(e.amount)}`).join(' · ')}
         </span>
       </div>
-      <p className="mt-1.5 text-sm text-ink">
-        <span className="mr-1.5 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">
-          {NOTE_CATEGORY_LABEL[cause.category]}
-        </span>
-        {cause.summary}
-      </p>
+      <div className="mt-2 rounded-lg bg-red/5 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">{NOTE_CATEGORY_LABEL[cause.category]}</span>
+          <span className="text-[10px] font-medium uppercase tracking-widest text-label">Why</span>
+          {cause.amountNoted != null && <span className="text-xs font-semibold tabular-nums text-red">{formatMoney(cause.amountNoted)} per the notes</span>}
+        </div>
+        <p className="mt-1 text-sm text-ink">{cause.reason || (cause.aiRead ? 'The notes do not say why.' : cause.summary)}</p>
+        {cause.evidence && <p className="mt-1 text-xs italic text-muted">“{cause.evidence}”</p>}
+      </div>
+      {cause.reason && cause.summary && <p className="mt-1.5 text-xs text-muted2">Now: {cause.summary}</p>}
       {cause.next && <p className="mt-0.5 text-xs text-muted2">Next: {cause.next}</p>}
       {cause.notes.length > 0 && (
         <>
