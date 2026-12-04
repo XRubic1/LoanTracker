@@ -33,6 +33,15 @@ describe('client report', () => {
     expect(html).not.toContain('Reserve deductions');
     expect(html).not.toContain('Fuel / AAA payments');
   });
+  it('writes the open A/R ages when they are known', () => {
+    const withAging = profileReportHtml({
+      ...base,
+      aging: { parts: [{ label: 'Over 60 days', amount: '$3,000', count: 1, percent: '50%' }], oldest: [{ invoice: 'C', broker: 'TQL', open: '$3,000', age: '75 days' }] },
+    });
+    expect(withAging).toContain('Over 60 days');
+    expect(withAging).toContain('75 days');
+    expect(html).not.toContain('Open A/R by age');
+  });
   it('writes the 12-week batch dollars', () => {
     expect(html).toContain('Week of');
     expect(html).toContain('$10K');

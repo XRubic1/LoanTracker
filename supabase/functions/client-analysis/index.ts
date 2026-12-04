@@ -12,6 +12,7 @@ import {
   getAnalysisSnapshot,
   getBalanceHistory,
   getMonthFigures,
+  listOpenInvoices,
   listRecentBatches,
   normalizePortalUrl,
   portalLogin,
@@ -609,6 +610,16 @@ Deno.serve(async (req) => {
     if (action === 'reserve_report') {
       const session = await login(account);
       return json({ ok: true, report: await buildReserveReport(session) });
+    }
+
+    // Invoices still open, read live from the portal; the app works out how old they are.
+    if (action === 'open_invoices') {
+      try {
+        const session = await login(account);
+        return json({ ok: true, invoices: await listOpenInvoices(session) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the open invoices.' }, 502);
+      }
     }
 
     return json({ error: 'Unknown action.' }, 400);

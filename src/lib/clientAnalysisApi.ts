@@ -272,6 +272,19 @@ export interface ReserveReport {
   ledger: { date: string; activity: string; invNo: string; broker: string; amount: number; balance: number }[];
 }
 
+export interface OpenInvoice {
+  invoiceNo: string;
+  broker: string;
+  balance: number;
+  date: string;
+}
+
+/** Invoices still open in the portal, read live. */
+export async function loadOpenInvoices(accountId: number): Promise<OpenInvoice[]> {
+  const raw = await call<{ ok: true; invoices: OpenInvoice[] }>({ action: 'open_invoices', accountId });
+  return raw.invoices;
+}
+
 /** Reads the portal live: the last 90 days of one client's reserve, what took it negative, and what the notes say. */
 export async function generateReserveReport(accountId: number): Promise<ReserveReport> {
   const raw = await call<{ ok: true; report: ReserveReport }>({ action: 'reserve_report', accountId });

@@ -21,6 +21,11 @@ export interface ProfileReport {
   reserves: { amount: string; deducted: string; left: string; next: string }[];
   fuel: { payee: string; week: string; left: string }[];
   batches: { sentence: string; days: DayDollars } | null;
+  /** Open A/R by age; null while it has not been read. */
+  aging?: {
+    parts: { label: string; amount: string; count: number; percent: string }[];
+    oldest: { invoice: string; broker: string; open: string; age: string }[];
+  } | null;
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -63,6 +68,10 @@ export function profileReportHtml(m: ProfileReport): string {
   const loans = table(['Loan', 'Provider', 'Left', 'Installment', 'Paid', 'Next due'], m.loans.map((l) => [l.loan, l.provider, l.left, l.installment, l.paid, l.next]), [2, 3, 4]);
   const reserves = table(['Reserve', 'Deducted', 'Left', 'Next'], m.reserves.map((r) => [r.amount, r.deducted, r.left, r.next]), [2]);
   const fuel = table(['Payee', 'Week', 'Left'], m.fuel.map((f) => [f.payee, f.week, f.left]), [2]);
+  const aging = m.aging
+    ? table(['Open A/R', 'Amount', 'Invoices', 'Share'], m.aging.parts.map((p) => [p.label, p.amount, String(p.count), p.percent]), [1, 2, 3]) +
+      table(['Oldest open invoice', 'Broker', 'Open', 'Age'], m.aging.oldest.map((o) => [o.invoice, o.broker, o.open, o.age]), [2, 3])
+    : '';
   const insurance = m.insurance.length ? `<ul>${m.insurance.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
   const batches = m.batches && m.batches.days.count > 0 ? `<p>${esc(m.batches.sentence)}</p>${batchGrid(m.batches.days)}` : '';
   return `<!DOCTYPE html>
@@ -88,6 +97,7 @@ ${alerts}
 <div class="kpis">${kpis}</div>
 ${charts ? `<div class="charts">${charts}</div>` : ''}
 ${sales ? section('Sales by month', sales) : ''}
+${section('Open A/R by age (from invoice date)', aging)}
 ${section('Biggest brokers', brokers)}
 ${section('Insurance and accidents', insurance)}
 ${section('Loans', loans)}

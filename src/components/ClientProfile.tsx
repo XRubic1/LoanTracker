@@ -3,12 +3,15 @@ import { ClientDollars } from '@/components/BatchDays';
 import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
+import { buildAging } from '@/lib/arAging';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
   listAnalysisAccounts,
   loadAnalysis,
   loadBatches,
+  loadOpenInvoices,
   type AnalysisAccount,
+  type OpenInvoice,
   type AnalysisData,
 } from '@/lib/clientAnalysisApi';
 import { matchAccount, profileFacts, reserveLeft } from '@/lib/clientProfile';
@@ -66,6 +69,28 @@ function Kpi({ label, value, sub, tone = 'ink' }: { label: string; value: string
   );
 }
 
+function AgeBox({ label, part, tone }: { label: string; part: { amount: number; count: number; percent: number }; tone: 'ink' | 'amber' | 'red' }) {
+  const color = tone === 'red' ? 'text-red' : tone === 'amber' ? 'text-yellow' : 'text-ink';
+  return (
+    <div className="rounded-lg border border-border px-3 py-2">
+      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+      <div className={`text-lg font-bold tabular-nums ${color}`}>{money(part.amount)}</div>
+      <div className="text-xs text-muted">
+        {part.count} invoice{part.count === 1 ? '' : 's'} · {part.percent.toFixed(0)}%
+      </div>
+    </div>
+  );
+}
+
+/** The aging figures as plain lines for the printed report. */
+function agingLines(a: ReturnType<typeof buildAging>) {
+  const row = (label: string, p: { amount: number; count: number; percent: number }) => ({ label, amount: money(p.amount), count: p.count, percent: `${p.percent.toFixed(0)}%` });
+  return {
+    parts: [row('Up to 45 days', a.current), row('Over 45 days', a.over45), row('Over 60 days', a.over60)],
+    oldest: a.oldest.map((i) => ({ invoice: i.invoiceNo, broker: i.broker, open: money(i.balance), age: `${i.days} days` })),
+  };
+}
+
 const Empty = ({ children }: { children: ReactNode }) => <p className="text-sm text-muted">{children}</p>;
 
 interface Props {
@@ -93,12 +118,17 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<AnalysisData | null>(null);
   const [batches, setBatches] = useState<BatchRow[]>([]);
+  /** Open invoices, read live and a little later than the rest; null until they arrive. */
+  const [openInvoices, setOpenInvoices] = useState<OpenInvoice[] | null>(null);
+  const [agingError, setAgingError] = useState(false);
 
   useEffect(() => {
     let live = true;
     setStatus('loading');
     setData(null);
     setBatches([]);
+    setOpenInvoices(null);
+    setAgingError(false);
     (async () => {
       const account = matchAccount(await loadAccounts(), client, name);
       if (!account) {
@@ -110,6 +140,9 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
       setData(analysis);
       setBatches(b.batches);
       setStatus('ready');
+      loadOpenInvoices(account.id)
+        .then((list) => live && setOpenInvoices(list))
+        .catch(() => live && setAgingError(true));
     })().catch((err) => {
       if (!live) return;
       setError(err instanceof Error ? err.message : 'Could not load the portal figures');
@@ -140,6 +173,8 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   }, [data]);
   const months = useMemo(() => [...(data?.months ?? [])].sort((a, b) => b.month.localeCompare(a.month)).slice(0, 4), [data]);
 
+  const aging = useMemo(() => (openInvoices ? buildAging(openInvoices, today) : null), [openInvoices, today]);
+
   const fatal = motus ? fatalClients(motus.data, facts.insurance).map((f) => f.finding) : [];
   const accidentsChecked = (motus?.data.accidents.checked ?? 0) > 0;
 
@@ -157,6 +192,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     alerts.push(d == null ? 'Insurance cancellation pending.' : d < 0 ? `Insurance cancelled ${Math.abs(d)} days ago.` : `Insurance cancels in ${d} days.`);
   }
   for (const r of health?.review ?? []) alerts.push(r);
+  if (aging && aging.over60.count > 0) alerts.push(`${money(aging.over60.amount)} of open A/R is over 60 days old (${aging.over60.count} invoice${aging.over60.count === 1 ? '' : 's'}).`);
   if (facts.loansPastDue > 0) alerts.push(`${facts.loansPastDue} loan payment${facts.loansPastDue === 1 ? ' is' : 's are'} past due.`);
   if (client?.warning_note?.trim()) alerts.push(client.warning_note.trim());
 
@@ -219,6 +255,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
         return { amount: fmt(r.amount), deducted: `${r.paidCount}/${r.installments}`, left: money(reserveLeft(r)), next: next ? fmtDate(next) : '—' };
       }),
       fuel: facts.dues.map((d) => ({ payee: d.payee, week: `week of ${fmtDate(d.weekStart)}`, left: fmt(aaaDueRemaining(d)) })),
+      aging: aging && aging.total.count > 0 ? agingLines(aging) : null,
       batches: batches.length > 0 ? { sentence: pattern.sentence, days: dayDollars(batches, today, 12) } : null,
     });
   };
@@ -344,6 +381,48 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                 )}
               </Card>
             </div>
+          )}
+
+          {status === 'ready' && (
+            <Card title="Open A/R by age" right={aging ? <span className="text-xs text-muted">from invoice date · {money(aging.total.amount)} open</span> : undefined}>
+              {agingError ? (
+                <Empty>Could not read the open invoices from the portal.</Empty>
+              ) : !aging ? (
+                <Empty>Reading open invoices from the portal…</Empty>
+              ) : aging.total.count === 0 ? (
+                <Empty>No open invoices.</Empty>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-3">
+                    <AgeBox label="Up to 45 days" part={aging.current} tone="ink" />
+                    <AgeBox label="Over 45 days" part={aging.over45} tone={aging.over45.count > 0 ? 'amber' : 'ink'} />
+                    <AgeBox label="Over 60 days" part={aging.over60} tone={aging.over60.count > 0 ? 'red' : 'ink'} />
+                  </div>
+                  {aging.oldest.length > 0 && (
+                    <table className="w-full text-sm tabular-nums">
+                      <thead>
+                        <tr className="text-[11px] text-muted">
+                          <th className="py-1 text-left font-medium">Oldest open invoices</th>
+                          <th className="py-1 text-left font-medium">Broker</th>
+                          <th className="py-1 text-right font-medium">Open</th>
+                          <th className="py-1 text-right font-medium">Age</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {aging.oldest.map((i) => (
+                          <tr key={i.invoiceNo + i.date} className="border-t border-border">
+                            <td className="py-1 text-ink">{i.invoiceNo}</td>
+                            <td className="max-w-[260px] truncate py-1 text-muted">{i.broker}</td>
+                            <td className="py-1 text-right text-ink">{money(i.balance)}</td>
+                            <td className={`py-1 text-right font-medium ${i.days > 60 ? 'text-red' : 'text-yellow'}`}>{i.days} days</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+            </Card>
           )}
 
           {status === 'ready' && (

@@ -216,6 +216,21 @@ export async function listCarrierBrokers(session: PortalSession): Promise<Carrie
   return [...found.values()].sort((a, b) => b.invoices - a.invoices || a.name.localeCompare(b.name));
 }
 
+export interface OpenInvoice {
+  invoiceNo: string;
+  broker: string;
+  balance: number;
+  /** YYYY-MM-DD */
+  date: string;
+}
+
+/** Invoices of the last year that still have a balance (not yet paid in full). */
+export async function listOpenInvoices(session: PortalSession): Promise<OpenInvoice[]> {
+  return (await lastYearRows(session))
+    .filter((i) => i.balance > 0 && i.invoiceDate)
+    .map((i) => ({ invoiceNo: i.invoiceNo, broker: i.debtorName, balance: i.balance, date: i.invoiceDate as string }));
+}
+
 /** The portal may cap one list at about this many rows (see findBatch). */
 const PORTAL_CAP = 1000;
 
