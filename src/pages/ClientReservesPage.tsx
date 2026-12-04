@@ -205,53 +205,82 @@ function BreakdownSection({ client, report, b }: { client: string; report: Reser
   );
 }
 
-function ReportView({ client, report }: { client: string; report: ReserveReport }) {
-  const ep = report.episode;
-  const aiOff = report.causes.some((c) => c.notes.length > 0 && !c.aiRead);
-  return (
-    <div className="space-y-2 text-sm">
-      <p className="text-xs text-muted tabular-nums">
-        {short(report.from)} – {short(report.to)} · opened {formatMoney(report.opening)} · now{' '}
-        <span className={tone(report.closing)}>{formatMoney(report.closing)}</span> · {report.movements} movements
-      </p>
+const VERB: Record<string, string> = { 'C/B': 'charged back', 'S/P': 'short paid', 'O/P': 'overpaid', 'N/F': 'did not pay' };
+const SIMPLE_CAUSES = 3;
 
-      <BreakdownSection client={client} report={report} b={report.breakdown} />
+/** One cause in a single plain line: how much, who, which invoice, and what is going on. */
+function SimpleCause({ cause }: { cause: ReserveCause }) {
+  const verb = VERB[cause.entries[0]?.activity ?? ''] ?? 'changed';
+  return (
+    <li className="flex items-start justify-between gap-3 py-2">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-ink">
+          {cause.broker || 'Unknown'} {verb} invoice {cause.invNo || '—'}
+          {cause.loadNo ? <span className="font-normal text-muted"> (load {cause.loadNo})</span> : null}
+        </p>
+        <p className="text-xs text-muted2">{cause.summary}</p>
+      </div>
+      <p className="shrink-0 text-base font-semibold tabular-nums text-red">{formatMoney(cause.total)}</p>
+    </li>
+  );
+}
+
+function ReportView({ client, report }: { client: string; report: ReserveReport }) {
+  const [details, setDetails] = useState(false);
+  const ep = report.episode;
+  const negative = report.closing < 0;
+  const top = report.causes.slice(0, SIMPLE_CAUSES);
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className={`text-2xl font-bold tabular-nums ${tone(report.closing)}`}>{formatMoney(report.closing)}</p>
+          <p className="text-sm text-ink">
+            {negative ? 'The reserve is negative.' : 'The reserve is fine.'}
+            {negative && ep && !ep.alreadyNegative ? ` It went below zero on ${short(ep.startedOn)}.` : ''}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => printReserveBreakdown(client, report.to, report.breakdown)}
+          className="rounded-lg btn-primary px-3 py-1.5 text-sm"
+          title="Opens the print window: choose Save as PDF"
+        >
+          Export PDF
+        </button>
+      </div>
 
       {report.ledgerMatchesPortal === false && report.portalReserve != null && (
         <p className="rounded border border-red/30 bg-red/5 px-2 py-1 text-xs text-red">
-          The ledger adds up to {formatMoney(report.closing)} but the portal shows cash reserves of{' '}
-          {formatMoney(report.portalReserve)}. Check the figures against the portal before acting.
+          Does not match the portal ({formatMoney(report.portalReserve)}). Check the portal before acting.
         </p>
       )}
 
-      {!report.wentNegative || !ep ? (
-        <p className="rounded border border-border px-2 py-1.5 text-ink">
-          Not negative in the last 30 days. Lowest {formatMoney(report.lowest)}.
-        </p>
-      ) : (
-        <>
-          <p className="rounded border border-red/30 bg-red/5 px-2 py-1.5 font-medium text-red">
-            {ep.alreadyNegative ? 'Already negative before 30 days ago' : `Went negative ${short(ep.startedOn)}`}
-            {ep.endedOn ? ` · back above zero ${short(ep.endedOn)}` : ' · still negative'} · lowest {formatMoney(ep.lowest)}
-            {ep.lowestOn ? ` (${short(ep.lowestOn)})` : ''}
+      {negative && top.length > 0 && (
+        <div>
+          <p className="text-xs font-medium text-label">Biggest reasons</p>
+          <ul className="divide-y divide-border">
+            {top.map((c) => (
+              <SimpleCause key={`${c.invoiceKey}-${c.invNo}-${c.entries[0]?.description}`} cause={c} />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <button type="button" onClick={() => setDetails((v) => !v)} className="text-xs text-accent underline">
+        {details ? 'Hide details' : 'Show all details'}
+      </button>
+      {details && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted tabular-nums">
+            {short(report.from)} – {short(report.to)} · opened {formatMoney(report.opening)} · {report.movements} movements
           </p>
-          {report.causes.length === 0 ? (
-            <p className="text-xs text-muted">No single entry in the 30 days took it down; it was already negative.</p>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-[11px] font-medium uppercase tracking-widest text-label">What took it down</p>
-              {report.causes.map((c) => (
-                <CauseCard key={`${c.invoiceKey}-${c.invNo}-${c.entries[0]?.description}`} cause={c} />
-              ))}
-              {report.moreInvoices > 0 && (
-                <p className="text-xs text-muted">+ {report.moreInvoices} smaller item{report.moreInvoices === 1 ? '' : 's'} not shown.</p>
-              )}
-              {aiOff && (
-                <p className="text-xs text-muted">Some notes were sorted by keywords only: the AI reader is not set up or did not answer.</p>
-              )}
-            </div>
-          )}
-        </>
+          <BreakdownSection client={client} report={report} b={report.breakdown} />
+          {report.causes.map((c) => (
+            <CauseCard key={`d-${c.invoiceKey}-${c.invNo}-${c.entries[0]?.description}`} cause={c} />
+          ))}
+          {report.moreInvoices > 0 && <p className="text-xs text-muted">+ {report.moreInvoices} smaller items not shown.</p>}
+        </div>
       )}
     </div>
   );
