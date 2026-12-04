@@ -315,16 +315,9 @@ describe('all clients at a glance', () => {
         asOf
       );
 
-    it('flags a client whose last month average fell by more than 30%', () => {
-      const row = rowFor(250000, 250000);
-      expect(row.review.length).toBeGreaterThan(0);
-      expect(row.review.join(' ')).toContain('Last month');
-    });
-
-    it('flags a balance down more than 30% in 30 days', () => {
-      // November held at 400,000 on average, but the balance on 2 December is 270,000 (-32.5% on 2 November).
-      const row = rowFor(400000, 270000);
-      expect(row.review.join(' ')).toContain('30 days');
+    it('does not flag A/R that fell: A/R also drops when invoices are paid', () => {
+      expect(rowFor(250000, 250000).review).toEqual([]);
+      expect(rowFor(400000, 270000).review).toEqual([]);
     });
 
     it('does not flag a smaller fall, or a growing client', () => {
@@ -343,17 +336,6 @@ describe('all clients at a glance', () => {
       expect(at(250000)).toBe('');
       expect(at(290000)).toContain('Close to the credit limit');
       expect(at(330000)).toContain('Over the credit limit');
-    });
-
-    it('flags a steady slide that no single month shows', () => {
-      const daily = [
-        d(1, '2026-09-03', 500000),
-        d(1, '2026-11-02', 440000),
-        d(1, '2026-11-25', 410000),
-        d(1, '2026-12-02', 380000),
-      ];
-      const row = overviewRow({ id: 1, label: 'Client' }, daily, [], asOf);
-      expect(row.review.join(' ')).toContain('keeps falling');
     });
 
     it('flags sales that collapsed even when A/R has not moved', () => {

@@ -137,7 +137,7 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance, onOpenClient 
               <div className="flex min-w-0 flex-1 flex-wrap gap-1">
                 {r.accident && <Chip tone="red" title={r.accident.note}>⚠ {r.accident.short}</Chip>}
                 {r.insurance && <Chip tone="red" title={r.insurance.note}>🛡 {r.insurance.short}</Chip>}
-                {r.arShort && <Chip tone="red" title={r.arNote ?? undefined}>📉 {r.arShort}</Chip>}
+                {r.salesShort && <Chip tone="red" title={r.salesNote ?? undefined}>📉 {r.salesShort}</Chip>}
                 {r.limitShort && <Chip tone="red" title={r.limitNote ?? undefined}>{r.limitShort}</Chip>}
                 {r.batchShort && <Chip tone="amber" title={r.batch.note ?? undefined}>📦 {r.batchShort}</Chip>}
                 {r.owes.loan + r.owes.fuel > 0 && (

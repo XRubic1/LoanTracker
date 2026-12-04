@@ -1,5 +1,6 @@
 /**
- * Dashboard watch list: clients whose A/R is falling, whose batch submissions changed, whose insurance is being
+ * Dashboard watch list: clients whose sales are falling (dollars in their batches; A/R is not used because it also
+ * drops when invoices are paid), whose batch submissions changed, whose insurance is being
  * cancelled or who had a fatal accident, each with a short note and what they owe us (loan or fuel).
  * Pure: takes the rows the app already has.
  */
@@ -7,12 +8,12 @@ import { overviewRow, type OverviewDay, type OverviewMonth } from './clientAnaly
 import type { BatchRow } from './batchPattern';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** A/R down this much (percent) in 30 days counts as falling off. */
-export const FALLING_30_PERCENT = 15;
-/** ... or this much over 90 days. */
-export const FALLING_90_PERCENT = 25;
-/** Balances under this are too small to matter. */
-const MIN_BALANCE = 5000;
+/** Sales (batch dollars) in the last 30 days down this much (percent) on the usual 30 days counts as falling off. */
+export const SALES_FALLING_PERCENT = 30;
+/** A usual 30 days under this many dollars is too small to judge. */
+const MIN_USUAL_SALES = 10000;
+/** The usual pace is the 60 days before the last 30, so the client needs history that far back. */
+const SALES_HISTORY_DAYS = 90;
 /** Batches in the last 14 days at or below this share of the usual pace count as slowed down. */
 const SLOWED_SHARE = 0.5;
 /** A client must usually send at least this many batches per 14 days to judge a slowdown. */
@@ -50,6 +51,30 @@ export function batchChange(rows: BatchRow[], today: string): BatchChange {
   return { last14, usual, daysSince, kind: null, note: null };
 }
 
+export interface SalesChange {
+  /** Dollars sent in batches over the last 30 days, and per 30 days over the 60 days before. */
+  last30: number;
+  usual: number;
+  percent: number | null;
+  /** last30 - usual (negative when sales fell). */
+  amount: number;
+  falling: boolean;
+}
+
+/** Sales as the dollars in the client's batches: the last 30 days against the 60 days before (per 30 days). */
+export function salesChange(rows: BatchRow[], today: string): SalesChange {
+  const from = (n: number) => new Date(Date.parse(today + 'T00:00:00Z') - n * DAY_MS).toISOString().slice(0, 10);
+  const recentFrom = from(30);
+  const usualFrom = from(90);
+  const done = rows.filter((r) => r.post_date <= today);
+  const last30 = done.filter((r) => r.post_date > recentFrom).reduce((s, r) => s + r.amount, 0);
+  const usual = done.filter((r) => r.post_date > usualFrom && r.post_date <= recentFrom).reduce((s, r) => s + r.amount, 0) / 2;
+  const first = done.reduce<string | null>((m, r) => (m == null || r.post_date < m ? r.post_date : m), null);
+  const enough = first != null && first <= from(SALES_HISTORY_DAYS) && usual >= MIN_USUAL_SALES;
+  const percent = enough ? ((last30 - usual) / usual) * 100 : null;
+  return { last30, usual, percent, amount: enough ? last30 - usual : 0, falling: percent != null && percent <= -SALES_FALLING_PERCENT };
+}
+
 /** Compare names without caring about case, punctuation or LLC/INC. */
 export function nameKey(name: string): string {
   return name
@@ -81,15 +106,15 @@ export interface WatchRow {
   id: number;
   label: string;
   balance: number | null;
-  /** A/R change in the last 30 days, in dollars. */
-  amount30: number | null;
-  arFalling: boolean;
+  /** Sales (batch dollars) in the last 30 days against the usual 30 days: dollars change, negative when it fell. */
+  salesLoss: number;
+  salesFalling: boolean;
   batch: BatchChange;
   insurance: Flag | null;
   accident: Flag | null;
-  /** The A/R note (null when A/R is not falling) and a few words for the list: "−16%". */
-  arNote: string | null;
-  arShort: string | null;
+  /** The sales note (null when sales are not falling) and a few words for the list: "Sales −16%". */
+  salesNote: string | null;
+  salesShort: string | null;
   /** Credit limit warning: full sentence and a few words ("107% of limit"). */
   limitNote: string | null;
   limitShort: string | null;
@@ -108,12 +133,9 @@ export interface WatchRow {
 export const URGENT_SCORE = 100;
 export const HIGH_SCORE = 60;
 
-/** What a fall in A/R is worth: bigger falls count more. */
-function arScore(percent30: number | null, percent90: number | null, other: boolean): number {
-  if (percent30 != null && percent30 <= -50) return 60;
-  if (percent30 != null && percent30 <= -30) return 45;
-  if (percent30 != null && percent30 <= -FALLING_30_PERCENT) return 30;
-  if (percent90 != null && percent90 <= -FALLING_90_PERCENT) return 25;
+/** What a fall in sales is worth: bigger falls count more. */
+function salesScore(percent: number | null, falling: boolean, other: boolean): number {
+  if (falling && percent != null) return percent <= -60 ? 60 : percent <= -45 ? 45 : 30;
   return other ? 30 : 0;
 }
 
@@ -140,41 +162,28 @@ export function buildWatchList(input: {
   for (const account of input.accounts) {
     const key = nameKey(account.label);
     const r = overviewRow(account, input.daily, input.months, input.today);
-    const c30 = r.change30;
-    const c90 = r.change90;
-    const before30 = c30 && r.balance != null ? r.balance - c30.amount : null;
-    const before90 = c90 && r.balance != null ? r.balance - c90.amount : null;
-    const fall30 = c30?.percent != null && c30.percent <= -FALLING_30_PERCENT && (before30 ?? 0) >= MIN_BALANCE;
-    const fall90 = c90?.percent != null && c90.percent <= -FALLING_90_PERCENT && (before90 ?? 0) >= MIN_BALANCE;
+    const accountBatches = input.batches.filter((b) => b.account_id === account.id);
+    const sales = salesChange(accountBatches, input.today);
     const limitReason = r.review.find((x) => /credit limit/.test(x)) ?? null;
     const otherReasons = r.review.filter((x) => x !== limitReason);
     const limitPercent = limitReason ? /(\d+)% of it/.exec(limitReason)?.[1] : null;
-    const arFalling = fall30 || fall90 || otherReasons.length > 0;
-    const batch = batchChange(
-      input.batches.filter((b) => b.account_id === account.id),
-      input.today
-    );
+    const salesFalling = sales.falling || otherReasons.length > 0;
+    const batch = batchChange(accountBatches, input.today);
     const insurance = input.insurance?.get(key) ?? null;
     const accident = input.accidents?.get(key) ?? null;
-    if (!arFalling && !limitReason && !batch.kind && !insurance && !accident) continue;
+    if (!salesFalling && !limitReason && !batch.kind && !insurance && !accident) continue;
 
-    let arNote: string | null = null;
-    if (fall30 && c30?.percent != null) arNote = `A/R down ${Math.abs(c30.percent).toFixed(0)}% in 30 days (${money(c30.amount)} less)`;
-    else if (fall90 && c90?.percent != null) arNote = `A/R down ${Math.abs(c90.percent).toFixed(0)}% in 90 days`;
-    else if (otherReasons.length > 0) arNote = otherReasons[0].replace(/\.$/, '');
-    const arShort =
-      fall30 && c30?.percent != null
-        ? `−${Math.abs(c30.percent).toFixed(0)}%`
-        : fall90 && c90?.percent != null
-          ? `−${Math.abs(c90.percent).toFixed(0)}% (90d)`
-          : arNote
-            ? 'Review'
-            : null;
+    let salesNote: string | null = null;
+    if (sales.falling && sales.percent != null) {
+      salesNote = `Sales down ${Math.abs(sales.percent).toFixed(0)}%: ${money(sales.last30)} in the last 30 days, usually ${money(sales.usual)}`;
+    } else if (otherReasons.length > 0) salesNote = otherReasons[0].replace(/\.$/, '');
+    const salesShort =
+      sales.falling && sales.percent != null ? `Sales −${Math.abs(sales.percent).toFixed(0)}%` : salesNote ? 'Review' : null;
     const limitNote = limitReason ? limitReason.replace(/\.$/, '') : null;
     const limitShort = limitPercent ? `${limitPercent}% of limit` : null;
     const batchShort =
       batch.kind === 'quiet' ? `None ${batch.daysSince}d` : batch.kind === 'slowed' ? `${batch.last14} vs ${Math.round(batch.usual)}` : null;
-    const notes = [accident?.note, insurance?.note, arNote, limitNote, batch.note].filter((n): n is string => Boolean(n));
+    const notes = [accident?.note, insurance?.note, salesNote, limitNote, batch.note].filter((n): n is string => Boolean(n));
 
     const flagWeight = (f: Flag | null) => (f ? (f.weight ?? (f.urgent ? 100 : 50)) : 0);
     const limitUsed = limitPercent ? Number(limitPercent) : 0;
@@ -183,7 +192,7 @@ export function buildWatchList(input: {
     const score =
       flagWeight(accident) +
       flagWeight(insurance) +
-      arScore(c30?.percent ?? null, c90?.percent ?? null, otherReasons.length > 0) +
+      salesScore(sales.percent, sales.falling, otherReasons.length > 0) +
       (limitReason ? (limitUsed > 100 ? 70 : 35) : 0) +
       batchScore(batch) +
       (owesUs ? 15 : 0) +
@@ -192,25 +201,25 @@ export function buildWatchList(input: {
       id: account.id,
       label: account.label,
       balance: r.balance,
-      amount30: c30?.amount ?? null,
-      arFalling,
+      salesLoss: sales.amount,
+      salesFalling,
       batch,
       insurance,
       accident,
-      arNote,
-      arShort,
+      salesNote,
+      salesShort,
       limitNote,
       limitShort,
       batchShort,
       notes,
       owes: input.owed.get(key) ?? { loan: 0, fuel: 0 },
-      signals: Number(arFalling) + Number(limitReason != null) + Number(batch.kind != null) + Number(insurance != null) + Number(accident != null),
+      signals: Number(salesFalling) + Number(limitReason != null) + Number(batch.kind != null) + Number(insurance != null) + Number(accident != null),
       score,
       level: score >= URGENT_SCORE ? 'urgent' : score >= HIGH_SCORE ? 'high' : 'watch',
     });
   }
-  // Most serious first; ties go to the bigger A/R loss.
-  return rows.sort((a, b) => b.score - a.score || (a.amount30 ?? 0) - (b.amount30 ?? 0) || a.label.localeCompare(b.label));
+  // Most serious first; ties go to the bigger loss of sales.
+  return rows.sort((a, b) => b.score - a.score || a.salesLoss - b.salesLoss || a.label.localeCompare(b.label));
 }
 
 /** What each client still owes on loans and on open fuel / AAA payments, keyed by nameKey. */

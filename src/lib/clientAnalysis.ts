@@ -498,9 +498,8 @@ export interface RiskInputs {
 /**
  * Reasons a client needs a manual look, most serious first:
  *  - over its credit limit, or within 5% of it
- *  - A/R down 30% in 30 days, or last month's average down 30% on the months before
- *  - a steady slide: down 20% over 90 days and still falling this month and this week
  *  - last month's sales down 40% on the months before
+ * A/R falling is not a reason on its own: A/R also drops whenever invoices are paid.
  *  - A/R up 50% in 30 days (check the new invoices are real)
  * Small balances (under REVIEW_MIN_BALANCE) never raise a warning.
  */
@@ -518,33 +517,6 @@ export function reviewReasons(
     if (used > 100) reasons.push(`Over the credit limit: the loan is ${used.toFixed(0)}% of it.`);
     else if (used >= NEAR_LIMIT_PERCENT) reasons.push(`Close to the credit limit: the loan is ${used.toFixed(0)}% of it.`);
   }
-  if (change30?.percent != null && latestBalance != null) {
-    const before = latestBalance - change30.amount;
-    if (change30.percent <= -REVIEW_DROP_PERCENT && before >= REVIEW_MIN_BALANCE) {
-      reasons.push(`A/R is down ${Math.abs(change30.percent).toFixed(0)}% in the last 30 days.`);
-    }
-  }
-  const b = compare?.balance;
-  if (b?.percent != null && b.percent <= -REVIEW_DROP_PERCENT && b.baseline >= REVIEW_MIN_BALANCE) {
-    reasons.push(`Last month's average A/R is down ${Math.abs(b.percent).toFixed(0)}% on the months before.`);
-  }
-
-  const c90 = more.change90;
-  const c7 = more.change7;
-  if (
-    latestBalance != null &&
-    c90?.percent != null &&
-    c90.percent <= -SLIDE_90_PERCENT &&
-    latestBalance - c90.amount >= REVIEW_MIN_BALANCE &&
-    change30 != null &&
-    change30.amount < 0 &&
-    c7 != null &&
-    c7.amount < 0 &&
-    !reasons.some((r) => r.includes('30 days'))
-  ) {
-    reasons.push(`A/R keeps falling: down ${Math.abs(c90.percent).toFixed(0)}% in 90 days and still dropping.`);
-  }
-
   const s = compare?.sales;
   if (s?.percent != null && s.percent <= -SALES_DROP_PERCENT && s.baseline >= REVIEW_MIN_BALANCE) {
     reasons.push(`Last month's sales are down ${Math.abs(s.percent).toFixed(0)}% on the months before.`);
