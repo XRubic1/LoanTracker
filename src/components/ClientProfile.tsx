@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ClientDollars } from '@/components/BatchDays';
 import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
-import { clientPattern, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
+import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
@@ -12,7 +12,8 @@ import {
   type AnalysisData,
 } from '@/lib/clientAnalysisApi';
 import { matchAccount, profileFacts, reserveLeft } from '@/lib/clientProfile';
-import { buildTrendModel, compact, SCREEN_COLORS, trendCharts } from '@/lib/clientTrend';
+import { buildTrendModel, compact, PRINT_COLORS, SCREEN_COLORS, trendCharts } from '@/lib/clientTrend';
+import { printClientProfile } from '@/lib/clientProfileReport';
 import { getDaysUntilCancellation, isInsuranceCancellationStatus } from '@/lib/clientInsuranceUtils';
 import { formatExpenseFee } from '@/lib/clientUtils';
 import { fatalClients } from '@/lib/motusAutoCheck';
@@ -159,6 +160,69 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   if (facts.loansPastDue > 0) alerts.push(`${facts.loansPastDue} loan payment${facts.loansPastDue === 1 ? ' is' : 's are'} past due.`);
   if (client?.warning_note?.trim()) alerts.push(client.warning_note.trim());
 
+  /** The same figures as the screen, laid out for paper. */
+  const print = () => {
+    const insuranceLines = facts.insurance.map((c) => {
+      const d = isInsuranceCancellationStatus(c.status) ? getDaysUntilCancellation(c) : null;
+      return [
+        `Status: ${c.status || '—'}${d != null ? (d < 0 ? ` (${Math.abs(d)} days ago)` : ` (in ${d} days)`) : ''}`,
+        c.dot ? `DOT ${c.dot}` : 'No DOT',
+        c.mc ? `MC ${c.mc}` : '',
+        c.expiration_date ? `Date ${fmtDate(c.expiration_date)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    });
+    if (fatal.length) insuranceLines.push(`Fatal accident: ${fatal.reduce((sum, f) => sum + f.fatalities, 0)} in the last 6 months`);
+    else if (accidentsChecked) insuranceLines.push('No fatal accident in the last 6 months.');
+    const printCharts = trend ? trendCharts(trend, PRINT_COLORS) : [];
+    printClientProfile({
+      name,
+      subtitle: [
+        client?.email?.trim() ? client.email.trim() : '',
+        client?.expenses ? `Pays by ${client.expenses} (${formatExpenseFee(client.expenses === 'ACH' ? client.ach_expense : client.wire_expense)})` : '',
+        client?.started_date ? `Client since ${fmtDate(client.started_date)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      asOf: fmtDate(today),
+      alerts,
+      kpis: [
+        { label: 'A/R now', value: latest ? money(latest.ar_balance) : '—', sub: change30 ? `${change30.amount < 0 ? '▼' : '▲'} ${money(Math.abs(change30.amount))} in 30 days` : undefined },
+        { label: 'Cash reserve', value: latest ? money(latest.cash_reserves) : '—', sub: latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined },
+        { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined },
+        { label: 'Loans owed', value: money(facts.loanOwed), sub: `${facts.loans.length} active` },
+        { label: 'Fuel / AAA owed', value: money(facts.fuelOwed), sub: `${facts.dues.length} open` },
+        { label: 'Last batch', value: daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`, sub: pattern.total ? pattern.daysLabel : undefined },
+      ],
+      charts: printCharts.filter((c) => c.title.startsWith('A/R balance, last') || c.title === 'Sales by month'),
+      salesMonths: months.map((m) => ({
+        month: new Date(m.month + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+        sales: m.sales != null ? money(m.sales) : '—',
+        invoices: m.invoice_count != null ? `${m.invoice_count} invoices` : '',
+      })),
+      brokers: brokers.map((b) => ({ name: b.name, percent: b.percent, balance: b.balance, over: b.percent > CONCENTRATION_WARNING_PERCENT })),
+      insurance: insuranceLines,
+      loans: facts.loans.map((l) => {
+        const next = getNextDueDate(l);
+        return {
+          loan: l.ref || `#${l.id}`,
+          provider: getLoanProviderDisplay(l),
+          left: fmt(getLoanRemaining(l)),
+          installment: fmt(l.installment),
+          paid: `${l.paidCount}/${l.totalInstallments}`,
+          next: next ? `${fmtDate(next)}${isLoanPastDue(l) ? ' (past due)' : ''}` : '—',
+        };
+      }),
+      reserves: facts.reserves.map((r) => {
+        const next = getReserveNextDueDate(r);
+        return { amount: fmt(r.amount), deducted: `${r.paidCount}/${r.installments}`, left: money(reserveLeft(r)), next: next ? fmtDate(next) : '—' };
+      }),
+      fuel: facts.dues.map((d) => ({ payee: d.payee, week: `week of ${fmtDate(d.weekStart)}`, left: fmt(aaaDueRemaining(d)) })),
+      batches: batches.length > 0 ? { sentence: pattern.sentence, days: dayDollars(batches, today, 12) } : null,
+    });
+  };
+
   return (
     <div className="fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
       <div className="panel-surface ml-auto flex h-full w-full max-w-[1150px] flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
@@ -181,6 +245,15 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={print}
+              disabled={status === 'loading'}
+              className="rounded-lg btn-primary px-3 py-1.5 text-sm disabled:opacity-60"
+              title="Opens the print window: choose Save as PDF"
+            >
+              Print
+            </button>
             {client && onDetails && (
               <button type="button" onClick={() => onDetails(client.id)} className="rounded-lg border border-border px-3 py-1.5 text-sm text-muted2 hover:text-accent">
                 Details

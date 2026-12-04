@@ -49,8 +49,8 @@ const MONTHS_CHARTED = 6;
 export const compact = (n: number): string => {
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(abs >= 10_000_000 ? 0 : 1)}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1)}K`;
+  if (abs >= 1_000_000) return `${sign}${Number((abs / 1_000_000).toFixed(abs >= 10_000_000 ? 0 : 1))}M`;
+  if (abs >= 1_000) return `${sign}${Number((abs / 1_000).toFixed(abs >= 100_000 ? 0 : 1))}K`;
   return `${sign}${Math.round(abs)}`;
 };
 const whole = (n: number) => Math.round(n).toLocaleString('en-US');

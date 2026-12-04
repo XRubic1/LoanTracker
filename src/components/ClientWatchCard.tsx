@@ -13,7 +13,7 @@ import type { AaaDue, ClientInsurance, Loan } from '@/types';
 /** Today in New York, where the portal's business day runs. */
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
-const SHOWN = 10;
+const SHOWN = 5;
 /** Insurance cancelling further away than this is not a reason to watch a client yet. */
 const INSURANCE_DAYS = 30;
 
@@ -87,6 +87,7 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance, onOpenClient 
               : `Insurance cancels in ${days} day${days === 1 ? '' : 's'}`,
         short: days == null ? 'Pending' : gone ? `Cancelled ${Math.abs(days)}d ago` : `Cancels ${days}d`,
         urgent: days != null && days <= 3,
+        weight: days == null ? 40 : days < 0 ? 85 : days <= 7 ? 65 : 40,
       });
     }
     const accidents = new Map<string, Flag>();
@@ -96,6 +97,7 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance, onOpenClient 
           note: `Fatal accident: ${finding.fatalities} ${finding.fatalities === 1 ? 'death' : 'deaths'} in the last 6 months${finding.isNew ? ' (new)' : ''}`,
           short: finding.isNew ? 'Fatal · new' : 'Fatal',
           urgent: finding.isNew,
+          weight: finding.isNew ? 100 : 55,
         });
       }
     }
@@ -117,76 +119,38 @@ export function ClientWatchCard({ loans, aaaDues, clientInsurance, onOpenClient 
 
   return (
     <Section title="Clients to watch" count={rows.length} noPadding>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-sm">
-          <thead>
-            <tr className="text-[11px] text-muted">
-              <th className="px-4 py-1.5 text-left font-medium">Client</th>
-              <th className="px-2 py-1.5 text-right font-medium">A/R</th>
-              <th className="px-2 py-1.5 text-left font-medium">A/R 30 days</th>
-              <th className="px-2 py-1.5 text-left font-medium">Batches</th>
-              <th className="px-2 py-1.5 text-left font-medium">Insurance</th>
-              <th className="px-2 py-1.5 text-left font-medium">Accident</th>
-              <th className="px-4 py-1.5 text-right font-medium">Owes us</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((r) => (
-              <tr key={r.id} className="border-t border-border">
-                <td className="px-4 py-1 font-medium text-ink">
-                  {onOpenClient ? (
-                    <button type="button" onClick={() => onOpenClient(r.label)} className="text-left hover:text-accent hover:underline" title={`Open ${r.label}`}>
-                      {r.label}
-                    </button>
-                  ) : (
-                    r.label
-                  )}
-                </td>
-                <td className="px-2 py-1 text-right tabular-nums text-muted">{r.balance != null ? money(r.balance) : '—'}</td>
-                <td className="px-2 py-1">
-                  <span className="flex flex-wrap gap-1">
-                    {r.arShort && (
-                      <Chip tone="red" title={r.arNote ?? undefined}>
-                        📉 {r.arShort}
-                      </Chip>
-                    )}
-                    {r.limitShort && (
-                      <Chip tone="red" title={r.limitNote ?? undefined}>
-                        {r.limitShort}
-                      </Chip>
-                    )}
-                  </span>
-                </td>
-                <td className="px-2 py-1">
-                  {r.batchShort && (
-                    <Chip tone="amber" title={r.batch.note ?? undefined}>
-                      📦 {r.batchShort}
-                    </Chip>
-                  )}
-                </td>
-                <td className="px-2 py-1">
-                  {r.insurance && (
-                    <Chip tone="red" title={r.insurance.note}>
-                      🛡 {r.insurance.short}
-                    </Chip>
-                  )}
-                </td>
-                <td className="px-2 py-1">
-                  {r.accident && (
-                    <Chip tone="red" title={r.accident.note}>
-                      ⚠ {r.accident.short}
-                    </Chip>
-                  )}
-                </td>
-                <td className="px-4 py-1 text-right text-xs tabular-nums text-ink">
-                  {r.owes.loan > 0 && <div title="Still owed on active loans">Loan {money(r.owes.loan)}</div>}
-                  {r.owes.fuel > 0 && <div title="Open fuel / AAA payments">Fuel {money(r.owes.fuel)}</div>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <ul className={showAll ? 'max-h-96 overflow-y-auto' : ''}>
+        {shown.map((r) => {
+          const bar = r.level === 'urgent' ? 'bg-red' : r.level === 'high' ? 'bg-yellow' : 'bg-border';
+          return (
+            <li key={r.id} className="flex items-center gap-2 border-t border-border py-1 pr-3 first:border-t-0">
+              <span className={`h-5 w-1 shrink-0 rounded-r ${bar}`} title={r.level === 'urgent' ? 'Urgent' : r.level === 'high' ? 'High' : 'Watch'} />
+              <div className="w-44 shrink-0 truncate text-sm font-medium text-ink">
+                {onOpenClient ? (
+                  <button type="button" onClick={() => onOpenClient(r.label)} className="max-w-full truncate text-left hover:text-accent hover:underline" title={`Open ${r.label}`}>
+                    {r.label}
+                  </button>
+                ) : (
+                  r.label
+                )}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+                {r.accident && <Chip tone="red" title={r.accident.note}>⚠ {r.accident.short}</Chip>}
+                {r.insurance && <Chip tone="red" title={r.insurance.note}>🛡 {r.insurance.short}</Chip>}
+                {r.arShort && <Chip tone="red" title={r.arNote ?? undefined}>📉 {r.arShort}</Chip>}
+                {r.limitShort && <Chip tone="red" title={r.limitNote ?? undefined}>{r.limitShort}</Chip>}
+                {r.batchShort && <Chip tone="amber" title={r.batch.note ?? undefined}>📦 {r.batchShort}</Chip>}
+                {r.owes.loan + r.owes.fuel > 0 && (
+                  <Chip tone="blue" title={`Owes us: loan ${money(r.owes.loan)}, fuel ${money(r.owes.fuel)}`}>
+                    Owes {money(r.owes.loan + r.owes.fuel)}
+                  </Chip>
+                )}
+              </div>
+              <span className="shrink-0 text-xs tabular-nums text-muted" title="A/R balance">{r.balance != null ? money(r.balance) : '—'}</span>
+            </li>
+          );
+        })}
+      </ul>
       {acc && (
         <p className={`border-t border-border px-4 py-1.5 text-[11px] ${acc.error || acc.checked === 0 ? 'text-red' : 'text-muted'}`}>
           {acc.error

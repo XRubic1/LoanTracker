@@ -73,6 +73,8 @@ export interface Flag {
   short?: string;
   /** Needs attention today (a fresh fatal accident, insurance already cancelled). */
   urgent?: boolean;
+  /** How serious it is (0-100); the list is sorted by the total. Defaults to 100 when urgent, else 50. */
+  weight?: number;
 }
 
 export interface WatchRow {
@@ -96,8 +98,29 @@ export interface WatchRow {
   /** Short facts in plain words, most important first. */
   notes: string[];
   owes: Owed;
-  /** How many of the four signals (A/R, batches, insurance, accident) are showing. */
+  /** How many of the signals (A/R, credit limit, batches, insurance, accident) are showing. */
   signals: number;
+  /** How serious it all is: higher is worse. The list is sorted by this. */
+  score: number;
+  level: 'urgent' | 'high' | 'watch';
+}
+
+export const URGENT_SCORE = 100;
+export const HIGH_SCORE = 60;
+
+/** What a fall in A/R is worth: bigger falls count more. */
+function arScore(percent30: number | null, percent90: number | null, other: boolean): number {
+  if (percent30 != null && percent30 <= -50) return 60;
+  if (percent30 != null && percent30 <= -30) return 45;
+  if (percent30 != null && percent30 <= -FALLING_30_PERCENT) return 30;
+  if (percent90 != null && percent90 <= -FALLING_90_PERCENT) return 25;
+  return other ? 30 : 0;
+}
+
+/** What a batch change is worth: nothing for a long time counts most. */
+function batchScore(b: BatchChange): number {
+  if (b.kind === 'quiet') return (b.daysSince ?? 0) >= 14 ? 40 : 30;
+  return b.kind === 'slowed' ? 20 : 0;
 }
 
 const money = (n: number) => `$${Math.round(Math.abs(n)).toLocaleString('en-US')}`;
@@ -153,6 +176,18 @@ export function buildWatchList(input: {
       batch.kind === 'quiet' ? `None ${batch.daysSince}d` : batch.kind === 'slowed' ? `${batch.last14} vs ${Math.round(batch.usual)}` : null;
     const notes = [accident?.note, insurance?.note, arNote, limitNote, batch.note].filter((n): n is string => Boolean(n));
 
+    const flagWeight = (f: Flag | null) => (f ? (f.weight ?? (f.urgent ? 100 : 50)) : 0);
+    const limitUsed = limitPercent ? Number(limitPercent) : 0;
+    const owesUs = (input.owed.get(key)?.loan ?? 0) + (input.owed.get(key)?.fuel ?? 0) > 0;
+    const exposure = (r.balance ?? 0) >= 1_000_000 ? 15 : (r.balance ?? 0) >= 250_000 ? 10 : 0;
+    const score =
+      flagWeight(accident) +
+      flagWeight(insurance) +
+      arScore(c30?.percent ?? null, c90?.percent ?? null, otherReasons.length > 0) +
+      (limitReason ? (limitUsed > 100 ? 70 : 35) : 0) +
+      batchScore(batch) +
+      (owesUs ? 15 : 0) +
+      exposure;
     rows.push({
       id: account.id,
       label: account.label,
@@ -170,19 +205,12 @@ export function buildWatchList(input: {
       notes,
       owes: input.owed.get(key) ?? { loan: 0, fuel: 0 },
       signals: Number(arFalling) + Number(limitReason != null) + Number(batch.kind != null) + Number(insurance != null) + Number(accident != null),
+      score,
+      level: score >= URGENT_SCORE ? 'urgent' : score >= HIGH_SCORE ? 'high' : 'watch',
     });
   }
-  // Urgent first, then the most signals, then anyone who owes us money, then the biggest A/R loss.
-  const urgent = (r: WatchRow) => Number(Boolean(r.accident?.urgent || r.insurance?.urgent));
-  const owes = (r: WatchRow) => Number(r.owes.loan + r.owes.fuel > 0);
-  return rows.sort(
-    (a, b) =>
-      urgent(b) - urgent(a) ||
-      b.signals - a.signals ||
-      owes(b) - owes(a) ||
-      (a.amount30 ?? 0) - (b.amount30 ?? 0) ||
-      a.label.localeCompare(b.label)
-  );
+  // Most serious first; ties go to the bigger A/R loss.
+  return rows.sort((a, b) => b.score - a.score || (a.amount30 ?? 0) - (b.amount30 ?? 0) || a.label.localeCompare(b.label));
 }
 
 /** What each client still owes on loans and on open fuel / AAA payments, keyed by nameKey. */

@@ -67,12 +67,16 @@ describe('watch list', () => {
     batches: [],
     owed,
     insurance: new Map([[nameKey('Gamma'), { note: 'Insurance cancels in 5 days' }]]),
-    accidents: new Map([[nameKey('Beta'), { note: '1 fatal accident (new)', urgent: true }]]),
+    accidents: new Map([[nameKey('Beta'), { note: '1 fatal accident (new)', urgent: true, weight: 100 }]]),
     today: TODAY,
   });
 
   it('lists clients with a problem and leaves the healthy ones out', () => {
     expect(list.map((r) => r.label)).toEqual(['Beta', 'Alpha LLC', 'Gamma Inc']);
+  });
+  it('sorts by how serious it is and labels the level', () => {
+    expect(list.map((r) => r.level)).toEqual(['urgent', 'watch', 'watch']);
+    expect(list[0].score).toBeGreaterThan(list[1].score);
   });
   it('puts urgent ones first and adds short notes and what is owed', () => {
     expect(list[0].notes).toEqual(['1 fatal accident (new)']);
