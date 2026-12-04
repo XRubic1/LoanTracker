@@ -13,6 +13,7 @@ import {
 } from '../_shared/truPortal.ts';
 import {
   analyzeReserve,
+  buildBreakdown,
   classifyEntryKind,
   classifyNotes,
   MAX_REPORT_INVOICES,
@@ -24,6 +25,10 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 30;
+/** How far back the ledger is read, so the balance after the last release can be broken down. */
+const HISTORY_DAYS = 400;
+/** Most invoices whose load numbers are looked up for the breakdown. */
+const MAX_BREAKDOWN_LOOKUPS = 60;
 /** Notes sent to the model for one invoice, so one call stays small. */
 const MAX_NOTE_CHARS = 2500;
 const LOOKUP_PARALLEL = 4;
@@ -104,8 +109,20 @@ export async function buildReserveReport(session: PortalSession) {
   const today = todayEt();
   const end = new Date(Date.parse(today + 'T00:00:00Z'));
   const start = new Date(end.getTime() - WINDOW_DAYS * DAY_MS);
-  const rows = parseReserveRows(await getReserveReport(session, usDate(start), usDate(end)));
-  const analysis = analyzeReserve(rows);
+  const historyStart = new Date(end.getTime() - HISTORY_DAYS * DAY_MS);
+  const allRows = parseReserveRows(await getReserveReport(session, usDate(historyStart), usDate(end)));
+  const fullLedger = analyzeReserve(allRows).ledger;
+  // The last 30 days, opening with the balance the day before (rows with no date follow the row before them).
+  const from = start.toISOString().slice(0, 10);
+  let seen = '';
+  const firstIn = fullLedger.findIndex((e) => {
+    seen = e.date || seen;
+    return seen >= from;
+  });
+  const rows = firstIn === -1 ? [] : allRows.slice(firstIn);
+  const opening = firstIn === -1 ? (fullLedger[fullLedger.length - 1]?.balance ?? 0) : fullLedger[firstIn].balance - fullLedger[firstIn].amount;
+  const analysis = analyzeReserve(rows, opening);
+  const breakdown = buildBreakdown(fullLedger);
 
   // What the portal itself says the client holds now, to check the ledger against.
   let portalReserve: number | null = null;
@@ -124,6 +141,11 @@ export async function buildReserveReport(session: PortalSession) {
     ]);
     return { notes, load };
   });
+
+  // Load numbers for the invoices in the breakdown, a few at a time.
+  const wanted = [...new Set([...breakdown.since.map((e) => e.invNo), ...breakdown.carriedInvoices.map((h) => h.invNo)].filter(Boolean))].slice(0, MAX_BREAKDOWN_LOOKUPS);
+  const loads = new Map<string, string>();
+  (await inParallel(wanted, (no) => findLoadNumber(session, no))).forEach((load, i) => load && loads.set(wanted[i], load));
 
   const items = drivers.map((d, i) => ({ id: d.id, invNo: d.invNo, broker: d.broker, notes: lookups[i]?.notes ?? [] }));
   const readings = await readWithAi(items);
@@ -170,6 +192,22 @@ export async function buildReserveReport(session: PortalSession) {
     moreInvoices: Math.max(0, analysis.drivers.length - drivers.length),
     causes,
     movements: analysis.ledger.length,
+    breakdown: {
+      closing: breakdown.closing,
+      release: breakdown.release,
+      carried: breakdown.carried,
+      carriedUnattributed: breakdown.carriedUnattributed,
+      carriedInvoices: breakdown.carriedInvoices.map((h) => ({ ...h, loadNo: loads.get(h.invNo) ?? '' })),
+      since: breakdown.since.slice(-200).map((e) => ({
+        date: e.date,
+        activity: e.activity,
+        description: e.description,
+        invNo: e.invNo,
+        loadNo: loads.get(e.invNo) ?? '',
+        broker: e.broker,
+        amount: e.amount,
+      })),
+    },
     ledger: analysis.ledger
       .slice(-MAX_LEDGER_LINES)
       .map((e) => ({ date: e.date, activity: e.activity, invNo: e.invNo, broker: e.broker, amount: e.amount, balance: e.balance })),

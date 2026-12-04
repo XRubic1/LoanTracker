@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeReserve, classifyNotes, parseReserveRows, portalDay } from './reserveAnalysis';
+import { analyzeReserve, buildBreakdown, classifyNotes, parseReserveRows, portalDay } from './reserveAnalysis';
 
 const raw = (over: Record<string, unknown>) => ({
   PaymentBatchNo: 1,
@@ -98,5 +98,38 @@ describe('reading notes without the AI', () => {
     expect(classifyNotes(['possible double brokering, carrier did not haul load'])).toBe('fraud');
     expect(classifyNotes(['Duplicate of invoice 1234'])).toBe('duplicate');
     expect(classifyNotes(['called broker, said friday'])).toBe('other');
+  });
+});
+
+describe('what the balance is made of', () => {
+  const rows = parseReserveRows([
+    { PaymentBatchNo: 1, PaymentDate: '2026-09-20', ActivityType: 'Held', InvNo: 'A', InvoiceKey: 1, Name: 'ACME', ReserveAmount: 300, ReserveBalance: 1000 },
+    { PaymentBatchNo: 2, PaymentDate: '2026-09-25', ActivityType: 'Held', InvNo: 'B', InvoiceKey: 2, Name: 'BOLT', ReserveAmount: 200, ReserveBalance: 0 },
+    { PaymentBatchNo: 3, PaymentDate: '2026-10-28', ActivityType: 'Released', InvNo: 'A', InvoiceKey: 1, Name: 'ACME', ReserveAmount: -300, ReserveBalance: 0 },
+    { PaymentBatchNo: 3, PaymentDate: '2026-10-28', ActivityType: 'Released', InvNo: 'Z', InvoiceKey: 9, Name: 'OLD', ReserveAmount: -400, ReserveBalance: 0 },
+    { PaymentBatchNo: 4, PaymentDate: '2026-12-03', ActivityType: 'Held', InvNo: 'C', InvoiceKey: 3, Name: 'CARGO', ReserveAmount: 2712, ReserveBalance: 0 },
+  ]);
+  const b = buildBreakdown(analyzeReserve(rows).ledger);
+
+  it('finds the balance left after the last release and what came after', () => {
+    // 1000 + 300 + 200 - 300 - 400 = 800 left after the release, then 2,712 on 12/03.
+    expect(b.release).toEqual({ date: '2026-10-28', released: 700, balanceAfter: 800 });
+    expect(b.carried).toBe(800);
+    expect(b.since.map((e) => [e.invNo, e.amount])).toEqual([['C', 2712]]);
+    expect(b.closing).toBe(3512);
+    expect(b.carried + b.since.reduce((s, e) => s + e.amount, 0)).toBe(b.closing);
+  });
+
+  it('lists the invoices that still hold part of the carried balance, and what none explains', () => {
+    expect(b.carriedInvoices.map((h) => [h.invNo, h.net])).toEqual([['B', 200]]);
+    // 800 carried: B explains 200; the other 600 is older than the history read.
+    expect(b.carriedUnattributed).toBe(600);
+  });
+
+  it('treats a ledger with no release as all carried', () => {
+    const none = buildBreakdown(analyzeReserve(parseReserveRows([{ PaymentBatchNo: 1, PaymentDate: '2026-11-01', ActivityType: 'Held', ReserveAmount: 50, ReserveBalance: 10 }])).ledger);
+    expect(none.release).toBeNull();
+    expect(none.carried).toBe(10);
+    expect(none.since).toHaveLength(1);
   });
 });

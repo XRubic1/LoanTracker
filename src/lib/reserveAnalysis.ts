@@ -241,3 +241,68 @@ export function formatMoney(n: number): string {
 
 /** How many invoices the report goes and reads the notes for. */
 export const MAX_REPORT_INVOICES = 8;
+
+// --- What the current balance is made of ---
+
+export interface InvoiceHold {
+  invNo: string;
+  invoiceKey: number;
+  broker: string;
+  /** Reserve still held on this invoice (held less released). */
+  net: number;
+  invoiceAmount: number;
+}
+
+export interface Breakdown {
+  closing: number;
+  /** The last reserve release: when, how much went out, and what was left after it. */
+  release: { date: string; released: number; balanceAfter: number } | null;
+  /** The balance left after that release (the whole opening balance when there was no release in the history read). */
+  carried: number;
+  /** Invoices that made up the carried balance, biggest first. */
+  carriedInvoices: InvoiceHold[];
+  /** Part of the carried balance that no invoice in the history read explains (older than the history). */
+  carriedUnattributed: number;
+  /** Every movement after the release, in order. They add up to closing - carried. */
+  since: LedgerEntry[];
+}
+
+const isRelease = (e: Pick<ReserveRow, 'amount' | 'activity' | 'description'>) =>
+  e.amount < 0 && /releas/i.test(`${e.activity} ${e.description}`);
+
+/** Split a ledger (with running balances) into the balance after the last release and what has happened since. */
+export function buildBreakdown(ledger: LedgerEntry[]): Breakdown {
+  const closing = ledger.length ? ledger[ledger.length - 1].balance : 0;
+  let last = -1;
+  for (let i = ledger.length - 1; i >= 0; i -= 1) {
+    if (isRelease(ledger[i])) {
+      last = i;
+      break;
+    }
+  }
+  const opening = ledger.length ? cents(ledger[0].balance - ledger[0].amount) : 0;
+  if (last === -1) {
+    return { closing, release: null, carried: opening, carriedInvoices: [], carriedUnattributed: opening, since: ledger.filter((e) => e.amount !== 0) };
+  }
+  const at = ledger[last];
+  const released = cents(-ledger.filter((e, i) => i <= last && isRelease(e) && e.batchNo === at.batchNo && e.date === at.date).reduce((s, e) => s + e.amount, 0));
+  const carried = at.balance;
+
+  const byInvoice = new Map<number, InvoiceHold>();
+  for (const e of ledger.slice(0, last + 1)) {
+    if (e.invoiceKey <= 0) continue;
+    const hold = byInvoice.get(e.invoiceKey) ?? { invNo: e.invNo, invoiceKey: e.invoiceKey, broker: e.broker, net: 0, invoiceAmount: e.invoiceAmount };
+    hold.net = cents(hold.net + e.amount);
+    byInvoice.set(e.invoiceKey, hold);
+  }
+  const carriedInvoices = [...byInvoice.values()].filter((h) => h.net > 0.005).sort((a, b) => b.net - a.net);
+  const explained = carriedInvoices.reduce((s, h) => s + h.net, 0);
+  return {
+    closing,
+    release: { date: at.date, released, balanceAfter: carried },
+    carried,
+    carriedInvoices,
+    carriedUnattributed: cents(carried - explained),
+    since: ledger.slice(last + 1).filter((e) => e.amount !== 0),
+  };
+}

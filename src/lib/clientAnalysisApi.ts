@@ -219,6 +219,15 @@ export interface ReserveCause {
   aiRead: boolean;
 }
 
+export interface ReserveBreakdown {
+  closing: number;
+  release: { date: string; released: number; balanceAfter: number } | null;
+  carried: number;
+  carriedUnattributed: number;
+  carriedInvoices: { invNo: string; invoiceKey: number; loadNo: string; broker: string; net: number; invoiceAmount: number }[];
+  since: { date: string; activity: string; description: string; invNo: string; loadNo: string; broker: string; amount: number }[];
+}
+
 export interface ReserveReport {
   from: string;
   to: string;
@@ -232,6 +241,7 @@ export interface ReserveReport {
   moreInvoices: number;
   causes: ReserveCause[];
   movements: number;
+  breakdown: ReserveBreakdown;
   ledger: { date: string; activity: string; invNo: string; broker: string; amount: number; balance: number }[];
 }
 

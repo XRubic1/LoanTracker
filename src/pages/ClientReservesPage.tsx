@@ -3,11 +3,13 @@ import {
   generateReserveReport,
   loadReserves,
   snapshotAnalysis,
+  type ReserveBreakdown,
   type ReserveCause,
   type ReserveClient,
   type ReserveReport,
 } from '@/lib/clientAnalysisApi';
 import { formatMoney, NOTE_CATEGORY_LABEL } from '@/lib/reserveAnalysis';
+import { printReserveBreakdown } from '@/lib/reserveBreakdownReport';
 
 /** Today in New York, where the portal's business day runs. */
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
@@ -67,7 +69,83 @@ function CauseCard({ cause }: { cause: ReserveCause }) {
   );
 }
 
-function ReportView({ report }: { report: ReserveReport }) {
+/** What the current balance is made of: the balance left after the last release, and every movement since. */
+function BreakdownSection({ client, report, b }: { client: string; report: ReserveReport; b: ReserveBreakdown }) {
+  const [more, setMore] = useState(false);
+  const sinceTotal = b.since.reduce((sum, e) => sum + e.amount, 0);
+  return (
+    <div className="space-y-1.5 rounded-lg border border-border px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] font-medium uppercase tracking-widest text-label">Balance breakdown</p>
+        <button
+          type="button"
+          onClick={() => printReserveBreakdown(client, report.to, b)}
+          className="rounded-lg btn-primary px-2.5 py-1 text-xs"
+          title="Opens the print window: choose Save as PDF"
+        >
+          Export PDF
+        </button>
+      </div>
+      <p className="text-sm text-ink tabular-nums">
+        <span className="font-semibold">{formatMoney(b.closing)}</span> now ={' '}
+        <span className="font-medium">{formatMoney(b.carried)}</span> carried{b.release ? ` after the ${short(b.release.date)} release` : ''} +{' '}
+        <span className="font-medium">{formatMoney(sinceTotal)}</span> since
+      </p>
+      {b.since.length === 0 ? (
+        <p className="text-xs text-muted">No movements since the release.</p>
+      ) : (
+        <table className="w-full text-xs tabular-nums">
+          <tbody>
+            {b.since.map((e, i) => (
+              <tr key={i} className="border-t border-border/60">
+                <td className="py-1 pr-2 text-muted">{short(e.date)}</td>
+                <td className="py-1 pr-2 text-ink">
+                  {e.invNo ? `INV ${e.invNo}` : e.activity || e.description || 'Entry'}
+                  {e.loadNo ? <span className="text-muted"> · Load {e.loadNo}</span> : null}
+                </td>
+                <td className="hidden py-1 pr-2 text-muted sm:table-cell">{e.broker}</td>
+                <td className={`py-1 text-right ${e.amount < 0 ? 'text-red' : 'text-ink'}`}>{formatMoney(e.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {(b.carriedInvoices.length > 0 || b.carriedUnattributed !== 0) && (
+        <>
+          <button type="button" onClick={() => setMore((v) => !v)} className="text-xs text-accent underline">
+            {more ? 'Hide' : 'Show'} what the {formatMoney(b.carried)} carried is made of
+          </button>
+          {more && (
+            <table className="w-full text-xs tabular-nums">
+              <tbody>
+                {b.carriedInvoices.map((h) => (
+                  <tr key={h.invoiceKey} className="border-t border-border/60">
+                    <td className="py-1 pr-2 text-ink">
+                      INV {h.invNo}
+                      {h.loadNo ? <span className="text-muted"> · Load {h.loadNo}</span> : null}
+                    </td>
+                    <td className="hidden py-1 pr-2 text-muted sm:table-cell">{h.broker}</td>
+                    <td className="py-1 text-right text-ink">{formatMoney(h.net)}</td>
+                  </tr>
+                ))}
+                {b.carriedUnattributed !== 0 && (
+                  <tr className="border-t border-border/60">
+                    <td colSpan={2} className="py-1 pr-2 text-muted">
+                      Older invoices (before the history read)
+                    </td>
+                    <td className="py-1 text-right text-ink">{formatMoney(b.carriedUnattributed)}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ReportView({ client, report }: { client: string; report: ReserveReport }) {
   const ep = report.episode;
   const aiOff = report.causes.some((c) => c.notes.length > 0 && !c.aiRead);
   return (
@@ -76,6 +154,8 @@ function ReportView({ report }: { report: ReserveReport }) {
         {short(report.from)} – {short(report.to)} · opened {formatMoney(report.opening)} · now{' '}
         <span className={tone(report.closing)}>{formatMoney(report.closing)}</span> · {report.movements} movements
       </p>
+
+      <BreakdownSection client={client} report={report} b={report.breakdown} />
 
       {report.ledgerMatchesPortal === false && report.portalReserve != null && (
         <p className="rounded border border-red/30 bg-red/5 px-2 py-1 text-xs text-red">
@@ -272,7 +352,7 @@ export function ClientReservesPage() {
                 <div className="border-t border-border px-3 py-2">
                   {state.loading && <p className="text-xs text-muted">Reading the last 30 days and the invoice notes from the portal…</p>}
                   {state.error && <p className="text-xs text-red">{state.error}</p>}
-                  {state.report && <ReportView report={state.report} />}
+                  {state.report && <ReportView client={c.label} report={state.report} />}
                 </div>
               )}
             </div>
