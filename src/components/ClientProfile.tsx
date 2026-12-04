@@ -4,12 +4,15 @@ import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
 import { buildAging } from '@/lib/arAging';
+import { costOf } from '@/lib/rateConAi';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
   listAnalysisAccounts,
   loadAnalysis,
   loadBatches,
   loadOpenInvoices,
+  reviewOldInvoices,
+  type AgingReview,
   type AnalysisAccount,
   type OpenInvoice,
   type AnalysisData,
@@ -20,7 +23,7 @@ import { printClientProfile } from '@/lib/clientProfileReport';
 import { getDaysUntilCancellation, isInsuranceCancellationStatus } from '@/lib/clientInsuranceUtils';
 import { formatExpenseFee } from '@/lib/clientUtils';
 import { fatalClients } from '@/lib/motusAutoCheck';
-import { nameKey } from '@/lib/watchList';
+import { nameKey, salesChange } from '@/lib/watchList';
 import {
   fmt,
   fmtDate,
@@ -82,12 +85,98 @@ function AgeBox({ label, part, tone }: { label: string; part: { amount: number; 
   );
 }
 
+/** The AI's findings on the old invoices: three totals, then one tidy row per invoice. */
+function ReviewResults({ review }: { review: AgingReview }) {
+  const problems = review.invoices.filter((i) => i.problem);
+  const openOnProblems = problems.reduce((s, i) => s + i.balance, 0);
+  const named = problems.reduce((s, i) => s + (i.amount ?? 0), 0);
+  const usage = review.usage;
+  const cost = usage ? costOf(usage) : null;
+  return (
+    <div className="border-t border-border">
+      <p className="px-4 py-3 text-sm text-ink">
+        <span className="font-semibold">
+          {problems.length} of {review.invoices.length}
+        </span>{' '}
+        have a problem
+        {problems.length > 0 && (
+          <>
+            {' '}
+            · <span className="font-semibold text-red">{money(openOnProblems)}</span> open on them
+          </>
+        )}
+        {named > 0 && (
+          <>
+            {' '}
+            · <span className="font-semibold text-red">{money(named)}</span> claimed or deducted
+          </>
+        )}
+      </p>
+      <ul>
+        {review.invoices.map((i) => (
+          <li key={i.invoiceKey} className="border-t border-border px-4 py-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="min-w-0 truncate text-sm font-semibold text-ink">
+                {i.invoiceNo} <span className="font-normal text-muted">· {i.broker}</span>
+              </p>
+              <p className="shrink-0 text-sm tabular-nums text-ink">
+                {money(i.balance)} <span className="text-xs text-muted">· {i.days} days</span>
+              </p>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${i.problem ? 'bg-red/15 text-red' : 'bg-border text-muted'}`}>{i.label}</span>
+              {i.amount != null && <span className="text-xs font-semibold tabular-nums text-red">{money(i.amount)}</span>}
+            </div>
+            <p className="mt-1.5 text-sm leading-snug text-muted2">{i.summary}</p>
+            {i.next && <p className="mt-1 text-xs text-muted">Next: {i.next}</p>}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/50 px-4 py-1.5 text-[11px] text-muted">
+        <span>
+          {review.notReviewed > 0 ? `${review.notReviewed} older invoices were not read. ` : ''}
+          {review.aiUnavailable ? 'The AI was not available, so the latest notes are shown as written.' : ''}
+        </span>
+        <span title={usage ? `${usage.model}: ${usage.input.toLocaleString('en-US')} tokens in, ${usage.output.toLocaleString('en-US')} out` : undefined}>
+          {usage
+            ? `AI used: ${(usage.input + usage.output).toLocaleString('en-US')} tokens${cost != null ? ` · about ${cost < 0.01 ? '<0.01' : cost.toFixed(2)}` : ''}`
+            : 'AI not used'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** One line on what the AI found: how many problems and how much money they are about. */
+function reviewSentence(r: AgingReview): string {
+  const problems = r.invoices.filter((i) => i.problem);
+  const amount = problems.reduce((s, i) => s + (i.amount ?? 0), 0);
+  const base = problems.length
+    ? `${problems.length} of ${r.invoices.length} old invoices have a problem${amount > 0 ? `, ${money(amount)} in claims, deductions or disputes named in the notes` : ''}.`
+    : `No problems found in the notes of ${r.invoices.length} old invoices.`;
+  return base + (r.notReviewed > 0 ? ` ${r.notReviewed} older invoices were not read.` : '') + (r.aiUnavailable ? ' The AI was not available, so the latest notes are shown as written.' : '');
+}
+
 /** The aging figures as plain lines for the printed report. */
-function agingLines(a: ReturnType<typeof buildAging>) {
+function agingLines(a: ReturnType<typeof buildAging>, review: AgingReview | null) {
   const row = (label: string, p: { amount: number; count: number; percent: number }) => ({ label, amount: money(p.amount), count: p.count, percent: `${p.percent.toFixed(0)}%` });
   return {
     parts: [row('Up to 45 days', a.current), row('Over 45 days', a.over45), row('Over 60 days', a.over60)],
     oldest: a.oldest.map((i) => ({ invoice: i.invoiceNo, broker: i.broker, open: money(i.balance), age: `${i.days} days` })),
+    review: review
+      ? {
+          note: reviewSentence(review),
+          items: review.invoices.map((i) => ({
+            invoice: i.invoiceNo,
+            broker: i.broker,
+            open: money(i.balance),
+            age: `${i.days} days`,
+            issue: i.label,
+            amount: i.amount != null ? money(i.amount) : '—',
+            summary: i.summary,
+          })),
+        }
+      : undefined,
   };
 }
 
@@ -121,6 +210,11 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   /** Open invoices, read live and a little later than the rest; null until they arrive. */
   const [openInvoices, setOpenInvoices] = useState<OpenInvoice[] | null>(null);
   const [agingError, setAgingError] = useState(false);
+  const [accountId, setAccountId] = useState<number | null>(null);
+  /** The AI's reading of the notes on invoices over 45 days; run on demand because it takes a few seconds. */
+  const [review, setReview] = useState<AgingReview | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -129,6 +223,9 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     setBatches([]);
     setOpenInvoices(null);
     setAgingError(false);
+    setAccountId(null);
+    setReview(null);
+    setReviewError(null);
     (async () => {
       const account = matchAccount(await loadAccounts(), client, name);
       if (!account) {
@@ -140,6 +237,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
       setData(analysis);
       setBatches(b.batches);
       setStatus('ready');
+      setAccountId(account.id);
       loadOpenInvoices(account.id)
         .then((list) => live && setOpenInvoices(list))
         .catch(() => live && setAgingError(true));
@@ -173,7 +271,24 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   }, [data]);
   const months = useMemo(() => [...(data?.months ?? [])].sort((a, b) => b.month.localeCompare(a.month)).slice(0, 4), [data]);
 
+  const checkOld = async () => {
+    if (accountId == null) return;
+    setReviewing(true);
+    setReviewError(null);
+    try {
+      setReview(await reviewOldInvoices(accountId));
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Could not check the old invoices.');
+    } finally {
+      setReviewing(false);
+    }
+  };
+
   const aging = useMemo(() => (openInvoices ? buildAging(openInvoices, today) : null), [openInvoices, today]);
+
+  /** Sales = the dollars in the client's batches; A/R also drops when invoices are paid. */
+  const sales = useMemo(() => salesChange(batches, today), [batches, today]);
+  const salesSub = sales.percent != null ? `${sales.percent < 0 ? '▼' : '▲'} ${Math.abs(sales.percent).toFixed(0)}% vs usual ${money(sales.usual)}` : undefined;
 
   const fatal = motus ? fatalClients(motus.data, facts.insurance).map((f) => f.finding) : [];
   const accidentsChecked = (motus?.data.accidents.checked ?? 0) > 0;
@@ -225,6 +340,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
       alerts,
       kpis: [
         { label: 'A/R now', value: latest ? money(latest.ar_balance) : '—', sub: change30 ? `${change30.amount < 0 ? '▼' : '▲'} ${money(Math.abs(change30.amount))} in 30 days` : undefined },
+        { label: 'Sales, last 30 days', value: batches.length > 0 ? money(sales.last30) : '—', sub: salesSub },
         { label: 'Cash reserve', value: latest ? money(latest.cash_reserves) : '—', sub: latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined },
         { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined },
         { label: 'Loans owed', value: money(facts.loanOwed), sub: `${facts.loans.length} active` },
@@ -255,7 +371,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
         return { amount: fmt(r.amount), deducted: `${r.paidCount}/${r.installments}`, left: money(reserveLeft(r)), next: next ? fmtDate(next) : '—' };
       }),
       fuel: facts.dues.map((d) => ({ payee: d.payee, week: `week of ${fmtDate(d.weekStart)}`, left: fmt(aaaDueRemaining(d)) })),
-      aging: aging && aging.total.count > 0 ? agingLines(aging) : null,
+      aging: aging && aging.total.count > 0 ? agingLines(aging, review) : null,
       batches: batches.length > 0 ? { sentence: pattern.sentence, days: dayDollars(batches, today, 12) } : null,
     });
   };
@@ -320,7 +436,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           )}
 
           {/* Key figures */}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
             <Kpi
               label="A/R now"
               value={latest ? money(latest.ar_balance) : '—'}
@@ -331,6 +447,19 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                   </span>
                 ) : (
                   status === 'loading' ? 'Loading…' : 'No portal data'
+                )
+              }
+            />
+            <Kpi
+              label="Sales, last 30 days"
+              value={batches.length > 0 ? money(sales.last30) : '—'}
+              sub={
+                salesSub ? (
+                  <span className={sales.percent != null && sales.percent < 0 ? 'text-red' : 'text-green'}>{salesSub}</span>
+                ) : status === 'loading' ? (
+                  'Loading…'
+                ) : (
+                  'From batches'
                 )
               }
             />
@@ -363,6 +492,20 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             <div className="grid gap-4 lg:grid-cols-2">
               <Card title="A/R, last 90 days">
                 {arChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
+                {trend && trend.stats.filter((x) => x.label !== 'A/R balance now').length > 0 && (
+                  <table className="mt-2 w-full text-sm tabular-nums">
+                    <tbody>
+                      {trend.stats
+                        .filter((x) => x.label !== 'A/R balance now')
+                        .map((x) => (
+                          <tr key={x.label} className="border-t border-border">
+                            <td className="py-1 text-muted">{x.label}</td>
+                            <td className="py-1 text-right text-ink">{x.value}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                )}
               </Card>
               <Card title="Sales by month">
                 {salesChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: salesChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No sales yet.'}</Empty>}
@@ -398,7 +541,24 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                     <AgeBox label="Over 45 days" part={aging.over45} tone={aging.over45.count > 0 ? 'amber' : 'ink'} />
                     <AgeBox label="Over 60 days" part={aging.over60} tone={aging.over60.count > 0 ? 'red' : 'ink'} />
                   </div>
-                  {aging.oldest.length > 0 && (
+                  {aging.over45.count > 0 && (
+                    <div className="overflow-hidden rounded-xl border border-border">
+                      <div className="flex flex-wrap items-center justify-between gap-3 bg-surface/50 px-4 py-2.5">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-ink">Invoices over 45 days</p>
+                          <p className="text-xs text-muted">
+                            {review ? 'The AI read the notes on each one.' : `${aging.over45.count} open · check them for claims, deductions and disputes.`}
+                          </p>
+                        </div>
+                        <button type="button" onClick={checkOld} disabled={reviewing || accountId == null} className="rounded-lg btn-primary px-3 py-1.5 text-xs disabled:opacity-60">
+                          {reviewing ? 'Reading notes…' : review ? 'Check again' : '✨ Check with AI'}
+                        </button>
+                      </div>
+                      {reviewError && <p className="border-t border-border px-4 py-2 text-xs text-red">{reviewError}</p>}
+                      {review && <ReviewResults review={review} />}
+                    </div>
+                  )}
+                  {aging.oldest.length > 0 && !review && (
                     <table className="w-full text-sm tabular-nums">
                       <thead>
                         <tr className="text-[11px] text-muted">

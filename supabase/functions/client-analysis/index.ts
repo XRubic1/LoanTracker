@@ -7,6 +7,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
+import { buildAgingReview } from './agingReview.ts';
 import { buildReserveReport } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
@@ -610,6 +611,16 @@ Deno.serve(async (req) => {
     if (action === 'reserve_report') {
       const session = await login(account);
       return json({ ok: true, report: await buildReserveReport(session) });
+    }
+
+    // Open invoices over 45 days: the notes on each read by the model, with any claim or deduction and its amount.
+    if (action === 'aging_review') {
+      try {
+        const session = await login(account);
+        return json({ ok: true, review: await buildAgingReview(session, todayEt()) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not check the old invoices.' }, 502);
+      }
     }
 
     // Invoices still open, read live from the portal; the app works out how old they are.

@@ -25,6 +25,8 @@ export interface ProfileReport {
   aging?: {
     parts: { label: string; amount: string; count: number; percent: string }[];
     oldest: { invoice: string; broker: string; open: string; age: string }[];
+    /** What the AI found on the invoices over 45 days; undefined until it has been run. */
+    review?: { note: string; items: { invoice: string; broker: string; open: string; age: string; issue: string; amount: string; summary: string }[] };
   } | null;
 }
 
@@ -72,6 +74,14 @@ export function profileReportHtml(m: ProfileReport): string {
     ? table(['Open A/R', 'Amount', 'Invoices', 'Share'], m.aging.parts.map((p) => [p.label, p.amount, String(p.count), p.percent]), [1, 2, 3]) +
       table(['Oldest open invoice', 'Broker', 'Open', 'Age'], m.aging.oldest.map((o) => [o.invoice, o.broker, o.open, o.age]), [2, 3])
     : '';
+  const review = m.aging?.review
+    ? `<p class="note">${esc(m.aging.review.note)}</p>` +
+      table(
+        ['Invoice', 'Broker', 'Open', 'Age', 'Issue', 'Amount', 'What the notes say'],
+        m.aging.review.items.map((r) => [r.invoice, r.broker, r.open, r.age, r.issue, r.amount, r.summary]),
+        [2]
+      )
+    : '';
   const insurance = m.insurance.length ? `<ul>${m.insurance.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
   const batches = m.batches && m.batches.days.count > 0 ? `<p>${esc(m.batches.sentence)}</p>${batchGrid(m.batches.days)}` : '';
   return `<!DOCTYPE html>
@@ -89,6 +99,7 @@ export function profileReportHtml(m: ProfileReport): string {
   table { border-collapse: collapse; width: 100%; margin: 3px 0 6px; font-variant-numeric: tabular-nums; }
   th, td { padding: 3px 6px; border-bottom: 1px solid #eee; text-align: left; } th { font-size: 11px; color: #6b7280; font-weight: 600; } .r { text-align: right; }
   .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .chart { break-inside: avoid; }
+  .note { color: #6b7280; margin: 3px 0; }
   section { break-inside: avoid; } ul { margin: 3px 0; padding-left: 18px; }
   @media print { body { padding: 0; } @page { margin: 13mm; } }
 </style></head><body>
@@ -98,6 +109,7 @@ ${alerts}
 ${charts ? `<div class="charts">${charts}</div>` : ''}
 ${sales ? section('Sales by month', sales) : ''}
 ${section('Open A/R by age (from invoice date)', aging)}
+${section('Invoices over 45 days: issues found in the notes', review)}
 ${section('Biggest brokers', brokers)}
 ${section('Insurance and accidents', insurance)}
 ${section('Loans', loans)}

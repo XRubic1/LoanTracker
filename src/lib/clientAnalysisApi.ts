@@ -279,6 +279,35 @@ export interface OpenInvoice {
   date: string;
 }
 
+export interface ReviewedInvoice {
+  invoiceKey: number;
+  invoiceNo: string;
+  broker: string;
+  balance: number;
+  date: string;
+  days: number;
+  category: string;
+  label: string;
+  problem: boolean;
+  amount: number | null;
+  summary: string;
+  next: string;
+}
+
+export interface AgingReview {
+  asOf: string;
+  invoices: ReviewedInvoice[];
+  notReviewed: number;
+  aiUnavailable: boolean;
+  usage: { model: string; input: number; output: number } | null;
+}
+
+/** The invoices over 45 days with their notes read by the model: claims, deductions and the amounts. Takes a few seconds. */
+export async function reviewOldInvoices(accountId: number): Promise<AgingReview> {
+  const raw = await call<{ ok: true; review: AgingReview }>({ action: 'aging_review', accountId });
+  return raw.review;
+}
+
 /** Invoices still open in the portal, read live. */
 export async function loadOpenInvoices(accountId: number): Promise<OpenInvoice[]> {
   const raw = await call<{ ok: true; invoices: OpenInvoice[] }>({ action: 'open_invoices', accountId });
