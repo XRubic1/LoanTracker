@@ -120,6 +120,7 @@ function ReviewResults({ review, openInvoices }: { review: AgingReview; openInvo
               <th className="px-4 py-1.5 text-left font-medium">Invoice</th>
               <th className="px-2 py-1.5 text-left font-medium">Broker</th>
               <th className="px-2 py-1.5 text-left font-medium">Issue</th>
+              <th className="px-2 py-1.5 text-left font-medium" title="The date the broker said it will pay, from the notes">Pay date</th>
               <th className="px-2 py-1.5 text-right font-medium">At issue</th>
               <th className="px-2 py-1.5 text-right font-medium" title="Everything this client has open with that broker, shown when there is a claim">Broker open</th>
               <th className="px-2 py-1.5 text-right font-medium">Open</th>
@@ -134,6 +135,14 @@ function ReviewResults({ review, openInvoices }: { review: AgingReview; openInvo
                 <td className="max-w-[170px] truncate px-2 py-1 text-muted" title={i.broker}>{i.broker}</td>
                 <td className="whitespace-nowrap px-2 py-1">
                   <span className={`rounded px-1.5 py-px text-[11px] font-medium ${i.problem ? 'bg-red/15 text-red' : 'bg-border text-muted'}`}>{i.label}</span>
+                </td>
+                <td className="whitespace-nowrap px-2 py-1 text-xs">
+                  {i.payDate ? (
+                    <span className={i.payDate < review.asOf ? 'font-medium text-red' : 'font-medium text-ink'} title={i.payDate < review.asOf ? 'The promised date has passed' : 'The broker said it will pay on this date'}>
+                      {i.payDate.slice(5, 7)}/{i.payDate.slice(8, 10)}
+                      {i.payDate < review.asOf ? ' (passed)' : ''}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-2 py-1 text-right font-medium text-red">{i.amount != null ? money(i.amount) : ''}</td>
                 <td className="px-2 py-1 text-right text-ink" title={i.category === 'claim' ? `${withBroker.get(i.broker.trim().toUpperCase())?.count ?? 0} open invoices with this broker` : undefined}>
@@ -191,6 +200,7 @@ function agingLines(a: ReturnType<typeof buildAging>, review: AgingReview | null
             age: `${i.days} days`,
             issue: i.label,
             amount: i.amount != null ? money(i.amount) : '—',
+            payDate: i.payDate ? `${i.payDate.slice(5, 7)}/${i.payDate.slice(8, 10)}${i.payDate < review.asOf ? ' (passed)' : ''}` : '',
             brokerOpen: i.category === 'claim' && brokers.has(i.broker.trim().toUpperCase()) ? money(brokers.get(i.broker.trim().toUpperCase())!.amount) : '',
             summary: i.summary,
           })),
@@ -359,12 +369,12 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
       alerts,
       kpis: [
         { label: 'A/R now', value: latest ? money(latest.ar_balance) : '—', sub: change30 ? `${change30.amount < 0 ? '▼' : '▲'} ${money(Math.abs(change30.amount))} in 30 days` : undefined },
-        { label: 'Sales, last 30 days', value: batches.length > 0 ? money(sales.last30) : '—', sub: salesSub },
-        { label: 'Cash reserve', value: latest ? money(latest.cash_reserves) : '—', sub: latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined },
-        { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined },
+        { label: 'Sales, last 30 days', value: batches.length > 0 ? money(sales.last30) : '—', sub: salesSub, tone: sales.percent != null && sales.percent < 0 ? 'red' : undefined },
+        { label: 'Cash reserve', value: latest ? money(latest.cash_reserves) : '—', sub: latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined, tone: latest && latest.cash_reserves < 0 ? 'red' : undefined },
+        { label: 'Credit used', value: creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—', sub: latest && latest.credit_limit > 0 ? `${money(latest.total_loan)} of ${money(latest.credit_limit)}` : undefined, tone: creditUsed != null && creditUsed >= 95 ? 'red' : undefined },
         { label: 'Loans owed', value: money(facts.loanOwed), sub: `${facts.loans.length} active` },
         { label: 'Fuel / AAA owed', value: money(facts.fuelOwed), sub: `${facts.dues.length} open` },
-        { label: 'Last batch', value: daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`, sub: pattern.total ? pattern.daysLabel : undefined },
+        { label: 'Last batch', value: daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`, sub: pattern.total ? pattern.daysLabel : undefined, tone: daysSinceBatch != null && daysSinceBatch >= 7 ? 'red' : undefined },
       ],
       charts: printCharts.filter((c) => c.title.startsWith('A/R balance, last') || c.title === 'Sales by month'),
       salesMonths: months.map((m) => ({

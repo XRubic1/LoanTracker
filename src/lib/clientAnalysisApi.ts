@@ -294,6 +294,8 @@ export interface ReviewedInvoice {
   label: string;
   problem: boolean;
   amount: number | null;
+  /** The date the broker said it will pay (YYYY-MM-DD), when the notes give one. */
+  payDate: string | null;
   summary: string;
   next: string;
 }
