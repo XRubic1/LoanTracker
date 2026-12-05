@@ -38,6 +38,7 @@ import {
   normalizePortalUrl,
   portalLogin,
   processBatch,
+  listBatchesOn,
   listCarrierBrokers,
   searchBrokers,
   searchInvoices,
@@ -362,6 +363,7 @@ Deno.serve(async (req) => {
       action === 'revised_process' ||
       action === 'revised_upload' ||
       action === 'batch_find' ||
+      action === 'day_batches' ||
       action === 'batch_invoice_package' ||
       action === 'batch_download_log' ||
       action === 'invoice_upload_prepare' ||
@@ -800,6 +802,30 @@ Deno.serve(async (req) => {
           await logRevised(`Process failed`, names, message, 'failed');
           return json({ error: message }, 502);
         }
+      }
+
+      // The day's purchased batches. Only a PROCESSED batch's invoices are listed: the others are not bought yet.
+      if (action === 'day_batches') {
+        const day = String(body.date ?? '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: 'Choose a date.' }, 400);
+        const batches = await listBatchesOn(session, day);
+        // Batches the app already checked: their invoices are not listed again.
+        const skip = new Set(Array.isArray(body.skip) ? (body.skip as unknown[]).map(Number) : []);
+        const out = [];
+        for (const b of batches) {
+          const processed = b.status.toUpperCase() === 'PROCESSED';
+          const invoices = processed && !skip.has(b.batchNo) ? await listBatchInvoices(session, b.transKey) : [];
+          out.push({
+            trans_key: b.transKey,
+            batch_no: b.batchNo,
+            post_date: b.postDate,
+            check_amount: b.checkAmount,
+            status: b.status,
+            invoice_count: b.invoiceCount,
+            invoices: invoices.map((i) => ({ invoice_key: i.invoiceKey, invoice_no: i.invoiceNo, customer: i.customer, amount: i.amount })),
+          });
+        }
+        return json({ batches: out });
       }
 
       if (action === 'batch_find') {

@@ -1,0 +1,220 @@
+import { describe, expect, it } from 'vitest';
+import type { BrokerCheck } from '@/lib/brokerKnowledge';
+import {
+  batchKey,
+  businessDay,
+  DEFAULT_WINDOW,
+  inWindow,
+  judgeBatch,
+  judgeInvoice,
+  nextRun,
+  runDay,
+  skopje,
+  slotStart,
+  type BatchResult,
+  type DayBatch,
+  type InvoiceOutcome,
+  type MonitorSteps,
+} from '@/lib/batchMonitor';
+
+// Macedonia is UTC+1 in winter and UTC+2 in summer.
+const winter = (time: string) => new Date(`2026-12-10T${time}:00+01:00`);
+const summer = (time: string) => new Date(`2026-07-10T${time}:00+02:00`);
+
+describe('Macedonia time and the window', () => {
+  it('reads the clock in Macedonia, summer and winter', () => {
+    expect(skopje(new Date('2026-12-10T16:00:00Z'))).toEqual({ date: '2026-12-10', minutes: 17 * 60 });
+    expect(skopje(new Date('2026-07-10T15:00:00Z'))).toEqual({ date: '2026-07-10', minutes: 17 * 60 });
+    // Just after midnight in Macedonia is still the evening before in UTC.
+    expect(skopje(new Date('2026-12-10T23:30:00Z')).date).toBe('2026-12-11');
+  });
+
+  it('runs from 17:00 to 12:00 the next day, ends included, and not in between', () => {
+    for (const time of ['17:00', '17:30', '23:30', '00:00', '08:00', '12:00']) expect(inWindow(winter(time)), time).toBe(true);
+    for (const time of ['12:30', '14:00', '16:59']) expect(inWindow(winter(time)), time).toBe(false);
+    expect(inWindow(summer('18:00'))).toBe(true);
+    expect(inWindow(summer('13:00'))).toBe(false);
+  });
+
+  it('works for a window inside one day too', () => {
+    const day = { start: '09:00', end: '17:00' };
+    expect(inWindow(winter('09:00'), day)).toBe(true);
+    expect(inWindow(winter('17:30'), day)).toBe(false);
+    expect(inWindow(winter('03:00'), day)).toBe(false);
+  });
+
+  it('counts the morning after as the day the window began', () => {
+    expect(businessDay(winter('18:00'))).toBe('2026-12-10');
+    expect(businessDay(winter('00:30'))).toBe('2026-12-09');
+    expect(businessDay(winter('11:59'))).toBe('2026-12-09');
+    // Between the end and the next start, the day that is about to begin.
+    expect(businessDay(winter('14:00'))).toBe('2026-12-10');
+    expect(businessDay(winter('09:00'), { start: '09:00', end: '17:00' })).toBe('2026-12-10');
+  });
+
+  it('gives every computer the same 30-minute slot', () => {
+    expect(slotStart(new Date('2026-12-10T16:07:31Z'))).toBe('2026-12-10T16:00:00.000Z');
+    expect(slotStart(new Date('2026-12-10T16:29:59Z'))).toBe('2026-12-10T16:00:00.000Z');
+    expect(slotStart(new Date('2026-12-10T16:30:00Z'))).toBe('2026-12-10T16:30:00.000Z');
+  });
+
+  it('finds the next run, inside the window or at its start', () => {
+    expect(nextRun(winter('17:10'))?.toISOString()).toBe(winter('17:30').toISOString());
+    expect(nextRun(winter('12:00'))?.toISOString()).toBe(winter('17:00').toISOString());
+    expect(nextRun(winter('13:20'))?.toISOString()).toBe(winter('17:00').toISOString());
+    expect(nextRun(winter('11:45'))?.toISOString()).toBe(winter('12:00').toISOString());
+    expect(DEFAULT_WINDOW).toEqual({ start: '17:00', end: '12:00' });
+  });
+});
+
+const check = (status: BrokerCheck['status'], problems: string[] = [], trusted: string[] = [], domains: string[] = []): BrokerCheck =>
+  ({ brokerKey: 'acme', status, problems, trusted, domains: domains.map((domain) => ({ domain, status: 'unverified' })), wrongBroker: [] }) as unknown as BrokerCheck;
+
+describe('judging an invoice', () => {
+  const judge = (c: BrokerCheck | null, documents: 'read' | 'no_rate_con' | 'scan' | 'failed' = 'read') =>
+    judgeInvoice({ invoiceNo: '4600', brokerName: ' Acme Freight ', documents, check: c });
+
+  it('passes a verified broker', () => {
+    expect(judge(check('verified'))).toMatchObject({ level: 'ok', compared: true, broker: 'Acme Freight' });
+  });
+
+  it('makes a mismatch an error, with the reason', () => {
+    expect(judge(check('missing', ['Email domain: acme.com is not on the RC']))).toMatchObject({
+      level: 'error',
+      message: 'Email domain: acme.com is not on the RC',
+    });
+    expect(judge(check('suspect', ['Wrong broker? The rate con shows afn.com, which belongs to AFN LOGISTICS']))).toMatchObject({ level: 'error' });
+    expect(judge(check('missing')).message).toContain('does not show');
+  });
+
+  it('makes a broker with no approved domain a warning that says so', () => {
+    const out = judge(check('unverified', [], [], ['other.example']));
+    expect(out).toMatchObject({ level: 'warning', compared: true });
+    expect(out.message).toBe('Broker not set up: no approved email domain for Acme Freight; the RC shows other.example');
+    expect(judge(check('doubtful')).level).toBe('warning');
+  });
+
+  it('only warns when there was nothing to compare', () => {
+    for (const documents of ['scan', 'failed', 'no_rate_con'] as const) {
+      expect(judge(null, documents), documents).toMatchObject({ level: 'warning', compared: false });
+    }
+  });
+
+  it('judges a batch by its worst invoice', () => {
+    const o = (level: InvoiceOutcome['level']): InvoiceOutcome => ({ invoiceNo: '1', broker: 'A', level, message: '', compared: true });
+    expect(judgeBatch([o('ok'), o('ok')])).toBe('ok');
+    expect(judgeBatch([o('ok'), o('warning')])).toBe('warning');
+    expect(judgeBatch([o('warning'), o('error'), o('ok')])).toBe('error');
+    expect(judgeBatch([])).toBe('ok');
+  });
+});
+
+const batch = (no: number, status: string, invoices = 2): DayBatch => ({
+  trans_key: no * 10,
+  batch_no: no,
+  status,
+  check_amount: 3000,
+  invoice_count: invoices,
+  invoices: Array.from({ length: invoices }, (_, i) => ({ invoice_key: no * 100 + i, invoice_no: `${no}-${i}`, customer: 'Acme Freight', amount: 1500 })),
+});
+
+function fake(days: Record<number, DayBatch[]>, bad: Record<number, InvoiceOutcome['level']> = {}) {
+  const saved: BatchResult[] = [];
+  const asked: string[] = [];
+  const steps: MonitorSteps = {
+    batches: async (account, day) => {
+      asked.push(`${account.label}@${day}`);
+      if (!(account.id in days)) throw new Error('Portal login failed');
+      return days[account.id];
+    },
+    checkBatch: async (_account, b) => {
+      if (b.batch_no === 666) throw new Error('Could not read it');
+      return b.invoices.map((i) => ({ invoiceNo: i.invoice_no, broker: i.customer, level: bad[b.batch_no] ?? 'ok', message: bad[b.batch_no] ? 'Email domain: a.com is not on the RC' : '', compared: true }));
+    },
+    save: async (r) => void saved.push(r),
+  };
+  return { steps, saved, asked };
+}
+
+const accounts = [
+  { id: 1, label: 'Blue Road' },
+  { id: 2, label: 'Green Line' },
+  { id: 3, label: 'Down Carrier' },
+];
+const base = { recheck: false, stopped: () => false };
+
+describe('running a day', () => {
+  it('checks only processed batches of every carrier and says which are waiting', async () => {
+    const { steps, saved } = fake({ 1: [batch(10, 'PROCESSED'), batch(11, 'Pending')], 2: [batch(20, 'processed')], 3: [] });
+    const waiting: number[] = [];
+    const summary = await runDay(accounts, '2026-12-10', steps, { ...base, checked: new Set(), onWaiting: (_a, b) => waiting.push(b.batch_no) });
+    expect(summary).toMatchObject({ carriers: 3, checked: 2, waiting: 1, alreadyChecked: 0, failed: 0 });
+    expect(saved.map((r) => r.batchNo)).toEqual([10, 20]);
+    expect(waiting).toEqual([11]);
+  });
+
+  it('shows an error for a batch with a mismatch and keeps what is wrong', async () => {
+    const { steps, saved } = fake({ 1: [batch(10, 'PROCESSED', 3)], 2: [], 3: [] }, { 10: 'error' });
+    await runDay(accounts, '2026-12-10', steps, { ...base, checked: new Set() });
+    expect(saved[0]).toMatchObject({ status: 'error', invoices: 3, compared: 3, accountLabel: 'Blue Road', day: '2026-12-10', checkAmount: 3000 });
+    expect(saved[0].problems).toHaveLength(3);
+  });
+
+  it('leaves checked batches alone, unless asked to check them again', async () => {
+    const world = () => fake({ 1: [batch(10, 'PROCESSED')], 2: [], 3: [] });
+    const checked = new Set([batchKey(1, 10)]);
+    const a = world();
+    expect(await runDay(accounts, '2026-12-10', a.steps, { ...base, checked })).toMatchObject({ checked: 0, alreadyChecked: 1 });
+    expect(a.saved).toHaveLength(0);
+    const b = world();
+    expect(await runDay(accounts, '2026-12-10', b.steps, { ...base, checked, recheck: true })).toMatchObject({ checked: 1, alreadyChecked: 0 });
+  });
+
+  it('carries on after a carrier or a batch fails', async () => {
+    const { steps, saved } = fake({ 1: [batch(666, 'PROCESSED'), batch(10, 'PROCESSED')], 2: [batch(20, 'PROCESSED')] });
+    const failures: string[] = [];
+    const summary = await runDay(accounts, '2026-12-10', steps, { ...base, checked: new Set(), onFailure: (a, m, no) => failures.push(`${a.label}${no ? ` #${no}` : ''}: ${m}`) });
+    expect(summary).toMatchObject({ checked: 2, failed: 2 });
+    expect(failures).toEqual(['Blue Road #666: Could not read it', 'Down Carrier: Portal login failed']);
+    expect(saved.map((r) => r.batchNo)).toEqual([10, 20]);
+  });
+
+  it('stops when asked, keeping what was done', async () => {
+    const { steps, saved } = fake({ 1: [batch(10, 'PROCESSED'), batch(11, 'PROCESSED')], 2: [batch(20, 'PROCESSED')], 3: [] });
+    const stopped = () => saved.length >= 1;
+    await runDay(accounts, '2026-12-10', steps, { ...base, checked: new Set(), stopped });
+    expect(saved).toHaveLength(1);
+  });
+});
+
+describe('batches already checked', () => {
+  it('are named to the portal so their invoices are not listed again, unless everything is being checked again', async () => {
+    const asked: number[][] = [];
+    const steps: MonitorSteps = {
+      batches: async (_account, _day, skip) => {
+        asked.push(skip);
+        return [];
+      },
+      checkBatch: async () => [],
+      save: async () => {},
+    };
+    const checked = new Set([batchKey(1, 10), batchKey(1, 11), batchKey(2, 20)]);
+    await runDay(accounts.slice(0, 2), '2026-12-10', steps, { ...base, checked });
+    await runDay(accounts.slice(0, 1), '2026-12-10', steps, { ...base, checked, recheck: true });
+    expect(asked).toEqual([[10, 11], [20], []]);
+  });
+
+  it('a batch that was only partly read is never saved as checked', async () => {
+    const saved: BatchResult[] = [];
+    const steps: MonitorSteps = {
+      batches: async () => [batch(10, 'PROCESSED', 3)],
+      checkBatch: async () => {
+        throw new Error('Stopped before every invoice was read');
+      },
+      save: async (r) => void saved.push(r),
+    };
+    const summary = await runDay(accounts.slice(0, 1), '2026-12-10', steps, { ...base, checked: new Set() });
+    expect(saved).toEqual([]);
+    expect(summary.failed).toBe(1);
+  });
+});

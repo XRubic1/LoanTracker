@@ -1,5 +1,6 @@
 import { getSupabase } from '@/lib/supabase';
 import { createDocumentCache, type DocumentQuery, type DocumentRef, type ListedDocument } from './documentCache';
+import type { DayBatch } from './batchMonitor';
 import { fetchFromRelay } from './fileRelay';
 import { fetchMergedPdf, MERGED_NOTE } from './portalDocuments';
 import { sendToRelay } from './relayUpload';
@@ -317,6 +318,10 @@ export const lookupBroker = (input: { accountId: number; invoice: PortalInvoice 
     invoiceKey: input.invoice.invoiceKey,
     invoiceNo: input.invoice.invoiceNo,
   });
+
+/** The batches a carrier had purchased on one day (YYYY-MM-DD), with the invoices of the PROCESSED ones. */
+export const fetchDayBatches = async (accountId: number, date: string, skip: number[] = []) =>
+  (await call<{ batches: DayBatch[] }>({ action: 'day_batches', accountId, date, skip })).batches;
 
 export const findPortalBatch = (input: { accountId: number; batchNo: string }) =>
   call<{ batch: PortalPurchaseBatch; invoices: PortalBatchInvoiceRow[] }>({ action: 'batch_find', ...input });

@@ -587,6 +587,31 @@ export async function findBatch(session: PortalSession, batchNo: number): Promis
   return null;
 }
 
+/**
+ * The batches purchased on one day (YYYY-MM-DD, the portal's own posting date), each with its status. The portal is
+ * asked for the day before and after as well and the answer is cut to the day, so it does not matter whether its
+ * date range includes the ends.
+ */
+export async function listBatchesOn(session: PortalSession, isoDate: string): Promise<PortalBatchSummary[]> {
+  const day = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(day) || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) throw new Error('That is not a date.');
+  const DAY = 24 * 60 * 60 * 1000;
+  const found = new Map<number, PortalBatchSummary>();
+  for (const hit of await scheduleRows(session, usDate(new Date(day - DAY)), usDate(new Date(day + DAY)))) {
+    const transKey = Number(hit.TransKey);
+    if (!Number.isFinite(transKey) || portalDate(hit.PostDate) !== isoDate) continue;
+    found.set(transKey, {
+      transKey,
+      batchNo: Number(hit.BatchNo),
+      postDate: isoDate,
+      checkAmount: Number(hit.CheckAmt ?? 0),
+      status: String(hit.TransStatus ?? '').trim(),
+      invoiceCount: Number(hit.NumberOfInvoices ?? 0),
+    });
+  }
+  return [...found.values()].sort((a, b) => a.batchNo - b.batchNo);
+}
+
 /** Every purchased batch posted in the last `days` days, read in 90-day windows so no list reaches the portal's 1000-row cap. */
 export async function listRecentBatches(session: PortalSession, days: number): Promise<PortalBatchSummary[]> {
   const DAY = 24 * 60 * 60 * 1000;

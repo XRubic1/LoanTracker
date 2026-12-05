@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Badge } from '@/components/Badge';
 import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { AutoLearnPanel } from '@/components/AutoLearnPanel';
+import { BatchMonitorPanel } from '@/components/BatchMonitorPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { IgnoredDomainsPanel } from '@/components/IgnoredDomainsPanel';
@@ -71,6 +72,7 @@ const TABS = [
   ['history', 'Historical check'],
   ['auto', 'Auto-learn'],
   ['profile', 'Rate con profile'],
+  ['daily', 'Daily check'],
   ['brokers', 'Brokers'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
@@ -857,6 +859,16 @@ export function BatchesPage() {
           )}
         </div>
       )}
+      {/* Always mounted, so the automatic check runs whenever this page is open, whichever tab is showing. */}
+      <div hidden={tab !== 'daily'}>
+        {accounts?.length ? (
+          <BatchMonitorPanel accounts={accounts} rules={rules} facts={facts} invoiceLengths={invoiceLengths} visible={tab === 'daily'} />
+        ) : tab === 'daily' ? (
+          <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
+            {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}
+          </p>
+        ) : null}
+      </div>
       {tab === 'profile' && (
         <RateConProfilePanel
           facts={facts}

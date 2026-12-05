@@ -132,3 +132,29 @@ describe('listCarrierBrokers', () => {
     expect(asked).toHaveLength(1);
   });
 });
+
+describe('listBatchesOn', () => {
+  it('lists the batches posted on the day, with their status, whether or not the range includes its ends', async () => {
+    const { listBatchesOn } = await import('../../supabase/functions/_shared/truPortal');
+    const asked: Record<string, unknown>[] = [];
+    const batch = (no: number, isoDate: string, status: string) => ({
+      TransKey: no * 10,
+      BatchNo: no,
+      PostDate: `/Date(${Date.parse(`${isoDate}T05:00:00Z`)})/`,
+      CheckAmt: 3000,
+      TransStatus: status,
+      NumberOfInvoices: 2,
+    });
+    vi.stubGlobal('fetch', async (input: string) => {
+      asked.push(JSON.parse(new URL(input).searchParams.get('data') ?? '{}'));
+      return Response.json([batch(3, '2026-12-10', 'PROCESSED'), batch(1, '2026-12-09', 'PROCESSED'), batch(2, '2026-12-10', ' PENDING '), batch(4, '2026-12-11', 'PROCESSED')]);
+    });
+    const found = await listBatchesOn(session, '2026-12-10');
+    expect(asked[0]).toMatchObject({ DateFrom: '12/09/2026', DateTo: '12/11/2026', callmode: 'SCHEDULE' });
+    expect(found.map((b) => [b.batchNo, b.status])).toEqual([
+      [2, 'PENDING'],
+      [3, 'PROCESSED'],
+    ]);
+    await expect(listBatchesOn(session, 'tomorrow')).rejects.toThrow('not a date');
+  });
+});
