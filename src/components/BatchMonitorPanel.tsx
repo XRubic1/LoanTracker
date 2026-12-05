@@ -22,6 +22,7 @@ import {
   type DayBatch,
   type InvoiceOutcome,
   type MonitorAccount,
+  withReread,
 } from '@/lib/batchMonitor';
 import { BATCH_MONITOR_SQL_FILE, claimSlot, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, type BrokerFact } from '@/lib/brokerKnowledge';
@@ -108,8 +109,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -125,7 +126,13 @@ export function BatchMonitorPanel({
 
   /** Check one processed batch: every invoice's rate con domains against the system's. */
   const checkBatch = useCallback(
-    async (account: MonitorAccount, batch: DayBatch, known: Record<string, SystemDomains>): Promise<InvoiceOutcome[]> => {
+    async (
+      account: MonitorAccount,
+      batch: Pick<DayBatch, 'invoices'>,
+      known: Record<string, SystemDomains>,
+      /** Read scans whatever the checkbox says. */
+      forceOcr?: boolean
+    ): Promise<InvoiceOutcome[]> => {
       await pullSystemDomains(batch.invoices, known, {
         lookup: portalLookup(account.id),
         save: saveSystemDomains,
@@ -140,7 +147,7 @@ export function BatchMonitorPanel({
         while (next < batch.invoices.length && !stop.current) {
           const index = next++;
           const row = batch.invoices[index];
-          const reading = latest.current.ocr;
+          const reading = forceOcr ?? latest.current.ocr;
           const { result, viaSupabase } = await readInvoiceFiles(
             account.id,
             { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
@@ -247,6 +254,55 @@ export function BatchMonitorPanel({
     [accounts, checkBatch, refresh]
   );
 
+  /**
+   * Read again only the invoices of these batches that were flagged "to look at" (a scan, no rate con found, a broker
+   * not set up yet), with scans read. Everything else in the batch keeps its result.
+   */
+  const reread = useCallback(
+    async (targets: BatchResult[]) => {
+      if (busy.current || targets.length === 0) return;
+      busy.current = true;
+      stop.current = false;
+      const day = latest.current.viewDay;
+      setError(null);
+      setFailures([]);
+      setRunning({ mode: 'manual', day, carrier: '', index: 0, total: targets.length });
+      try {
+        let known: Record<string, SystemDomains> = {};
+        try {
+          known = await loadSystemDomains();
+        } catch {
+          // Without the saved portal domains only the confirmed ones are used.
+        }
+        for (const [index, target] of targets.entries()) {
+          if (stop.current) break;
+          setRunning({ mode: 'manual', day, carrier: target.accountLabel, index, total: targets.length });
+          const flagged = new Set(target.problems.filter((p) => p.level === 'warning').map((p) => p.invoiceNo));
+          if (flagged.size === 0) continue;
+          try {
+            // Only this batch's invoices are listed: the carrier's other batches are named so they are skipped.
+            const others = latest.current.results.filter((r) => r.accountId === target.accountId && r.batchNo !== target.batchNo).map((r) => r.batchNo);
+            const batch = (await fetchDayBatches(target.accountId, day, others)).find((b) => b.batch_no === target.batchNo);
+            if (!batch) throw new Error('The batch is no longer in the portal list');
+            const rows = batch.invoices.filter((i) => flagged.has(i.invoice_no));
+            const fresh = await checkBatch({ id: target.accountId, label: target.accountLabel }, { invoices: rows }, known, true);
+            const updated = withReread(target, flagged, fresh);
+            await saveResult(updated);
+            setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
+          } catch (err) {
+            setFailures((list) => [...list, { carrier: target.accountLabel, batchNo: target.batchNo, message: err instanceof Error ? err.message : 'Something went wrong' }]);
+          }
+        }
+        await refresh(day);
+      } finally {
+        void stopOcr();
+        busy.current = false;
+        setRunning(null);
+      }
+    },
+    [checkBatch, refresh]
+  );
+
   // The clock: every few seconds, and inside the window a run is started once per 30-minute slot.
   useEffect(() => {
     const tick = async () => {
@@ -318,6 +374,8 @@ export function BatchMonitorPanel({
     }
     return [...groups].sort(([a], [b]) => a.localeCompare(b));
   }, [results]);
+  /** Batches with an invoice marked to look at. */
+  const toLookAt = useMemo(() => results.filter((r) => r.problems.some((p) => p.level === 'warning')), [results]);
   const toggle = (key: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -474,6 +532,17 @@ export function BatchMonitorPanel({
           <span className={counts.warning ? 'text-yellow' : 'text-muted'}>{counts.warning} to look at</span>
           <span className="text-muted"> · {counts.ok} all right</span>
           {waiting.length > 0 && <span className="text-muted"> · {waiting.length} not processed yet</span>}
+          {toLookAt.length > 0 && (
+            <button
+              type="button"
+              disabled={Boolean(running)}
+              className="ml-3 text-accent underline disabled:opacity-50"
+              title="Reads only the invoices marked to look at, with scans read, and leaves every other invoice as it is"
+              onClick={() => void reread(toLookAt)}
+            >
+              Read the {toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning').length, 0)} flagged invoices again, with scans
+            </button>
+          )}
         </p>
         {byCarrier.length === 0 ? (
           <p className="px-4 py-6 text-center text-sm text-muted">
@@ -499,6 +568,11 @@ export function BatchMonitorPanel({
                         {b.status === 'warning' && <Badge variant="due">Look at it</Badge>}
                         {b.status === 'ok' && <Badge variant="ok">Matches</Badge>}
                         {b.checkedAt && <span className="text-muted">checked {clock(new Date(b.checkedAt))}</span>}
+                        {b.problems.some((p) => p.level === 'warning') && (
+                          <button type="button" disabled={Boolean(running)} className="text-accent underline disabled:opacity-50" onClick={() => void reread([b])}>
+                            Read flagged again, with scans
+                          </button>
+                        )}
                       </div>
                       {shown.length > 0 && (
                         <ul className="mt-1 space-y-0.5 pl-5">

@@ -218,3 +218,41 @@ describe('batches already checked', () => {
     expect(summary.failed).toBe(1);
   });
 });
+
+describe('reading flagged invoices again', () => {
+  const out = (invoiceNo: string, level: InvoiceOutcome['level'], compared: boolean, message = 'x'): InvoiceOutcome => ({ invoiceNo, broker: 'Acme', level, message, compared });
+  const target: BatchResult = {
+    accountId: 1,
+    accountLabel: 'Blue Road',
+    batchNo: 10,
+    transKey: 100,
+    day: '2026-12-10',
+    status: 'error',
+    invoices: 5,
+    compared: 2,
+    checkAmount: 3000,
+    problems: [out('1', 'error', true), out('2', 'warning', false), out('3', 'warning', true), out('4', 'warning', false)],
+  };
+
+  it('replaces only the invoices read again and judges the batch from everything left', () => {
+    const fresh = [out('2', 'ok', true, ''), out('3', 'warning', true), out('4', 'ok', true, '')];
+    const result = withReread(target, new Set(['2', '3', '4']), fresh);
+    expect(result.problems.map((p) => p.invoiceNo)).toEqual(['1', '3']);
+    // 2 compared before; invoice 3 was compared already, 2 and 4 now are as well.
+    expect(result.compared).toBe(2 - 1 + 3);
+    expect(result.status).toBe('error');
+    expect(result.invoices).toBe(5);
+  });
+
+  it('turns a batch all right once nothing is left to look at', () => {
+    const only = { ...target, status: 'warning' as const, problems: [out('2', 'warning', false)] };
+    expect(withReread(only, new Set(['2']), [out('2', 'ok', true, '')])).toMatchObject({ status: 'ok', problems: [], compared: 3 });
+  });
+
+  it('can turn a warning into an error when the scan shows a different broker', () => {
+    const only = { ...target, status: 'warning' as const, problems: [out('2', 'warning', false)] };
+    const result = withReread(only, new Set(['2']), [out('2', 'error', true, 'Email domain: a.com is not on the RC')]);
+    expect(result.status).toBe('error');
+    expect(result.problems[0]).toMatchObject({ invoiceNo: '2', level: 'error' });
+  });
+});

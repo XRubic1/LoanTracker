@@ -142,6 +142,24 @@ export interface BatchResult {
   checkedAt?: string;
 }
 
+/**
+ * A batch's result once some of its invoices were read again. Those invoices' old entries are replaced by what the
+ * second reading found; every other invoice keeps what it had, and the batch is judged again from that.
+ */
+export function withReread(target: BatchResult, rechecked: Set<string>, fresh: InvoiceOutcome[]): BatchResult {
+  const rank = (o: InvoiceOutcome) => (o.level === 'error' ? 0 : 1);
+  const problems = [...target.problems.filter((p) => !rechecked.has(p.invoiceNo)), ...fresh.filter((o) => o.level !== 'ok')]
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, MOST_PROBLEMS);
+  const before = target.problems.filter((p) => rechecked.has(p.invoiceNo) && p.compared).length;
+  return {
+    ...target,
+    problems,
+    status: judgeBatch(problems),
+    compared: target.compared - before + fresh.filter((o) => o.compared).length,
+  };
+}
+
 // ---- the run ----
 
 export interface DayBatch {
