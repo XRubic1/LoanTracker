@@ -118,6 +118,23 @@ export function BatchMonitorPanel({
   const [picked, setPicked] = useState<number[]>([]);
   const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
+  /** What is being read right now, so the screen can say which batch, which invoice and which step. */
+  interface Activity {
+    carrier: string;
+    batchNo: number;
+    total: number;
+    done: number;
+    phase: string;
+    active: Record<string, string>;
+    log: string[];
+  }
+  const [activity, setActivity] = useState<Activity | null>(null);
+  const act = useRef<Activity | null>(null);
+  const show = (change: (a: Activity) => void) => {
+    if (!act.current) return;
+    change(act.current);
+    setActivity({ ...act.current, active: { ...act.current.active }, log: [...act.current.log] });
+  };
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
@@ -170,6 +187,8 @@ export function BatchMonitorPanel({
       /** Add the pages' wording to the rate con profile. Off when the same invoices are read again, so they are not counted twice. */
       learnWording = true
     ): Promise<InvoiceOutcome[]> => {
+      act.current = { carrier: account.label, batchNo: batch.batch_no, total: batch.invoices.length, done: 0, phase: 'Looking up the brokers in the portal', active: {}, log: act.current?.log ?? [] };
+      show(() => {});
       await pullSystemDomains(batch.invoices, known, {
         lookup: portalLookup(account.id),
         save: saveSystemDomains,
@@ -178,6 +197,7 @@ export function BatchMonitorPanel({
         },
         stopped: () => stop.current,
       });
+      show((a) => (a.phase = 'Reading the invoices'));
       const outcomes: InvoiceOutcome[] = new Array(batch.invoices.length);
       /** What each invoice's reading taught, kept until the batch is done. Not shown anywhere. */
       const learned: { invoiceKey: number; sightings: Sighting[]; extraction: ExtractionRow | null; wording: ReturnType<typeof samplesFrom> }[] = [];
@@ -187,11 +207,13 @@ export function BatchMonitorPanel({
           const index = next++;
           const row = batch.invoices[index];
           const reading = forceOcr ?? latest.current.ocr;
+          show((a) => (a.active[row.invoice_no] = `${row.customer} · downloading the documents`));
           const { result, viaSupabase } = await readInvoiceFiles(
             account.id,
             { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
             { keepScans: true, ocr: reading }
           );
+          show((a) => (a.active[row.invoice_no] = `${row.customer} · comparing the rate con's domains`));
           if (viaSupabase) {
             // Every invoice would cost Supabase egress: end the run rather than carry on.
             stop.current = true;
@@ -235,6 +257,7 @@ export function BatchMonitorPanel({
               const flagged = outcomes[index].level === 'error';
               const system = outcomes[index].expected ?? [];
               if (latest.current.aiCheck && flagged && system.length > 0) {
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · AI double-check`));
                 try {
                   const text = rateConPages(pages).map((p) => p.lines.join(' | '));
                   const { fields } = await askDomains(text, row.customer, system);
@@ -245,6 +268,12 @@ export function BatchMonitorPanel({
               }
             }
           }
+          const o = outcomes[index];
+          show((a) => {
+            delete a.active[row.invoice_no];
+            a.done += 1;
+            a.log = [`#${row.invoice_no} ${row.customer} · ${o ? (o.label ?? (o.level === 'ok' ? 'Matches' : 'To look at')) : 'not read'}`, ...a.log].slice(0, 6);
+          });
         }
       };
       await Promise.all(Array.from({ length: Math.min(AT_ONCE, batch.invoices.length) }, worker));
@@ -462,6 +491,13 @@ export function BatchMonitorPanel({
   const inside = inWindow(now, window_);
   const flaggedCount = toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning').length, 0);
   const errorBatches = results.filter((r) => r.status === 'error');
+  useEffect(() => {
+    if (!running) {
+      act.current = null;
+      setActivity(null);
+    }
+  }, [running]);
+
   const nextText = running
     ? running.mode === 'auto'
       ? 'Checking now'
@@ -586,6 +622,35 @@ export function BatchMonitorPanel({
             </div>
           </details>
 
+          {running && activity && (
+            <div className="space-y-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  {activity.carrier} · batch #{activity.batchNo}
+                </span>
+                <span className="tabular-nums text-muted">
+                  {activity.phase}: {activity.done} of {activity.total} invoices
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded bg-border">
+                <div className="h-full bg-accent transition-all" style={{ width: `${activity.total ? (activity.done / activity.total) * 100 : 0}%` }} />
+              </div>
+              {Object.entries(activity.active).map(([no, what]) => (
+                <div key={no} className="truncate text-ink">
+                  <span className="mr-2 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />#{no} · {what}
+                </div>
+              ))}
+              {activity.log.length > 0 && (
+                <div className="border-t border-border pt-1 text-muted">
+                  {activity.log.map((line, i) => (
+                    <div key={`${i}:${line}`} className="truncate">
+                      ✓ {line}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {running && (
             <p className="text-xs tabular-nums text-ink">
               {running.reading
