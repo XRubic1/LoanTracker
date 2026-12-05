@@ -9,7 +9,7 @@ import type { InvoiceOutcome } from '@/lib/batchMonitor';
 import type { AiUsage } from '@/lib/rateConAi';
 
 /** Letters text recognition takes for each other. */
-const LOOK_ALIKE = ['oac0eq', 'ilj1t', 'uv', 'bh6', 's5', 'g9q', 'z2', 'ft', 'mn', 'rn'];
+const LOOK_ALIKE = ['oac0eq', 'ilj1t', 'uv', 'bh6', 's5', 'g9q', 'z2', 'ft', 'mn', 'rn', 'rm'];
 
 const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
 

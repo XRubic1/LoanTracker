@@ -28,13 +28,13 @@ import {
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { judgeLoad } from '@/lib/loadNumbers';
-import { askDomains, checkDomainAnswer, withDomainVerdict } from '@/lib/domainAi';
+import { applyIdentity, askIdentify, checkIdentity } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConPages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
 import { readBatchInvoice, type Reading } from '@/lib/batchReading';
-import { recordSightings } from '@/lib/brokerKnowledgeDb';
+import { recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
 import { recordBrokers } from '@/lib/brokerList';
 import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
@@ -258,16 +258,17 @@ export function BatchMonitorPanel({
               const loadNo = read?.rateCon.load ?? '';
               const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts) : undefined;
               outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
-              const flagged = outcomes[index].level === 'error' && outcomes[index].kind !== 'wrong_load';
-              const system = outcomes[index].expected ?? [];
-              if (latest.current.aiCheck && flagged && system.length > 0) {
-                show((a) => (a.active[row.invoice_no] = `${row.customer} · AI double-check`));
+              const kind = outcomes[index].kind;
+              // Everything the plain comparison could not settle goes to the AI, which reads who the broker is without being told.
+              const unsettled = outcomes[index].level !== 'ok' && (kind === 'not_on_rc' || kind === 'not_set_up' || kind === 'lookalike' || kind === 'wrong_broker');
+              if (latest.current.aiCheck && unsettled) {
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · AI reads who the broker is`));
                 try {
                   const text = rateConPages(pages).map((p) => p.lines.join(' | '));
-                  const { fields } = await askDomains(text, row.customer, system);
-                  outcomes[index] = withDomainVerdict(outcomes[index], checkDomainAnswer(fields, text.join(' '), system));
+                  const { fields } = await askIdentify(text);
+                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? []);
                 } catch {
-                  // The AI is only a second opinion: without it the first result stands.
+                  outcomes[index] = { ...outcomes[index], aiChecked: true, aiNote: 'The AI could not be reached' };
                 }
               }
             }
@@ -497,6 +498,18 @@ export function BatchMonitorPanel({
       setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
+  /** The AI found the right broker writing a domain the system lacks: a person approves it, and the invoice is settled. */
+  const approveDomain = async (batch: BatchResult, p: InvoiceOutcome) => {
+    const domain = p.found?.[0];
+    if (!domain) return;
+    try {
+      await reviewFact({ brokerKey: brokerKey(p.broker), brokerName: p.broker, kind: 'domain', value: domain }, 'confirmed');
+      await markOk(batch, [p.invoiceNo], true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not approve the domain');
     }
   };
 
@@ -806,8 +819,13 @@ export function BatchMonitorPanel({
                               {p.markedOk ? <Badge variant="ok">Marked OK</Badge> : <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>}
                             </span>
                             <span className="min-w-0 flex-1 truncate font-mono text-muted">
-                              {p.compared && (p.expected?.length || p.found?.length) ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
+                              {p.aiNote && !p.markedOk ? `AI: ${p.aiNote}` : p.compared && (p.expected?.length || p.found?.length) ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
                             </span>
+                            {p.kind === 'new_domain' && !p.markedOk && p.found?.[0] && (
+                              <button type="button" className="shrink-0 text-accent underline" title={`Approve ${p.found[0]} as ${p.broker}'s domain`} onClick={() => void approveDomain(b, p)}>
+                                approve {p.found[0]}
+                              </button>
+                            )}
                             <button type="button" className="shrink-0 text-accent underline" onClick={() => void markOk(b, [p.invoiceNo], !p.markedOk)}>
                               {p.markedOk ? 'undo' : 'mark OK'}
                             </button>

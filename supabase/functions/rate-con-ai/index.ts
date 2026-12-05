@@ -45,6 +45,12 @@ You are given a broker and the email domains the system holds for it. List every
 For each, "quote" is the email address copied character for character from the text, and "intended" is the one domain from the system's list that it was meant to be, or "" if it is none of them. Never invent an address.
 Answer as {"emails":[{"quote":"...","intended":"..."}]}.`;
 
+const IDENTIFY = `You read a trucking rate confirmation (rate con). The text may come from text recognition on a scan, so letters can be misread. Return JSON only.
+Find the BROKER: the company that hires the carrier to haul the load and pays for it. It is not the carrier, not the shipper or consignee, and not a factoring, bank or payment company.
+Give its name as written on the document and the exact words you took it from ("quote": copy character for character, one line).
+Also list every email address of the broker's own staff (dispatch, operations, carrier support, accounting), each with the exact words it was taken from.
+Answer as {"broker":{"name":"...","quote":"..."},"emails":[{"email":"...","quote":"..."}]}. If the broker is not on the document, leave "broker" out. Never guess or invent.`;
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -55,12 +61,13 @@ Deno.serve(async (req) => {
     const pages = Array.isArray(body.pages) ? body.pages.map((p) => String(p)) : [];
     const verifying = body.mode === 'verify';
     const domains = body.mode === 'domain';
-    const allowed: readonly string[] = domains ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
+    const identify = body.mode === 'identify';
+    const allowed: readonly string[] = domains || identify ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     if (pages.length === 0 || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
     const billed = verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
-    const answer = await ask(domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
+    const answer = await ask(identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
     const raw = answer.text;
     let fields: unknown = {};
     try {

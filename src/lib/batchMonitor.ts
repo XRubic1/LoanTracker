@@ -5,6 +5,7 @@
  */
 import type { BrokerCheck } from '@/lib/brokerKnowledge';
 import type { LoadJudgement } from '@/lib/loadNumbers';
+import { nameWords } from '@/lib/brokerAi';
 
 export const MONITOR_ZONE = 'Europe/Skopje';
 export const SLOT_MINUTES = 30;
@@ -77,7 +78,7 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 export type Level = 'ok' | 'warning' | 'error';
 
 /** What is wrong, in a word, for the list. */
-export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load';
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain';
 
 export interface InvoiceOutcome {
   invoiceNo: string;
@@ -98,6 +99,8 @@ export interface InvoiceOutcome {
   markedOk?: boolean;
   /** The AI took a second look at this mismatch. */
   aiChecked?: boolean;
+  /** What the AI based its verdict on, as quoted from the rate con. */
+  aiNote?: string;
 }
 
 /** What the documents allowed: a real check, or a reason there was none. */
@@ -118,9 +121,13 @@ export function judgeInvoice(input: {
   const load = input.load;
   // A load number that fits another broker's format and not this one's: billed to the wrong broker or division.
   if (load?.status === 'other' && outcome.kind !== 'wrong_broker') {
+    // Plain digits fit many brokers: red only for a format with its own look, or a broker whose name is related.
+    const mine = new Set(nameWords(outcome.broker));
+    const related = load.others.some((o) => nameWords(o).some((w) => mine.has(w)));
+    const distinctive = !/^\d+$/.test(load.number.replace(/^#\s*/, ''));
     return {
       ...outcome,
-      level: 'error',
+      level: distinctive || related ? 'error' : 'warning',
       kind: 'wrong_load',
       label: 'Load of another broker',
       message: `Load ${load.number} looks like ${load.others.join(' / ')}, not ${outcome.broker}. ${outcome.broker}'s loads look like ${load.expected.join(', ')}.${outcome.message ? ` ${outcome.message}` : ''}`,
