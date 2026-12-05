@@ -32,3 +32,14 @@ describe('decide', () => {
     expect(withDeepCheck(o, [{ title: 't', status: 'fail', detail: 'd' }], decide(base)).audit).toHaveLength(1);
   });
 });
+
+describe('what the paid invoices show', () => {
+  const base = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none' } as const;
+  it('a number on the rate con that follows the paid ones settles the sequence', () => {
+    expect(sequenceFit('5949726', ['3890497', '3675038', '3249341', '3600000'], ['5949726', '3911111']).status).toBe('fits');
+  });
+  it('the same domains as the broker\'s paid rate cons make it probably fine, even with the logo missing', () => {
+    expect(decide({ ...base, paidDomains: 'same', sequence: 'unlike', logo: 'absent' }).level).toBe('warning');
+    expect(decide({ ...base, paidDomains: 'same' }).label).toBe('Probably fine');
+  });
+});

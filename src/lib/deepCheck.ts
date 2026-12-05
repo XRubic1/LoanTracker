@@ -47,8 +47,13 @@ export const FEWEST_PAID = 3;
  * Whether a load number follows the broker's recent paid ones: the same shape, and the same first digits (numbers count
  * upwards, so a month or two on they still start alike). Meaningless for old invoices, so only recent paid ones are given.
  */
-export function sequenceFit(load: string, recentPaidLoads: string[]): SequenceFit {
+export function sequenceFit(load: string, recentPaidLoads: string[], alsoSeen: string[] = []): SequenceFit {
   const paid = recentPaidLoads.map((l) => l.trim()).filter(Boolean);
+  // The reader may have taken another reference for the load number: any number on the rate con that follows the paid ones settles it.
+  if (load.trim() && paid.length >= FEWEST_PAID) {
+    const own = alsoSeen.find((token) => token !== load.trim() && sequenceFit(token, paid).status === 'fits');
+    if (own) return { status: 'fits', detail: `Load ${own} on the rate con follows the ${paid.length} paid loads from the last 2 months (${paid.slice(0, 3).join(', ')}).` };
+  }
   if (!load.trim()) return { status: 'unknown', detail: 'This invoice has no load number to compare.' };
   if (paid.length < FEWEST_PAID) return { status: 'unknown', detail: `Only ${paid.length} paid invoice${paid.length === 1 ? '' : 's'} from the last 2 months: too few to compare.` };
   const [shape] = loadShapes(load);
@@ -57,6 +62,12 @@ export function sequenceFit(load: string, recentPaidLoads: string[]): SequenceFi
   const prefix = prefixShape(load);
   const alike = prefix ? same.filter((p) => prefixShape(p) === prefix) : same;
   const share = alike.length / paid.length;
+  // Plain numbers that count upwards (or wander in a band): inside the recent paid range, give or take 15%, follows them.
+  const numbers = same.map((p) => Number(p.replace(/[^0-9]/g, ''))).filter((n) => Number.isFinite(n) && n > 0);
+  const value = Number(load.replace(/[^0-9]/g, ''));
+  if (/^[0-9]+$/.test(load.trim()) && numbers.length >= FEWEST_PAID && value >= Math.min(...numbers) * 0.85 && value <= Math.max(...numbers) * 1.15) {
+    return { status: 'fits', detail: `Load ${load} is in the range of the ${paid.length} paid loads from the last 2 months (${Math.min(...numbers)} to ${Math.max(...numbers)}).` };
+  }
   const example = paid.slice(0, 3).join(', ');
   if (share >= 0.6) return { status: 'fits', detail: `Load ${load} follows the ${paid.length} paid loads from the last 2 months (${example}): same format${prefix ? ' and same first digits' : ''}.` };
   return {
@@ -93,9 +104,10 @@ export function decide(e: Evidence): Verdict {
     return { level: 'ok', label: 'Matches (AI found the domain)', against: 0, support: 1, summary: 'The first reading missed the broker’s domain; the AI found it on the rate con.' };
   }
   const against = (e.aiFoundNone ? 1 : 0) + (e.sequence === 'unlike' ? 1 : 0) + (e.paidDomains === 'different' ? 1 : 0) + (e.logo === 'absent' ? 1 : 0) + 1; // the first reading
-  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 1 : 0) + (e.logo === 'found' ? 1 : 0);
-  if (support >= 2 && against <= 2) {
-    return { level: 'warning', label: 'Probably fine', against, support, summary: `The domain did not match, but ${support} other checks agree with the billed broker.` };
+  // The same domains on this broker's own paid rate cons is the strongest sign: that is what its rate cons look like.
+  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0);
+  if (support >= 2 && against <= support + 1) {
+    return { level: 'warning', label: 'Probably fine', against, support, summary: `The domain did not match the system, but the other checks agree with the billed broker (its paid rate cons look the same, or its load and logo fit).` };
   }
   if (against >= 3 && support === 0) {
     return { level: 'error', label: `Wrong broker (${against} checks agree)`, against, support, summary: `${against} independent checks point to a different broker.` };

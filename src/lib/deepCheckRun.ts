@@ -10,6 +10,7 @@ import { isCarriersDomain } from '@/lib/brokerKnowledge';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
 import { checkInventory, decide, sequenceFit, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
 import { splitInvoices } from '@/lib/history';
+import { candidateLoads } from '@/lib/loadNumbers';
 import { markInvoicePages } from '@/lib/invoiceLength';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
 import { searchPortalInvoices } from '@/lib/portalUpload';
@@ -82,7 +83,7 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     const cutoff = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
     const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
     const recent = splitInvoices(invoices, row.customer).paid.filter((i) => !i.invoiceDate || i.invoiceDate >= cutoff);
-    const fit = sequenceFit(ctx.loadNo, recent.map((i) => i.poId));
+    const fit = sequenceFit(ctx.loadNo, recent.map((i) => i.poId), candidateLoads(ctx.rateConText));
     evidence.sequence = fit.status;
     steps.push({ title: '3. Load number against the broker’s paid invoices (last 2 months)', status: fit.status === 'fits' ? 'pass' : fit.status === 'unlike' ? 'fail' : 'skipped', detail: fit.detail });
 
