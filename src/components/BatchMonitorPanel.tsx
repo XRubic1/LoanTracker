@@ -106,7 +106,7 @@ export function BatchMonitorPanel({
   const [results, setResults] = useState<BatchResult[]>(preview?.results ?? []);
   const [waiting, setWaiting] = useState<Waiting[]>(preview?.waiting ?? []);
   const [failures, setFailures] = useState<Failure[]>([]);
-  const [running, setRunning] = useState<{ mode: 'auto' | 'manual'; day: string; carrier: string; index: number; total: number } | null>(null);
+  const [running, setRunning] = useState<{ mode: 'auto' | 'manual'; day: string; carrier: string; index: number; total: number; reading?: { batchNo: number; invoices: number } } | null>(null);
   const [last, setLast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -290,6 +290,7 @@ export function BatchMonitorPanel({
             recheck,
             stopped: () => stop.current,
             onAccount: (account, index, total) => setRunning({ mode, day, carrier: account.label, index, total }),
+            onReading: (account, batch) => setRunning({ mode, day, carrier: account.label, index: accounts.findIndex((a) => a.id === account.id), total: carriers.length, reading: { batchNo: batch.batch_no, invoices: batch.invoices.length } }),
             onWaiting: (account, batch) =>
               setWaiting((list) => [...list, { accountLabel: account.label, batchNo: batch.batch_no, status: batch.status, amount: batch.check_amount }]),
             onChecked: (result) =>
@@ -575,8 +576,9 @@ export function BatchMonitorPanel({
 
           {running && (
             <p className="text-xs tabular-nums text-ink">
-              {running.day}: carrier {Math.min(running.index + 1, running.total)} of {running.total}
-              {running.carrier ? ` · ${running.carrier}` : ''}
+              {running.reading
+                ? `Reading invoices for ${running.carrier} · batch #${running.reading.batchNo}, ${running.reading.invoices} invoices`
+                : `${running.day}: looking for purchased batches · carrier ${Math.min(running.index + 1, running.total)} of ${running.total}${running.carrier ? ` · ${running.carrier}` : ''}`}
             </p>
           )}
           {error && (
@@ -666,34 +668,23 @@ export function BatchMonitorPanel({
                       </span>
                     </div>
                     {shown.length > 0 && (
-                      <div className="overflow-x-auto border-t border-border">
-                        <table className="w-full text-xs">
-                          <thead>
-                            <tr className="text-left text-[10px] font-medium uppercase tracking-widest text-label">
-                              <th className="px-4 py-1.5 font-medium">Invoice</th>
-                              <th className="px-2 py-1.5 font-medium">Broker</th>
-                              <th className="px-2 py-1.5 font-medium">System domain</th>
-                              <th className="px-2 py-1.5 font-medium">Rate con shows</th>
-                              <th className="px-2 py-1.5 font-medium">Result</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {shown.map((p, i) => (
-                              <tr key={`${p.invoiceNo}:${i}`} className={`border-t border-border align-top ${p.level === 'error' ? 'bg-red/5' : ''}`}>
-                                <td className="px-4 py-1.5 font-semibold tabular-nums text-ink">#{p.invoiceNo}</td>
-                                <td className="max-w-[220px] px-2 py-1.5 text-ink">{p.broker}</td>
-                                <td className="px-2 py-1.5 font-mono text-muted">{p.expected?.length ? p.expected.join(', ') : '–'}</td>
-                                <td className="px-2 py-1.5 font-mono text-muted">{p.found?.length ? p.found.join(', ') : '–'}</td>
-                                <td className="px-2 py-1.5">
-                                  <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>
-                                  <div className="mt-0.5 max-w-[360px] break-words text-[11px] text-muted" title={p.message}>
-                                    {p.message}
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                      <div className="border-t border-border">
+                        {shown.map((p, i) => (
+                          <div
+                            key={`${p.invoiceNo}:${i}`}
+                            title={p.message}
+                            className={`flex items-center gap-2 border-b border-border px-4 py-0.5 text-[11px] leading-5 last:border-b-0 ${p.level === 'error' ? 'bg-red/5' : ''}`}
+                          >
+                            <span className="w-14 shrink-0 font-semibold tabular-nums text-ink">#{p.invoiceNo}</span>
+                            <span className="w-44 shrink-0 truncate text-ink">{p.broker}</span>
+                            <span className="w-28 shrink-0">
+                              <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>
+                            </span>
+                            <span className="min-w-0 flex-1 truncate font-mono text-muted">
+                              {p.compared ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
+                            </span>
+                          </div>
+                        ))}
                         {b.problems.length > 5 && (
                           <button type="button" className="w-full border-t border-border px-4 py-1.5 text-left text-xs text-accent underline" onClick={() => toggle(key)}>
                             {open.has(key) ? 'show fewer' : `show all ${b.problems.length}`}

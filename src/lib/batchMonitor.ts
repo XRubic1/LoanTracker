@@ -220,6 +220,7 @@ export interface MonitorOptions {
   recheck: boolean;
   stopped: () => boolean;
   onAccount?: (account: MonitorAccount, index: number, total: number) => void;
+  onReading?: (account: MonitorAccount, batch: DayBatch) => void;
   onWaiting?: (account: MonitorAccount, batch: DayBatch) => void;
   onChecked?: (result: BatchResult) => void;
   onFailure?: (account: MonitorAccount, message: string, batchNo?: number) => void;
@@ -265,6 +266,7 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
         continue;
       }
       try {
+        options.onReading?.(account, batch);
         const outcomes = await steps.checkBatch(account, batch);
         const worst = (o: InvoiceOutcome) => (o.level === 'error' ? 0 : o.level === 'warning' ? 1 : 2);
         const result: BatchResult = {
