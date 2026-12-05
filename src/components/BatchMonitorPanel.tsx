@@ -483,6 +483,9 @@ export function BatchMonitorPanel({
     }
   };
 
+  /** A client with anything to look at starts open, one that all matches starts closed; a click turns that round. */
+  const carrierOpen = (carrier: string, batches: BatchResult[]) => batches.some((x) => x.status !== 'ok') !== open.has(`carrier:${carrier}`);
+
   const toggle = (key: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -733,8 +736,24 @@ export function BatchMonitorPanel({
         <div className="space-y-3">
           {byCarrier.map(([carrier, batches]) => (
             <div key={carrier} className="overflow-hidden rounded-xl border border-border">
-              <div className="border-b border-border bg-surface px-4 py-1.5 text-[11px] font-semibold uppercase tracking-widest text-label">{carrier}</div>
-              {batches.map((b) => {
+              <button
+                type="button"
+                aria-expanded={carrierOpen(carrier, batches)}
+                onClick={() => toggle(`carrier:${carrier}`)}
+                className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-surface px-4 py-1.5 text-left last:border-b-0"
+              >
+                <span className="w-3 text-xs text-muted">{carrierOpen(carrier, batches) ? '▾' : '▸'}</span>
+                <span className="text-[11px] font-semibold uppercase tracking-widest text-label">{carrier}</span>
+                <span className="text-xs tabular-nums text-muted">
+                  {batches.length} batch{batches.length === 1 ? '' : 'es'} · {batches.reduce((n, x) => n + x.invoices, 0)} invoices · {money(batches.reduce((n, x) => n + x.checkAmount, 0))}
+                </span>
+                <span className="ml-auto flex items-center gap-2">
+                  {batches.some((x) => x.status === 'error') && <Badge variant="overdue">{batches.filter((x) => x.status === 'error').length} mismatch</Badge>}
+                  {batches.some((x) => x.status === 'warning') && <Badge variant="due">{batches.filter((x) => x.status === 'warning').length} to look at</Badge>}
+                  {batches.some((x) => x.status === 'ok') && <Badge variant="ok">{batches.filter((x) => x.status === 'ok').length} match</Badge>}
+                </span>
+              </button>
+              {carrierOpen(carrier, batches) && batches.map((b) => {
                 const key = `${b.accountId}:${b.batchNo}`;
                 const shown = open.has(key) ? b.problems : b.problems.slice(0, 5);
                 const hasWarning = b.problems.some((p) => p.level === 'warning');
