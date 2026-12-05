@@ -275,7 +275,7 @@ export function BatchMonitorPanel({
                 try {
                   const text = rateConPages(pages).map((p) => p.lines.join(' | '));
                   const { fields } = await askIdentify(text, account.label);
-                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label);
+                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
                 } catch {
                   outcomes[index] = { ...outcomes[index], aiChecked: true, message: `${outcomes[index].message} (The AI could not be reached.)` };
                 }

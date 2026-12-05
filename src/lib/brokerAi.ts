@@ -4,6 +4,7 @@
  */
 import { getSupabase } from '@/lib/supabase';
 import { isFreeMail, isIgnoredDomain, registrableDomain } from '@/lib/brokerDomains';
+import type { BrokerFact } from '@/lib/brokerKnowledge';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
 import { misreadOf } from '@/lib/domainAi';
 import type { AiUsage } from '@/lib/rateConAi';
@@ -46,6 +47,27 @@ export function checkIdentity(fields: Record<string, unknown>, pageText: string)
   return { name: broker.name.trim(), quote: String(broker.quote).trim(), domains: [...domains] };
 }
 
+/** A name that reads like a company, not like text recognition noise: mostly letters, with a real word in it. */
+export function plausibleName(name: string): boolean {
+  const letters = name.replace(/[^a-z]/gi, '');
+  if (letters.length < 4 || letters.length / name.replace(/\s/g, '').length < 0.8) return false;
+  return name.split(/[^a-z]+/i).some((w) => w.length >= 4 && /[aeiou]/i.test(w) && /[^aeiou]/i.test(w) && !/(.)/i.test(w) && !/[^aeiou]{5,}/i.test(w));
+}
+
+/** A broker the system already knows, other than the billed one, that this rate con is plainly for: by its name or by a domain approved for it. */
+export function knownOther(identity: Identity, billedKey: string, facts: BrokerFact[]): string | null {
+  const theirs = new Set(nameWords(identity.name));
+  const byDomain = facts.find((f) => f.kind === 'domain' && f.status === 'confirmed' && f.brokerKey !== billedKey && identity.domains.includes(f.value.toLowerCase()));
+  if (byDomain) return byDomain.brokerName;
+  if (theirs.size === 0) return null;
+  const names = new Map(facts.filter((f) => f.brokerKey !== billedKey).map((f) => [f.brokerKey, f.brokerName]));
+  for (const name of names.values()) {
+    const words = nameWords(name);
+    if (words.length > 0 && words.every((w) => theirs.has(w))) return name;
+  }
+  return null;
+}
+
 /** Whether the rate con's broker is the billed one: a name word in common, or the billed broker's own domain. */
 export function sameCompany(identity: Identity, billed: string, system: string[]): boolean {
   const mine = nameWords(billed);
@@ -61,14 +83,20 @@ export function sameCompany(identity: Identity, billed: string, system: string[]
 }
 
 /** The outcome after the AI's blind reading. A lookalike domain is never cleared; an unreadable answer changes nothing. */
-export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null, system: string[], carrier = ''): InvoiceOutcome {
+export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null, system: string[], carrier = '', facts: BrokerFact[] = [], billedKey = ''): InvoiceOutcome {
+  if (identity && !plausibleName(identity.name)) identity = null;
   if (!identity) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI could not tell who the broker is.)` };
   // The AI took the carrier for the broker: that says nothing about the billed broker.
   if (carrier && sameCompany(identity, carrier, [])) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI named the carrier, ${identity.name}, so it could not tell the broker.)` };
   const evidence = `“${identity.quote}”`;
   const own = sameCompany(identity, outcome.broker, system);
   if (!own) {
-    return { ...outcome, level: 'error', kind: 'other_company', label: 'Other broker', aiChecked: true, found: identity.domains, message: `The rate con names ${identity.name}, not ${outcome.broker}. ${evidence}`, aiNote: evidence };
+    // Red only for a broker the system knows. A name nobody knows is as likely a misreading, so a person looks.
+    const known = knownOther(identity, billedKey, facts);
+    if (known) {
+      return { ...outcome, level: 'error', kind: 'other_company', label: 'Other broker', aiChecked: true, found: identity.domains, message: `The rate con is for ${known}, not ${outcome.broker}. ${evidence}`, aiNote: evidence };
+    }
+    return { ...outcome, aiChecked: true, aiNote: `Name on the rate con: ${identity.name} ${evidence}`, message: `${outcome.message} (The AI reads the rate con's broker as ${identity.name}, which is not a broker the system knows: check the picture.)` };
   }
   const seenSystem = identity.domains.find((d) => system.some((s) => s.toLowerCase() === d));
   const misread = identity.domains.map((d) => ({ d, s: system.find((s) => misreadOf(d, s.toLowerCase())) })).find((x) => x.s);

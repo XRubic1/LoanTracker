@@ -21,9 +21,16 @@ describe('applyIdentity', () => {
   it('is a warning with a new domain, not a wrong broker, for the right company', () => {
     expect(applyIdentity(base, id, ['pgttrucking.com'])).toMatchObject({ level: 'warning', kind: 'new_domain', found: ['pgt-services.com'] });
   });
-  it('is red when the rate con names another company', () => {
+  const echo = { brokerKey: 'echo', brokerName: 'ECHO GLOBAL LOGISTICS', kind: 'domain', value: 'echo.com', status: 'confirmed', invoices: 9, batches: 3, example: null, reviewedBy: null } as const;
+  it('is red when the rate con is for a broker the system knows', () => {
     const other = checkIdentity({ broker: { name: 'Echo Global Logistics', quote: 'Broker: Echo Global Logistics' }, emails: [] }, 'Broker: Echo Global Logistics')!;
-    expect(applyIdentity(base, other, ['pgttrucking.com'])).toMatchObject({ level: 'error', kind: 'other_company' });
+    expect(applyIdentity(base, other, ['pgttrucking.com'], '', [echo], 'pgt')).toMatchObject({ level: 'error', kind: 'other_company' });
+  });
+  it('is not red for a name nobody knows or noise', () => {
+    const byd = checkIdentity({ broker: { name: 'BYD Logistics', quote: 'Name: BYD Logistics' }, emails: [] }, 'Name: BYD Logistics')!;
+    expect(applyIdentity(base, byd, ['pgttrucking.com'], '', [echo], 'pgt').kind).toBe('not_on_rc');
+    const noise = checkIdentity({ broker: { name: 'EVVMIV', quote: "'EVVMIV" }, emails: [] }, "'EVVMIV")!;
+    expect(applyIdentity(base, noise, ['pgttrucking.com'], '', [echo], 'pgt').kind).toBe('not_on_rc');
   });
   it('never clears a lookalike', () => {
     expect(applyIdentity({ ...base, kind: 'lookalike' }, id, ['pgttrucking.com']).level).toBe('error');
