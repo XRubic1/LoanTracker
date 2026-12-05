@@ -26,6 +26,8 @@ import {
   type MonitorAccount,
   withReread,
 } from '@/lib/batchMonitor';
+import { loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
+import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/verdicts';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, loadShape, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { judgeLoad, loadApprovals } from '@/lib/loadNumbers';
@@ -336,7 +338,16 @@ export function BatchMonitorPanel({
           {
             batches: (account, date, skip) => fetchDayBatches(account.id, date, skip),
             // A batch checked before is read again only to be judged again: its wording was already counted.
-            checkBatch: (account, batch) => checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`)),
+            checkBatch: async (account, batch) => {
+              const outcomes = await checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`));
+              // Now and then one invoice that passed is put up for a spot check: how the misses are found.
+              const passed = outcomes.filter((o) => o.level === 'ok' && o.compared);
+              if (passed.length > 0 && takeSample()) {
+                const o = passed[Math.floor(Math.random() * passed.length)];
+                void proposeSample({ accountId: account.id, batchNo: batch.batch_no, invoiceNo: o.invoiceNo, day, accountLabel: account.label, broker: o.broker, kind: o.kind ?? null, level: 'ok', aiChecked: Boolean(o.aiChecked), note: `${(o.expected ?? []).join(', ') || '–'} → ${(o.found ?? []).join(', ') || '–'}` }).catch(() => {});
+              }
+              return outcomes;
+            },
             save: saveResult,
           },
           {
@@ -508,17 +519,68 @@ export function BatchMonitorPanel({
   /** A client with anything to look at starts open, one that all matches starts closed; a click turns that round. */
   const carrierOpen = (carrier: string, batches: BatchResult[]) => batches.some((x) => x.status !== 'ok') !== open.has(`carrier:${carrier}`);
 
-  /** A person's word that these invoices are fine (or, undone, not): saved with the batch, which is judged again. */
-  const markOk = async (batch: BatchResult, invoiceNos: string[], ok: boolean) => {
-    const chosen = new Set(invoiceNos);
-    const problems = batch.problems.map((p) => (chosen.has(p.invoiceNo) ? { ...p, markedOk: ok || undefined } : p));
+  const [verdicts, setVerdicts] = useState<VerdictRow[]>([]);
+  const refreshVerdicts = useCallback(async () => {
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+    try {
+      setVerdicts(await loadVerdicts(since));
+    } catch {
+      // Until the SQL file has been run there are no decisions to show.
+    }
+  }, []);
+  useEffect(() => {
+    void refreshVerdicts();
+  }, [refreshVerdicts]);
+
+  const stats = useMemo(() => verdictStats(verdicts), [verdicts]);
+  const waitingSamples = useMemo(() => verdicts.filter((v) => v.source === 'sample' && v.verdict === null), [verdicts]);
+  const decideSample = async (v: VerdictRow, verdict: Verdict) => {
+    try {
+      await saveVerdict({ ...v, verdict });
+      void refreshVerdicts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not record the decision');
+    }
+  };
+
+  /** Record what a person decided about an invoice: it is how the check is measured. */
+  const decide = async (batch: BatchResult, p: InvoiceOutcome, verdict: Verdict, source: 'flagged' | 'sample' = 'flagged') => {
+    try {
+      await saveVerdict({ accountId: batch.accountId, batchNo: batch.batchNo, invoiceNo: p.invoiceNo, day: batch.day, accountLabel: batch.accountLabel, broker: p.broker, source, kind: p.kind ?? null, level: p.level, aiChecked: Boolean(p.aiChecked), note: p.aiNote ?? p.message ?? null, verdict });
+      void refreshVerdicts();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not record the decision');
+    }
+  };
+
+  /** A person confirms this really was billed to the wrong broker. */
+  const markWrong = async (batch: BatchResult, p: InvoiceOutcome) => {
+    const problems = batch.problems.map((x) => (x.invoiceNo === p.invoiceNo ? { ...x, confirmedWrong: true, markedOk: undefined } : x));
     const updated: BatchResult = { ...batch, problems, status: judgeBatch(problems) };
     try {
       await saveResult(updated);
       setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save');
+      return;
     }
+    await decide(batch, p, 'wrong');
+  };
+
+  /** A person's word that these invoices are fine (or, undone, not): saved with the batch, which is judged again. */
+  const markOk = async (batch: BatchResult, invoiceNos: string[], ok: boolean) => {
+    const chosen = new Set(invoiceNos);
+    const problems = batch.problems.map((p) => (chosen.has(p.invoiceNo) ? { ...p, markedOk: ok || undefined, confirmedWrong: ok ? undefined : p.confirmedWrong } : p));
+    const updated: BatchResult = { ...batch, problems, status: judgeBatch(problems) };
+    try {
+      await saveResult(updated);
+      setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
+      return;
+    }
+    // A false alarm is recorded too: it is what the share of real flags is worked out from.
+    if (ok) for (const p of batch.problems) if (chosen.has(p.invoiceNo)) await decide(batch, p, 'ok');
   };
 
   /** The AI found the right broker writing a domain the system lacks: a person approves it, and the invoice is settled. */
@@ -753,6 +815,41 @@ export function BatchMonitorPanel({
         )}
       </div>
 
+      <details className="rounded-xl border border-border">
+        <summary className="cursor-pointer select-none px-4 py-2 text-sm text-ink">
+          How well is it working?
+          <span className="ml-2 text-xs text-muted">
+            {stats.redDecided + stats.amberDecided + stats.sampled === 0
+              ? 'no decisions yet'
+              : `${stats.redDecided ? `${Math.round((stats.redReal / stats.redDecided) * 100)}% of red flags were real` : 'no red flags decided'}${stats.sampled ? ` · ${stats.sampledWrong} wrong broker${stats.sampledWrong === 1 ? '' : 's'} missed in ${stats.sampled} spot checks` : ''}`}
+          </span>
+        </summary>
+        <div className="space-y-3 border-t border-border px-4 py-3 text-xs">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Kpi label="Red decided" value={String(stats.redDecided)} sub={`${stats.redReal} real · ${stats.redDecided - stats.redReal} false alarms`} />
+            <Kpi label="Amber decided" value={String(stats.amberDecided)} sub={`${stats.amberReal} real · ${stats.amberDecided - stats.amberReal} fine`} />
+            <Kpi label="Spot checks done" value={String(stats.sampled)} tone={stats.sampledWrong ? 'red' : 'muted'} sub={`${stats.sampledWrong} wrong brokers missed`} />
+            <Kpi label="Spot checks waiting" value={String(stats.sampleWaiting)} tone="muted" sub="passed invoices to glance at" />
+          </div>
+          <p className="text-muted">Last 30 days. Press “wrong broker” or “mark OK” on a flagged row, and decide the spot checks below, and this fills in. A wrong broker found in a spot check is one the check missed.</p>
+          {waitingSamples.length > 0 && (
+            <div>
+              <p className="mb-1 font-semibold text-ink">Spot check: invoices it passed. Is the broker right?</p>
+              {waitingSamples.slice(0, 12).map((v) => (
+                <div key={`${v.accountId}:${v.batchNo}:${v.invoiceNo}`} className="flex items-center gap-2 border-b border-border py-0.5 text-[11px] last:border-b-0">
+                  <span className="w-40 shrink-0 truncate text-muted">{v.accountLabel}</span>
+                  <span className="w-14 shrink-0 font-semibold tabular-nums text-ink">#{v.invoiceNo}</span>
+                  <span className="w-48 shrink-0 truncate text-ink">{v.broker}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-muted">{v.note}</span>
+                  <button type="button" className="shrink-0 text-accent underline" onClick={() => void decideSample(v, 'ok')}>broker is right</button>
+                  <button type="button" className="shrink-0 text-red underline" onClick={() => void decideSample(v, 'wrong')}>wrong broker</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </details>
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <Kpi label="Checked" value={String(results.length)} sub="batches" />
         <Kpi label="Broker mismatch" value={String(counts.error)} tone={counts.error ? 'red' : 'muted'} sub={counts.error ? 'needs a decision' : 'none'} />
@@ -836,7 +933,7 @@ export function BatchMonitorPanel({
                             <span className="w-14 shrink-0 font-semibold tabular-nums text-ink">#{p.invoiceNo}</span>
                             <span className="w-44 shrink-0 truncate text-ink">{p.broker}</span>
                             <span className="w-28 shrink-0">
-                              {p.markedOk ? <Badge variant="ok">Marked OK</Badge> : <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>}
+                              {p.confirmedWrong ? <Badge variant="overdue">Wrong broker</Badge> : p.markedOk ? <Badge variant="ok">Marked OK</Badge> : <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>}
                             </span>
                             <span className="min-w-0 flex-1 truncate font-mono text-muted">
                               {p.aiNote && !p.markedOk ? `AI: ${p.aiNote}` : p.compared && (p.expected?.length || p.found?.length) ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
@@ -844,6 +941,11 @@ export function BatchMonitorPanel({
                             {p.kind === 'new_domain' && !p.markedOk && p.found?.[0] && (
                               <button type="button" className="shrink-0 text-accent underline" title={`Approve ${p.found[0]} as ${p.broker}'s domain`} onClick={() => void approveDomain(b, p)}>
                                 approve {p.found[0]}
+                              </button>
+                            )}
+                            {!p.markedOk && !p.confirmedWrong && (
+                              <button type="button" className="shrink-0 text-red underline" title="Confirm this invoice really was billed to the wrong broker" onClick={() => void markWrong(b, p)}>
+                                wrong broker
                               </button>
                             )}
                             <button type="button" className="shrink-0 text-accent underline" onClick={() => void markOk(b, [p.invoiceNo], !p.markedOk)}>

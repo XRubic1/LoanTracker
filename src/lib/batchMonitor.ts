@@ -95,6 +95,8 @@ export interface InvoiceOutcome {
   message: string;
   /** The rate con was read and its domains compared with the system. */
   compared: boolean;
+  /** A person confirmed this invoice really was billed to the wrong broker. */
+  confirmedWrong?: boolean;
   /** A person looked at it and says it is fine: it no longer counts against the batch. */
   markedOk?: boolean;
   /** The AI took a second look at this mismatch. */

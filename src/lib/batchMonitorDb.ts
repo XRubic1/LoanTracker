@@ -101,3 +101,105 @@ export async function clearResults(day: string): Promise<number> {
   }
   return (data ?? []).length;
 }
+
+// ---- decisions about flagged and sampled invoices ----
+
+import type { Verdict, VerdictRow } from '@/lib/verdicts';
+
+export const BATCH_MONITOR_VERDICTS_SQL_FILE = '20261205120000_batch_monitor_verdicts.sql';
+
+function explainVerdicts(error: { code?: string; message: string }): Error {
+  if (error.code === '42P01' || error.code === 'PGRST205' || /batch_monitor_verdicts/.test(error.message)) {
+    return new Error(`Recording decisions is not set up yet: run the SQL file ${BATCH_MONITOR_VERDICTS_SQL_FILE} in Supabase.`);
+  }
+  return explain(error);
+}
+
+interface VerdictDb {
+  account_id: number;
+  batch_no: number;
+  invoice_no: string;
+  day: string;
+  account_label: string;
+  broker: string;
+  source: 'flagged' | 'sample';
+  kind: string | null;
+  level: 'ok' | 'warning' | 'error' | null;
+  ai_checked: boolean;
+  note: string | null;
+  verdict: Verdict | null;
+}
+
+const toRow = (r: VerdictDb): VerdictRow => ({
+  accountId: Number(r.account_id),
+  batchNo: Number(r.batch_no),
+  invoiceNo: r.invoice_no,
+  day: r.day,
+  accountLabel: r.account_label,
+  broker: r.broker,
+  source: r.source,
+  kind: r.kind,
+  level: r.level,
+  aiChecked: r.ai_checked,
+  note: r.note,
+  verdict: r.verdict,
+});
+
+/** Save a decision about a flagged invoice, or put a passed one up for a spot check (verdict null). */
+export async function saveVerdict(row: Omit<VerdictRow, 'day'> & { day: string }): Promise<void> {
+  const { error } = await client()
+    .from('batch_monitor_verdicts')
+    .upsert(
+      {
+        account_id: row.accountId,
+        batch_no: row.batchNo,
+        invoice_no: row.invoiceNo,
+        day: row.day,
+        account_label: row.accountLabel.slice(0, 200),
+        broker: row.broker.slice(0, 300),
+        source: row.source,
+        kind: row.kind,
+        level: row.level,
+        ai_checked: row.aiChecked,
+        note: row.note?.slice(0, 600) ?? null,
+        verdict: row.verdict,
+      },
+      { onConflict: 'account_id,batch_no,invoice_no' }
+    );
+  if (error) throw explainVerdicts(error);
+}
+
+/** Every decision and waiting spot check from this day on. */
+export async function loadVerdicts(since: string): Promise<VerdictRow[]> {
+  const { data, error } = await client()
+    .from('batch_monitor_verdicts')
+    .select('account_id, batch_no, invoice_no, day, account_label, broker, source, kind, level, ai_checked, note, verdict')
+    .gte('day', since)
+    .order('day', { ascending: false })
+    .limit(5000);
+  if (error) throw explainVerdicts(error);
+  return ((data ?? []) as VerdictDb[]).map(toRow);
+}
+
+/** Put a passed invoice up for a spot check. One already decided is left as it is. */
+export async function proposeSample(row: Omit<VerdictRow, 'verdict' | 'source'>): Promise<void> {
+  const { error } = await client()
+    .from('batch_monitor_verdicts')
+    .upsert(
+      {
+        account_id: row.accountId,
+        batch_no: row.batchNo,
+        invoice_no: row.invoiceNo,
+        day: row.day,
+        account_label: row.accountLabel.slice(0, 200),
+        broker: row.broker.slice(0, 300),
+        source: 'sample',
+        kind: row.kind,
+        level: row.level,
+        ai_checked: row.aiChecked,
+        note: row.note?.slice(0, 600) ?? null,
+      },
+      { onConflict: 'account_id,batch_no,invoice_no', ignoreDuplicates: true }
+    );
+  if (error) throw explainVerdicts(error);
+}
