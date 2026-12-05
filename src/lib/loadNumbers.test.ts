@@ -23,3 +23,12 @@ describe('judgeLoad', () => {
     expect(judgeLoad('1763099', 'nobody', facts).status).toBe('unknown');
   });
 });
+
+import { loadApprovals } from '@/lib/loadNumbers';
+describe('loadApprovals', () => {
+  const cand = (brokerKey: string, value: string, invoices: number, status: BrokerFact['status'] = 'candidate'): BrokerFact => ({ ...fact(brokerKey, brokerKey.toUpperCase(), value), status, invoices });
+  it('confirms a common candidate and leaves stray, decided and rejected ones', () => {
+    const facts = [cand('a', '#######', 20), cand('a', '#####-#####', 3), cand('a', 'X######', 9, 'rejected'), cand('b', '#######', 9, 'confirmed')];
+    expect(loadApprovals(facts, new Set(['a', 'b'])).map((x) => `${x.brokerKey}:${x.value}`)).toEqual(['a:#######']);
+  });
+});

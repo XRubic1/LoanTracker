@@ -34,6 +34,24 @@ export function trustedShapes(summary: ShapeCount[]): ShapeCount[] {
   return summary.filter((s) => s.count >= SHAPE_MIN && s.count / total >= SHAPE_SHARE);
 }
 
+/** An automatic confirmation needs this many invoices, and this share of the broker's, so a stray wrong-division load cannot earn one. */
+export const AUTO_SHAPE_MIN = 8;
+export const AUTO_SHAPE_SHARE = 0.2;
+
+/** The load formats, among these brokers', that were seen often enough on invoices that passed the check to be confirmed by themselves. */
+export function loadApprovals(facts: BrokerFact[], brokerKeys: Set<string>): { brokerKey: string; brokerName: string; value: string }[] {
+  const out: { brokerKey: string; brokerName: string; value: string }[] = [];
+  for (const key of brokerKeys) {
+    const own = facts.filter((f) => f.kind === 'load_format' && f.brokerKey === key && f.status !== 'rejected' && f.status !== 'ignored');
+    const total = own.reduce((sum, f) => sum + f.invoices, 0);
+    for (const f of own) {
+      // Only what nobody has decided about: a person's approval, rejection or ignoring is final.
+      if (f.status === 'candidate' && f.invoices >= AUTO_SHAPE_MIN && f.invoices / total >= AUTO_SHAPE_SHARE) out.push({ brokerKey: f.brokerKey, brokerName: f.brokerName, value: f.value });
+    }
+  }
+  return out;
+}
+
 export interface LoadJudgement {
   /** `fits`: one of the broker's own shapes. `other`: only fits other brokers' shapes. `misfit`: fits nobody's. `unknown`: no shape known for the broker. */
   status: 'fits' | 'other' | 'misfit' | 'unknown';

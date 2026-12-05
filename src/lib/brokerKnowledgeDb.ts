@@ -139,6 +139,20 @@ export async function reviewFact(fact: Pick<BrokerFact, 'brokerKey' | 'brokerNam
   return (data[0] as { reviewed_by: string | null }).reviewed_by ?? '';
 }
 
+/** Confirm load formats by the automatic rule. Only a format still waiting for a decision is touched. */
+export async function autoConfirmLoadFormats(items: { brokerKey: string; value: string }[]): Promise<number> {
+  let saved = 0;
+  for (const item of items) {
+    const save = (changes: Record<string, unknown>) =>
+      client().from('broker_facts').update(changes).eq('broker_key', item.brokerKey).eq('kind', 'load_format').eq('value', item.value).eq('status', 'candidate').select('id');
+    let { data, error } = await save({ status: 'confirmed', auto_confirmed: true });
+    if (error && /auto_confirmed/.test(error.message)) ({ data, error } = await save({ status: 'confirmed' }));
+    if (error) throw explain(error);
+    saved += data?.length ?? 0;
+  }
+  return saved;
+}
+
 /** Batches already learned from, as "account:batch". */
 export async function loadLearnedBatches(): Promise<Set<string>> {
   const learned = new Set<string>();

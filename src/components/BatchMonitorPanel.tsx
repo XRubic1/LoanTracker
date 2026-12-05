@@ -26,15 +26,15 @@ import {
   withReread,
 } from '@/lib/batchMonitor';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
-import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
-import { judgeLoad } from '@/lib/loadNumbers';
+import { checkBroker, loadShape, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
+import { judgeLoad, loadApprovals } from '@/lib/loadNumbers';
 import { applyIdentity, askIdentify, checkIdentity } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConPages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
 import { readBatchInvoice, type Reading } from '@/lib/batchReading';
-import { recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
+import { autoConfirmLoadFormats, loadFacts, recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
 import { recordBrokers } from '@/lib/brokerList';
 import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
@@ -81,6 +81,12 @@ interface Failure {
 }
 
 const tone = (level: BatchResult['status']) => (level === 'error' ? 'text-red' : level === 'warning' ? 'text-yellow' : 'text-green');
+
+/** A load number's format and the number itself, or null when it is not a plain load number. */
+function loadShapeOf(load: string | undefined): { shape: string; example: string } | null {
+  const shape = load ? loadShape(load) : null;
+  return shape && load ? { shape, example: load.trim().toUpperCase().replace(/^#\s*/, '') } : null;
+}
 
 export function BatchMonitorPanel({
   accounts,
@@ -201,6 +207,8 @@ export function BatchMonitorPanel({
       });
       show((a) => (a.phase = 'Reading the invoices'));
       const outcomes: InvoiceOutcome[] = new Array(batch.invoices.length);
+      /** The load number each rate con showed, by invoice. */
+      const rateLoad: string[] = [];
       /** What each invoice's reading taught, kept until the batch is done. Not shown anywhere. */
       const learned: { invoiceKey: number; sightings: Sighting[]; extraction: ExtractionRow | null; wording: ReturnType<typeof samplesFrom> }[] = [];
       let next = 0;
@@ -256,6 +264,7 @@ export function BatchMonitorPanel({
                 system: known[brokerKey(row.customer)]?.domains,
               });
               const loadNo = read?.rateCon.load ?? '';
+              rateLoad[index] = loadNo;
               const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts) : undefined;
               outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
               const kind = outcomes[index].kind;
@@ -273,6 +282,10 @@ export function BatchMonitorPanel({
               }
             }
           }
+          // An invoice whose broker domain was verified shows what that broker's load numbers look like.
+          const passed = outcomes[index];
+          const shown = latest.current.facts && passed?.level === 'ok' && passed.kind === 'matches' ? loadShapeOf(rateLoad[index]) : null;
+          if (shown) learned.find((l) => l.invoiceKey === row.invoice_key)?.sightings.push({ brokerKey: brokerKey(row.customer), brokerName: row.customer.trim().slice(0, 200), kind: 'load_format', value: shown.shape, example: shown.example });
           const o = outcomes[index];
           show((a) => {
             delete a.active[row.invoice_no];
@@ -285,6 +298,12 @@ export function BatchMonitorPanel({
       // A batch is only saved when every invoice was read: one stopped part way would otherwise count as checked.
       if (outcomes.filter(Boolean).length < batch.invoices.length) throw new Error('Stopped before every invoice was read');
       await teach(account, batch.batch_no, learned, batch.invoices.map((i) => i.customer));
+      // Load formats seen often enough on invoices that passed are confirmed by themselves; a person's decisions stand.
+      try {
+        await autoConfirmLoadFormats(loadApprovals(await loadFacts(), new Set(batch.invoices.map((i) => brokerKey(i.customer)))));
+      } catch {
+        // Learning never touches the check itself.
+      }
       return outcomes;
     },
     []
