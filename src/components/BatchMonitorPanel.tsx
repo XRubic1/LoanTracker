@@ -29,6 +29,7 @@ import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConPages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
+import { readScansSetting, setReadScansSetting, stopOcr } from '@/lib/ocr';
 import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
 import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 
@@ -99,14 +100,16 @@ export function BatchMonitorPanel({
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   /** Carriers picked for a test run by hand; none picked means all of them. */
+  /** Read scanned rate cons by text recognition: slower, so it is a choice, remembered in this browser like on Check a batch. */
+  const [ocr, setOcr] = useState(readScansSetting);
   const [picked, setPicked] = useState<number[]>([]);
   const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -137,7 +140,12 @@ export function BatchMonitorPanel({
         while (next < batch.invoices.length && !stop.current) {
           const index = next++;
           const row = batch.invoices[index];
-          const { result, viaSupabase } = await readInvoiceFiles(account.id, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no });
+          const reading = latest.current.ocr;
+          const { result, viaSupabase } = await readInvoiceFiles(
+            account.id,
+            { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
+            { keepScans: true, ocr: reading }
+          );
           if (viaSupabase) {
             // Every invoice would cost Supabase egress: end the run rather than carry on.
             stop.current = true;
@@ -145,11 +153,17 @@ export function BatchMonitorPanel({
           }
           const base = { invoiceNo: row.invoice_no, brokerName: row.customer };
           if (result.kind === 'failed') outcomes[index] = judgeInvoice({ ...base, documents: 'failed', check: null, reason: result.reason });
-          else if (result.kind === 'skipped') outcomes[index] = judgeInvoice({ ...base, documents: 'scan', check: null });
+          else if (result.kind === 'skipped') {
+            outcomes[index] = judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' });
+          }
           else {
             const pages = markInvoicePages(result.pages, latest.current.invoiceLengths[carrierKey(account.label)] ?? 1);
             if (rateConPages(pages).length === 0) {
-              outcomes[index] = judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
+              // Pages with no text are pictures: a scanned rate con, not a missing one.
+              const pictures = pages.some((p) => p.lines.every((line) => line.trim() === ''));
+              outcomes[index] = pictures
+                ? judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' })
+                : judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
             } else {
               const check = checkBroker({
                 pages,
@@ -225,6 +239,7 @@ export function BatchMonitorPanel({
       } catch (err) {
         setError(err instanceof Error ? err.message : 'The check failed');
       } finally {
+        if (latest.current.ocr) void stopOcr();
         busy.current = false;
         setRunning(null);
       }
@@ -326,6 +341,20 @@ export function BatchMonitorPanel({
             <label className="flex items-center gap-2 text-sm text-ink">
               <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
               Check automatically every 30 minutes
+            </label>
+            <label
+              className="flex items-center gap-2 text-sm text-ink"
+              title="Reads scanned rate cons by text recognition, but only on invoices whose rate con could not be read from the PDF text. Slower: a few seconds per scanned page."
+            >
+              <input
+                type="checkbox"
+                checked={ocr}
+                onChange={(e) => {
+                  setOcr(e.target.checked);
+                  setReadScansSetting(e.target.checked);
+                }}
+              />
+              Read scans (slower)
             </label>
             <div>
               <label className={labelClass} htmlFor="monitor-start">From (Macedonia time)</label>

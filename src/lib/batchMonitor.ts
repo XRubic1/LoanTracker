@@ -99,7 +99,9 @@ export function judgeInvoice(input: {
 }): InvoiceOutcome {
   const base = { invoiceNo: input.invoiceNo, broker: input.brokerName.trim(), compared: false };
   if (input.documents === 'failed') return { ...base, level: 'warning', message: `Documents could not be downloaded${input.reason ? ` (${input.reason})` : ''}` };
-  if (input.documents === 'scan') return { ...base, level: 'warning', message: 'The rate con is a scan or has no PDF text, so it was not checked' };
+  if (input.documents === 'scan') {
+    return { ...base, level: 'warning', message: `The rate con is a scan or has no PDF text, so it was not checked${input.reason ? ` (${input.reason})` : ''}` };
+  }
   if (input.documents === 'no_rate_con' || !input.check) return { ...base, level: 'warning', message: 'No rate confirmation was found in the documents' };
   const { status, problems, trusted, domains } = input.check;
   if (status === 'verified') return { ...base, compared: true, level: 'ok', message: '' };
