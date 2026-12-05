@@ -15,6 +15,7 @@ import {
   findPageDomains,
   hasUnusualCharacters,
   isFreeMail,
+  isIgnoredDomain,
   registrableDomain,
   resemblance,
   type FoundDomain,
@@ -295,7 +296,8 @@ export function checkBroker(input: {
 }): BrokerCheck {
   const { pages, brokerName, carrierName, facts } = input;
   const key = brokerKey(brokerName);
-  const system = input.system ?? [];
+  // A domain ignored everywhere (a payment service) says nothing about the broker, even when the portal holds it.
+  const system = (input.system ?? []).filter((d) => !isIgnoredDomain(d));
   const taught = [...ruleDomains(input.rules[key]?.domain), ...system];
   const domains = findPageDomains(valuePages(pages)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught, system }));
   const trusted = trustedDomains(brokerName, facts, taught);

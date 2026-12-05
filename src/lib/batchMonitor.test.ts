@@ -257,3 +257,21 @@ describe('reading flagged invoices again', () => {
     expect(result.problems[0]).toMatchObject({ invoiceNo: '2', level: 'error' });
   });
 });
+
+describe('judgeInvoice with the broker\'s own domain beside others', () => {
+  it('is fine when the verified domain is on the rate con even if a neighbour is suspect', () => {
+    const check = {
+      brokerKey: 'ryder',
+      status: 'suspect',
+      domains: [
+        { domain: 'ryder.com', status: 'verified', detail: '' },
+        { domain: 'ryder.cir', status: 'lookalike', detail: 'x' },
+      ],
+      trusted: ['ryder.com'],
+      problems: ['Email domain: ryder.cir'],
+      wrongBroker: [],
+      load: { status: 'none' },
+    } as unknown as Parameters<typeof judgeInvoice>[0]['check'];
+    expect(judgeInvoice({ invoiceNo: '1', brokerName: 'RYDER', documents: 'read', check }).level).toBe('ok');
+  });
+});

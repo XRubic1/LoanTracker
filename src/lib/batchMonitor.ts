@@ -121,7 +121,9 @@ export function judgeInvoice(input: {
   }
   const { status, problems, trusted, domains } = input.check;
   const seen = { compared: true, expected: trusted, found: domains.filter((d) => d.status !== 'free' && d.status !== 'carrier').map((d) => d.domain) };
-  if (status === 'verified') return { ...base, ...seen, level: 'ok', kind: 'matches', label: 'Matches', message: '' };
+  // The broker's own domain is on the rate con: other addresses beside it (a misread, a neighbour's) do not matter here.
+  const ownDomain = domains.some((d) => d.status === 'verified') && input.check.wrongBroker.length === 0;
+  if (status === 'verified' || ownDomain) return { ...base, ...seen, level: 'ok', kind: 'matches', label: 'Matches', message: '' };
   if (status === 'suspect' || status === 'missing') {
     const wrong = input.check.wrongBroker.length > 0;
     return {
