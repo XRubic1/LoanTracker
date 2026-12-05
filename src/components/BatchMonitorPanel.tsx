@@ -98,6 +98,9 @@ export function BatchMonitorPanel({
   const [last, setLast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  /** Carriers picked for a test run by hand; none picked means all of them. */
+  const [picked, setPicked] = useState<number[]>([]);
+  const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
   const busy = useRef(false);
   const lastSlot = useRef('');
@@ -172,14 +175,16 @@ export function BatchMonitorPanel({
   );
 
   const execute = useCallback(
-    async (day: string, mode: 'auto' | 'manual', recheck: boolean) => {
+    async (day: string, mode: 'auto' | 'manual', recheck: boolean, only: number[] = []) => {
       if (busy.current) return;
       busy.current = true;
       stop.current = false;
+      // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
+      const carriers = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       setError(null);
       setFailures([]);
       setWaiting([]);
-      setRunning({ mode, day, carrier: '', index: 0, total: accounts.length });
+      setRunning({ mode, day, carrier: '', index: 0, total: carriers.length });
       try {
         const done = await refresh(day);
         const checked = new Set(done.map((r) => `${r.accountId}:${r.batchNo}`));
@@ -190,7 +195,7 @@ export function BatchMonitorPanel({
           // Without the saved portal domains only the confirmed ones are used.
         }
         const summary = await runDay(
-          accounts.map((a) => ({ id: a.id, label: a.label })),
+          carriers.map((a) => ({ id: a.id, label: a.label })),
           day,
           {
             batches: (account, date, skip) => fetchDayBatches(account.id, date, skip),
@@ -360,11 +365,11 @@ export function BatchMonitorPanel({
                 setViewDay(testDay);
                 latest.current.viewDay = testDay;
                 setResults([]);
-                void execute(testDay, 'manual', true);
+                void execute(testDay, 'manual', true, picked);
               }}
               className="btn-primary px-4 py-2 text-sm"
             >
-              Run for this date
+              {picked.length ? `Run for this date · ${picked.length} carrier${picked.length === 1 ? '' : 's'}` : 'Run for this date · all carriers'}
             </button>
             {running && (
               <button type="button" onClick={() => (stop.current = true)} className="border border-border px-3 py-2 text-xs text-muted2 hover:border-red hover:text-red">
@@ -377,7 +382,46 @@ export function BatchMonitorPanel({
               </button>
             )}
           </div>
-          <p className="text-xs text-muted">Running for a date checks every processed batch of that day again, even ones already checked.</p>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className={labelClass} htmlFor="monitor-pick" style={{ marginBottom: 0 }}>
+                Carriers for the test
+              </label>
+              <input
+                id="monitor-pick"
+                value={pickFilter}
+                onChange={(e) => setPickFilter(e.target.value)}
+                placeholder="Search a carrier"
+                className={`${inputClass} w-[220px]`}
+              />
+              <span className="text-xs text-muted">{picked.length ? `${picked.length} picked` : 'none picked: all carriers'}</span>
+              {picked.length > 0 && (
+                <button type="button" className="text-xs text-accent underline" onClick={() => setPicked([])}>
+                  Clear
+                </button>
+              )}
+            </div>
+            <ul className="max-h-[150px] overflow-y-auto border border-border text-xs">
+              {accounts
+                .filter((a) => picked.includes(a.id) || a.label.toLowerCase().includes(pickFilter.trim().toLowerCase()))
+                .map((a) => (
+                  <li key={a.id}>
+                    <label className="flex cursor-pointer items-center gap-2 px-2 py-1 hover:bg-surface">
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(a.id)}
+                        onChange={(e) => setPicked((list) => (e.target.checked ? [...list, a.id] : list.filter((id) => id !== a.id)))}
+                      />
+                      <span className="text-ink">{a.label}</span>
+                    </label>
+                  </li>
+                ))}
+            </ul>
+          </div>
+          <p className="text-xs text-muted">
+            Running for a date checks every processed batch of that day again, even ones already checked. Pick one or two carriers to try it
+            quickly; the automatic check always covers all of them.
+          </p>
           {running && (
             <p className="text-xs tabular-nums text-ink">
               {running.day}: carrier {Math.min(running.index + 1, running.total)} of {running.total}
