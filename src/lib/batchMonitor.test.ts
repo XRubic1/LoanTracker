@@ -284,3 +284,11 @@ describe('judgeInvoice with a load number of another broker', () => {
     expect(out.message).toContain('CARDINAL');
   });
 });
+
+describe('judgeBatch with invoices marked OK', () => {
+  it('ignores what a person marked fine', () => {
+    const bad: InvoiceOutcome = { invoiceNo: '1', broker: 'A', level: 'error', message: 'x', compared: true };
+    expect(judgeBatch([bad])).toBe('error');
+    expect(judgeBatch([{ ...bad, markedOk: true }])).toBe('ok');
+  });
+});

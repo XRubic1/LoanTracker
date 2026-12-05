@@ -12,6 +12,7 @@ import {
   businessDay,
   DEFAULT_WINDOW,
   inWindow,
+  judgeBatch,
   judgeInvoice,
   MONITOR_ZONE,
   nextRun,
@@ -372,7 +373,7 @@ export function BatchMonitorPanel({
         for (const [index, target] of targets.entries()) {
           if (stop.current) break;
           setRunning({ mode: 'manual', day, carrier: target.accountLabel, index, total: targets.length });
-          const flagged = new Set(target.problems.filter((p) => p.level === 'warning').map((p) => p.invoiceNo));
+          const flagged = new Set(target.problems.filter((p) => p.level === 'warning' && !p.markedOk).map((p) => p.invoiceNo));
           if (flagged.size === 0) continue;
           try {
             // Only this batch's invoices are listed: the carrier's other batches are named so they are skipped.
@@ -470,7 +471,7 @@ export function BatchMonitorPanel({
     return [...groups].sort(([a], [b]) => a.localeCompare(b));
   }, [results]);
   /** Batches with an invoice marked to look at. */
-  const toLookAt = useMemo(() => results.filter((r) => r.problems.some((p) => p.level === 'warning')), [results]);
+  const toLookAt = useMemo(() => results.filter((r) => r.problems.some((p) => p.level === 'warning' && !p.markedOk)), [results]);
   const clearDay = async () => {
     const day = viewDay;
     if (!window.confirm(`Delete everything saved for ${day}? Its batches will be checked again from scratch on the next run.`)) return;
@@ -486,6 +487,19 @@ export function BatchMonitorPanel({
   /** A client with anything to look at starts open, one that all matches starts closed; a click turns that round. */
   const carrierOpen = (carrier: string, batches: BatchResult[]) => batches.some((x) => x.status !== 'ok') !== open.has(`carrier:${carrier}`);
 
+  /** A person's word that these invoices are fine (or, undone, not): saved with the batch, which is judged again. */
+  const markOk = async (batch: BatchResult, invoiceNos: string[], ok: boolean) => {
+    const chosen = new Set(invoiceNos);
+    const problems = batch.problems.map((p) => (chosen.has(p.invoiceNo) ? { ...p, markedOk: ok || undefined } : p));
+    const updated: BatchResult = { ...batch, problems, status: judgeBatch(problems) };
+    try {
+      await saveResult(updated);
+      setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save');
+    }
+  };
+
   const toggle = (key: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -495,7 +509,7 @@ export function BatchMonitorPanel({
 
   const upcoming = nextRun(now, window_);
   const inside = inWindow(now, window_);
-  const flaggedCount = toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning').length, 0);
+  const flaggedCount = toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning' && !p.markedOk).length, 0);
   const errorBatches = results.filter((r) => r.status === 'error');
   useEffect(() => {
     if (!running) {
@@ -720,8 +734,8 @@ export function BatchMonitorPanel({
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-ink">
             {errorBatches.map((b) => (
               <li key={`${b.accountId}:${b.batchNo}`}>
-                {b.accountLabel} · batch #{b.batchNo}: {b.problems.filter((p) => p.level === 'error').length} invoice
-                {b.problems.filter((p) => p.level === 'error').length === 1 ? '' : 's'} with a broker mismatch
+                {b.accountLabel} · batch #{b.batchNo}: {b.problems.filter((p) => p.level === 'error' && !p.markedOk).length} invoice
+                {b.problems.filter((p) => p.level === 'error' && !p.markedOk).length === 1 ? '' : 's'} with a broker mismatch
               </li>
             ))}
           </ul>
@@ -756,7 +770,8 @@ export function BatchMonitorPanel({
               {carrierOpen(carrier, batches) && batches.map((b) => {
                 const key = `${b.accountId}:${b.batchNo}`;
                 const shown = open.has(key) ? b.problems : b.problems.slice(0, 5);
-                const hasWarning = b.problems.some((p) => p.level === 'warning');
+                const hasWarning = b.problems.some((p) => p.level === 'warning' && !p.markedOk);
+                const open_ = b.problems.filter((p) => !p.markedOk);
                 return (
                   <div key={key} className="border-b border-border last:border-b-0">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs">
@@ -783,18 +798,26 @@ export function BatchMonitorPanel({
                           <div
                             key={`${p.invoiceNo}:${i}`}
                             title={p.message}
-                            className={`flex items-center gap-2 border-b border-border px-4 py-0.5 text-[11px] leading-5 last:border-b-0 ${p.level === 'error' ? 'bg-red/5' : ''}`}
+                            className={`flex items-center gap-2 border-b border-border px-4 py-0.5 text-[11px] leading-5 last:border-b-0 ${p.markedOk ? 'opacity-50' : p.level === 'error' ? 'bg-red/5' : ''}`}
                           >
                             <span className="w-14 shrink-0 font-semibold tabular-nums text-ink">#{p.invoiceNo}</span>
                             <span className="w-44 shrink-0 truncate text-ink">{p.broker}</span>
                             <span className="w-28 shrink-0">
-                              <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>
+                              {p.markedOk ? <Badge variant="ok">Marked OK</Badge> : <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>}
                             </span>
                             <span className="min-w-0 flex-1 truncate font-mono text-muted">
                               {p.compared && (p.expected?.length || p.found?.length) ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
                             </span>
+                            <button type="button" className="shrink-0 text-accent underline" onClick={() => void markOk(b, [p.invoiceNo], !p.markedOk)}>
+                              {p.markedOk ? 'undo' : 'mark OK'}
+                            </button>
                           </div>
                         ))}
+                        {open_.length > 1 && (
+                          <button type="button" className="w-full border-t border-border px-4 py-1.5 text-left text-xs text-accent underline" onClick={() => void markOk(b, open_.map((p) => p.invoiceNo), true)}>
+                            Mark all {open_.length} OK
+                          </button>
+                        )}
                         {b.problems.length > 5 && (
                           <button type="button" className="w-full border-t border-border px-4 py-1.5 text-left text-xs text-accent underline" onClick={() => toggle(key)}>
                             {open.has(key) ? 'show fewer' : `show all ${b.problems.length}`}

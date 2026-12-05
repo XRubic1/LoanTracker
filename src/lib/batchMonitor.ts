@@ -94,6 +94,8 @@ export interface InvoiceOutcome {
   message: string;
   /** The rate con was read and its domains compared with the system. */
   compared: boolean;
+  /** A person looked at it and says it is fine: it no longer counts against the batch. */
+  markedOk?: boolean;
   /** The AI took a second look at this mismatch. */
   aiChecked?: boolean;
 }
@@ -167,7 +169,8 @@ function judgeDomains(input: Parameters<typeof judgeInvoice>[0]): InvoiceOutcome
 }
 
 /** A batch is an error when any invoice is, otherwise a warning when any needs a look. */
-export function judgeBatch(outcomes: InvoiceOutcome[]): Level {
+export function judgeBatch(all: InvoiceOutcome[]): Level {
+  const outcomes = all.filter((o) => !o.markedOk);
   return outcomes.some((o) => o.level === 'error') ? 'error' : outcomes.some((o) => o.level === 'warning') ? 'warning' : 'ok';
 }
 
