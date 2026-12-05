@@ -5,6 +5,7 @@
  * can be run by hand for any past date to test it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hasBody } from '@/lib/pdfText';
 import { Badge } from '@/components/Badge';
 import { Section } from '@/components/Section';
 import type { RuleBook } from '@/lib/batchReading';
@@ -246,9 +247,9 @@ export function BatchMonitorPanel({
               extraction: extractionOf(who, read),
               wording: learnWording ? samplesFrom({ pages, brokerKey: who.brokerKey, invoicePages, billedAmount: row.amount, portalLoad: '' }) : [],
             });
-            if (rateConPages(pages).length === 0) {
+            if (rateConPages(pages).filter((p) => hasBody(p.lines)).length === 0) {
               // Pages with no text are pictures: a scanned rate con, not a missing one.
-              const pictures = pages.some((p) => p.lines.every((line) => line.trim() === ''));
+              const pictures = pages.some((p) => !hasBody(p.lines));
               outcomes[index] = pictures
                 ? judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' })
                 : judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
@@ -273,7 +274,7 @@ export function BatchMonitorPanel({
               if (latest.current.aiCheck && unsettled) {
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · AI reads who the broker is`));
                 try {
-                  const text = rateConPages(pages).map((p) => p.lines.join(' | '));
+                  const text = rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
                   const { fields } = await askIdentify(text, account.label);
                   outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
                 } catch {

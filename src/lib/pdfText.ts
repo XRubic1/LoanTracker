@@ -9,6 +9,14 @@ export interface TextPiece {
   width: number;
 }
 
+/**
+ * Whether a page's text is a page's worth of text. A scanned page often still carries a line or two of real text
+ * (a "Created by LoadIO, page 3 of 6" footer), which would pass for a rate con with nothing in it.
+ */
+export function hasBody(lines: string[]): boolean {
+  return lines.join('').replace(/\s/g, '').length >= 90;
+}
+
 /** Rebuild lines from positioned pieces: top to bottom, left to right, with " | " across wide gaps. */
 export function itemsToLines(items: TextPiece[]): string[] {
   const lines: { y: number; parts: { x: number; width: number; text: string }[] }[] = [];

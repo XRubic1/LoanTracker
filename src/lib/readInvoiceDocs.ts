@@ -4,7 +4,7 @@ import type { GrayPage } from '@/lib/logoMatch';
 import { grayPages } from '@/lib/rasterizePdf';
 import { inReadingOrder, isRateConComplete } from '@/lib/rateCon';
 import { MAX_OCR_PAGES, ocrPdfPages } from '@/lib/ocr';
-import { pdfPageText } from '@/lib/pdfText';
+import { hasBody, pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
 /** An invoice's text is kept, so newly taught rules apply at once without fetching it again. */
@@ -47,7 +47,7 @@ async function drawForLogos(pages: ReadPage[], files: { file_name: string; blob:
 
 /** Fill pages that are only a picture with recognised text, up to what is left of the invoice's budget. */
 async function readScans(read: { lines: string[] }[], blob: Blob, budget: { left: number }) {
-  const wanted = read.flatMap((p, i) => (p.lines.length === 0 ? [i + 1] : [])).slice(0, budget.left);
+  const wanted = read.flatMap((p, i) => (!hasBody(p.lines) ? [i + 1] : [])).slice(0, budget.left);
   if (wanted.length === 0) return;
   try {
     const found = await ocrPdfPages(await bytesOf(blob), wanted);
@@ -96,7 +96,7 @@ async function readFiles(
   const build = (): ReadPage[] => parts.flatMap(({ name, read }) => read.map((p, index) => ({ file: name, page: index + 1, ...p })));
   let pages = build();
   // Picture pages are read by recognition (slow) only when the text did not give the rate confirmation.
-  if (ocr && pages.some((p) => p.lines.length === 0) && !isRateConComplete(pages)) {
+  if (ocr && pages.some((p) => !hasBody(p.lines)) && !isRateConComplete(pages)) {
     const scanning = performance.now();
     for (const part of parts) await readScans(part.read, part.blob, budget);
     if (times) times.scans += performance.now() - scanning;

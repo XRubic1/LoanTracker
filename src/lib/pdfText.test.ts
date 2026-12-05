@@ -57,3 +57,14 @@ describe('an invoice read before cities were joined', () => {
     expect(shown[0].segments.map((s) => s.text)).toContain('HUMBLE, TX 77338');
   });
 });
+
+import { hasBody } from '@/lib/pdfText';
+describe('hasBody', () => {
+  it('is false for a scanned page that only carries a footer', () => {
+    expect(hasBody(['KANONE LLC Created by:Andjela - 6 LoadIO https://www.loadio.app/ Page 3 of 6'])).toBe(false);
+    expect(hasBody([])).toBe(false);
+  });
+  it('is true for a page of text', () => {
+    expect(hasBody(['Watco Supply Chain Services LLC DBA Watco Logistics 621 W Apple Blossom Ave Lowell, AR 72745 Phone: 479-358-9884'])).toBe(true);
+  });
+});
