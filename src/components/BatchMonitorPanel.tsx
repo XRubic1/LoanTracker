@@ -24,7 +24,7 @@ import {
   type MonitorAccount,
   withReread,
 } from '@/lib/batchMonitor';
-import { BATCH_MONITOR_SQL_FILE, claimSlot, loadResults, saveResult } from '@/lib/batchMonitorDb';
+import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { askDomains, checkDomainAnswer, withDomainVerdict } from '@/lib/domainAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
@@ -439,6 +439,18 @@ export function BatchMonitorPanel({
   }, [results]);
   /** Batches with an invoice marked to look at. */
   const toLookAt = useMemo(() => results.filter((r) => r.problems.some((p) => p.level === 'warning')), [results]);
+  const clearDay = async () => {
+    const day = viewDay;
+    if (!window.confirm(`Delete everything saved for ${day}? Its batches will be checked again from scratch on the next run.`)) return;
+    try {
+      await clearResults(day);
+      setError(null);
+      await refresh(day);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear the results');
+    }
+  };
+
   const toggle = (key: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -584,7 +596,7 @@ export function BatchMonitorPanel({
           {error && (
             <p role="alert" className="text-sm text-red">
               {error}
-              {error.includes(BATCH_MONITOR_SQL_FILE) && ' Then reload the page.'}
+              {(error.includes(BATCH_MONITOR_SQL_FILE) || error.includes(BATCH_MONITOR_CLEAR_SQL_FILE)) && ' Then try again.'}
             </p>
           )}
         </div>
@@ -599,6 +611,17 @@ export function BatchMonitorPanel({
             </button>
           )}
         </h3>
+        {results.length > 0 && (
+          <button
+            type="button"
+            disabled={Boolean(running)}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:border-red hover:text-red disabled:opacity-50"
+            title="Deletes this day's saved results so they can be checked afresh"
+            onClick={() => void clearDay()}
+          >
+            Clear this day's results
+          </button>
+        )}
         {flaggedCount > 0 && (
           <button
             type="button"

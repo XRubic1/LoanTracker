@@ -87,3 +87,17 @@ export async function claimSlot(slot: string, day: string): Promise<boolean> {
   if (error.code === '23505') return false;
   throw explain(error);
 }
+
+export const BATCH_MONITOR_CLEAR_SQL_FILE = '20261205110000_batch_monitor_clear.sql';
+
+/** Removes everything saved for one day, so its batches are checked afresh. Returns how many results went. */
+export async function clearResults(day: string): Promise<number> {
+  const { data, error } = await client().from('batch_monitor_results').delete().eq('day', day).select('batch_no');
+  if (error) {
+    if (error.code === '42501' || /permission denied/i.test(error.message)) {
+      throw new Error(`Clearing is not allowed yet: run the SQL file ${BATCH_MONITOR_CLEAR_SQL_FILE} in Supabase.`);
+    }
+    throw explain(error);
+  }
+  return (data ?? []).length;
+}
