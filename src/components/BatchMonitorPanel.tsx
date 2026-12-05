@@ -30,7 +30,7 @@ import { loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
 import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/verdicts';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, loadShape, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
-import { judgeLoad, loadApprovals } from '@/lib/loadNumbers';
+import { candidateLoads, judgeLoad, loadApprovals } from '@/lib/loadNumbers';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
@@ -287,7 +287,7 @@ export function BatchMonitorPanel({
               });
               const loadNo = read?.rateCon.load ?? '';
               rateLoad[index] = loadNo;
-              const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts) : undefined;
+              const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts, candidateLoads(rateConPages(pages).flatMap((p) => p.lines))) : undefined;
               outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
               const kind = outcomes[index].kind;
               // Everything the plain comparison could not settle goes to the AI, which reads who the broker is without being told.

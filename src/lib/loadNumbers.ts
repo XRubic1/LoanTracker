@@ -52,6 +52,16 @@ export function loadApprovals(facts: BrokerFact[], brokerKeys: Set<string>): { b
   return out;
 }
 
+/** Every number-like word on these lines: what the load number could be, whichever the reader took. */
+export function candidateLoads(lines: string[]): string[] {
+  const found = new Set<string>();
+  for (const m of lines.join(' ').matchAll(/\b[A-Za-z0-9][A-Za-z0-9-]{3,28}[A-Za-z0-9]\b/g)) {
+    if (/[0-9]{3}/.test(m[0])) found.add(m[0]);
+    if (found.size >= 400) break;
+  }
+  return [...found];
+}
+
 export interface LoadJudgement {
   /** `fits`: one of the broker's own shapes. `other`: only fits other brokers' shapes. `misfit`: fits nobody's. `unknown`: no shape known for the broker. */
   status: 'fits' | 'other' | 'misfit' | 'unknown';
@@ -63,12 +73,15 @@ export interface LoadJudgement {
 }
 
 /** A load number set against what is confirmed for the billed broker and for every other broker. */
-export function judgeLoad(number: string, brokerKey: string, facts: BrokerFact[]): LoadJudgement {
+export function judgeLoad(number: string, brokerKey: string, facts: BrokerFact[], alsoSeen: string[] = []): LoadJudgement {
   const load = number.trim();
   const formats = facts.filter((f) => f.kind === 'load_format' && f.status === 'confirmed');
   const mine = formats.filter((f) => f.brokerKey === brokerKey).map((f) => f.value);
   if (!load || mine.length === 0) return { status: 'unknown', number: load, expected: mine, others: [] };
   if (mine.some((shape) => fitsShape(load, shape))) return { status: 'fits', number: load, expected: mine, others: [] };
+  // The reader may have taken another reference for the load number: any number on the rate con in the broker's own format settles it.
+  const own = alsoSeen.find((token) => mine.some((shape) => fitsShape(token, shape)));
+  if (own) return { status: 'fits', number: own, expected: mine, others: [] };
   const others = [...new Set(formats.filter((f) => f.brokerKey !== brokerKey && fitsShape(load, f.value)).map((f) => f.brokerName))];
   return { status: others.length ? 'other' : 'misfit', number: load, expected: mine, others };
 }

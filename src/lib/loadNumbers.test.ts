@@ -32,3 +32,13 @@ describe('loadApprovals', () => {
     expect(loadApprovals(facts, new Set(['a', 'b'])).map((x) => `${x.brokerKey}:${x.value}`)).toEqual(['a:#######']);
   });
 });
+
+import { candidateLoads } from '@/lib/loadNumbers';
+describe('a load number the reader missed', () => {
+  const facts = [fact('cardinal', 'CARDINAL', '#####-#####'), fact('chr', 'C.H. ROBINSON', '#########')];
+  it('is settled by another number on the rate con in the broker\'s format', () => {
+    const seen = candidateLoads(['Order 400842931 Load 31449-02309 Phone 555']);
+    expect(judgeLoad('400842931', 'cardinal', facts).status).toBe('other');
+    expect(judgeLoad('400842931', 'cardinal', facts, seen)).toMatchObject({ status: 'fits', number: '31449-02309' });
+  });
+});
