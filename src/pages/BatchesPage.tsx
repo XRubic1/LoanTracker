@@ -5,6 +5,7 @@ import { AutoLearnPanel } from '@/components/AutoLearnPanel';
 import { BatchMonitorPanel } from '@/components/BatchMonitorPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
+import { LoadNumbersPanel } from '@/components/LoadNumbersPanel';
 import { IgnoredDomainsPanel } from '@/components/IgnoredDomainsPanel';
 import { RateConProfilePanel } from '@/components/RateConProfilePanel';
 import { Section } from '@/components/Section';
@@ -74,6 +75,7 @@ const TABS = [
   ['profile', 'Rate con profile'],
   ['daily', 'Daily check'],
   ['brokers', 'Brokers'],
+  ['loads', 'Load numbers'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -884,6 +886,7 @@ export function BatchesPage() {
       {tab === 'brokers' && directoryError && (
         <p className="border border-border px-3 py-2 text-sm text-yellow">{directoryError}</p>
       )}
+      {tab === 'loads' && <LoadNumbersPanel accounts={accounts ?? []} facts={facts} onLearned={refreshFacts} />}
       {tab === 'brokers' && <SystemEmailsPanel rows={systemDomains} />}
       {tab === 'brokers' && <IgnoredDomainsPanel ignored={ignored} busy={saving} onChange={changeIgnored} />}
       {tab === 'brokers' && (

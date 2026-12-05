@@ -4,6 +4,7 @@
  * rate confirmations' email domains say about their brokers.
  */
 import type { BrokerCheck } from '@/lib/brokerKnowledge';
+import type { LoadJudgement } from '@/lib/loadNumbers';
 
 export const MONITOR_ZONE = 'Europe/Skopje';
 export const SLOT_MINUTES = 30;
@@ -76,7 +77,7 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 export type Level = 'ok' | 'warning' | 'error';
 
 /** What is wrong, in a word, for the list. */
-export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread';
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load';
 
 export interface InvoiceOutcome {
   invoiceNo: string;
@@ -108,7 +109,25 @@ export function judgeInvoice(input: {
   check: BrokerCheck | null;
   /** Why the documents could not be had. */
   reason?: string;
+  /** The rate con's load number against the formats learned for the billed broker. */
+  load?: LoadJudgement;
 }): InvoiceOutcome {
+  const outcome = judgeDomains(input);
+  const load = input.load;
+  // A load number that fits another broker's format and not this one's: billed to the wrong broker or division.
+  if (load?.status === 'other' && outcome.kind !== 'wrong_broker') {
+    return {
+      ...outcome,
+      level: 'error',
+      kind: 'wrong_load',
+      label: 'Load of another broker',
+      message: `Load ${load.number} looks like ${load.others.join(' / ')}, not ${outcome.broker}. ${outcome.broker}'s loads look like ${load.expected.join(', ')}.${outcome.message ? ` ${outcome.message}` : ''}`,
+    };
+  }
+  return outcome;
+}
+
+function judgeDomains(input: Parameters<typeof judgeInvoice>[0]): InvoiceOutcome {
   const base = { invoiceNo: input.invoiceNo, broker: input.brokerName.trim(), compared: false };
   if (input.documents === 'failed') {
     return { ...base, level: 'warning', kind: 'failed', label: 'Not downloaded', message: `Documents could not be downloaded${input.reason ? ` (${input.reason})` : ''}` };

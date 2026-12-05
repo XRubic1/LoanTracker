@@ -26,6 +26,7 @@ import {
 } from '@/lib/batchMonitor';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
+import { judgeLoad } from '@/lib/loadNumbers';
 import { askDomains, checkDomainAnswer, withDomainVerdict } from '@/lib/domainAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
@@ -253,8 +254,10 @@ export function BatchMonitorPanel({
                 rules: latest.current.rules,
                 system: known[brokerKey(row.customer)]?.domains,
               });
-              outcomes[index] = judgeInvoice({ ...base, documents: 'read', check });
-              const flagged = outcomes[index].level === 'error';
+              const loadNo = read?.rateCon.load ?? '';
+              const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts) : undefined;
+              outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
+              const flagged = outcomes[index].level === 'error' && outcomes[index].kind !== 'wrong_load';
               const system = outcomes[index].expected ?? [];
               if (latest.current.aiCheck && flagged && system.length > 0) {
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · AI double-check`));

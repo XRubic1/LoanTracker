@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import { judgeLoad, summariseLoads, trustedShapes } from '@/lib/loadNumbers';
+import type { BrokerFact } from '@/lib/brokerKnowledge';
+
+const fact = (brokerKey: string, brokerName: string, value: string): BrokerFact => ({ brokerKey, brokerName, kind: 'load_format', value, status: 'confirmed', invoices: 9, batches: 3, example: null, reviewedBy: null });
+
+describe('summariseLoads', () => {
+  it('counts shapes and keeps only the usual ones', () => {
+    const s = summariseLoads(['1763099', '1763100', '1763101', '1763102', '12345-67899', '123']);
+    expect(s[0]).toMatchObject({ shape: '#######', count: 4 });
+    expect(trustedShapes(s).map((x) => x.shape)).toEqual(['#######']);
+  });
+});
+
+describe('judgeLoad', () => {
+  const facts = [fact('ryder', 'RYDER INTEGRATED', '#######'), fact('cardinal', 'CARDINAL', '#####-#####')];
+  it('fits the broker\'s own shape', () => expect(judgeLoad('1763099', 'ryder', facts).status).toBe('fits'));
+  it('names the broker whose shape it fits instead', () => {
+    expect(judgeLoad('12345-67899', 'ryder', facts)).toMatchObject({ status: 'other', others: ['CARDINAL'] });
+  });
+  it('is a misfit when nobody\'s shape fits and unknown without shapes', () => {
+    expect(judgeLoad('AB-1', 'ryder', facts).status).toBe('misfit');
+    expect(judgeLoad('1763099', 'nobody', facts).status).toBe('unknown');
+  });
+});

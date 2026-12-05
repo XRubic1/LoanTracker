@@ -275,3 +275,12 @@ describe('judgeInvoice with the broker\'s own domain beside others', () => {
     expect(judgeInvoice({ invoiceNo: '1', brokerName: 'RYDER', documents: 'read', check }).level).toBe('ok');
   });
 });
+
+describe('judgeInvoice with a load number of another broker', () => {
+  it('is an error naming the other broker, even when the domain matches', () => {
+    const check = { brokerKey: 'ryder', status: 'verified', domains: [{ domain: 'ryder.com', status: 'verified', detail: '' }], trusted: ['ryder.com'], problems: [], wrongBroker: [], load: { status: 'none' } } as unknown as Parameters<typeof judgeInvoice>[0]['check'];
+    const out = judgeInvoice({ invoiceNo: '9', brokerName: 'RYDER INTEGRATED', documents: 'read', check, load: { status: 'other', number: '12345-67899', expected: ['#######'], others: ['CARDINAL'] } });
+    expect(out).toMatchObject({ level: 'error', kind: 'wrong_load' });
+    expect(out.message).toContain('CARDINAL');
+  });
+});
