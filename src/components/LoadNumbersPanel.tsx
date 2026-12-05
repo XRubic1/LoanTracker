@@ -9,7 +9,7 @@ import { Section } from '@/components/Section';
 import { describeShape, loadShape, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
 import { mergeCarrierBrokers, splitInvoices } from '@/lib/history';
-import { summariseLoads, trustedShapes, type ShapeCount } from '@/lib/loadNumbers';
+import { prefixShape, refinedShapes, summariseLoads, trustedShapes, type ShapeCount } from '@/lib/loadNumbers';
 import { fetchCarrierBrokers, searchPortalInvoices, type PortalAccount } from '@/lib/portalUpload';
 import { brokerKey } from '@/lib/rateConRules';
 
@@ -78,13 +78,20 @@ export function LoadNumbersPanel({ accounts, facts, onLearned }: { accounts: Por
         }
       }
       // What was found is saved as sightings, then the formats that are common enough are confirmed.
-      for (const list of keep.values()) {
+      for (const [key, list] of keep) {
+        // Where nearly all of a broker's loads of one shape start with the same digits, those digits are part of its format.
+        const fine = new Set(refinedShapes(found.get(key)?.loads ?? []).map((s) => s.shape));
+        for (const one of list) {
+          const load = one.sightings[0]?.example ?? '';
+          const refined = prefixShape(load);
+          if (refined && fine.has(refined)) one.sightings.push({ ...one.sightings[0], value: refined });
+        }
         for (const one of list) await recordSightings({ accountId: one.accountId, label: one.label, batchNo: one.batchNo }, [{ invoiceKey: one.invoiceKey, sightings: one.sightings }]);
       }
       let confirmed = 0;
       for (const row of found.values()) {
         const rejected = new Set(facts.filter((f) => f.kind === 'load_format' && f.brokerKey === row.key && f.status === 'rejected').map((f) => f.value));
-        for (const s of trustedShapes(summariseLoads(row.loads))) {
+        for (const s of [...trustedShapes(summariseLoads(row.loads)), ...refinedShapes(row.loads)]) {
           if (rejected.has(s.shape)) continue;
           await reviewFact({ brokerKey: row.key, brokerName: row.name, kind: 'load_format', value: s.shape }, 'confirmed');
           confirmed += 1;
@@ -143,7 +150,7 @@ export function LoadNumbersPanel({ accounts, facts, onLearned }: { accounts: Por
         <Section title="Found this run">
           <div className="space-y-2">
             {rows.map((r) => {
-              const summary: ShapeCount[] = summariseLoads(r.loads);
+              const summary: ShapeCount[] = [...summariseLoads(r.loads), ...refinedShapes(r.loads)];
               return (
                 <div key={r.key} className="rounded-lg border border-border px-3 py-2 text-xs">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">

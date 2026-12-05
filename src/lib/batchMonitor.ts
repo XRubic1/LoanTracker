@@ -126,7 +126,9 @@ export function judgeInvoice(input: {
     // Plain digits fit many brokers: red only for a format with its own look, or a broker whose name is related.
     const mine = new Set(nameWords(outcome.broker));
     const related = load.others.some((o) => nameWords(o).some((w) => mine.has(w)));
-    const distinctive = !/^\d+$/.test(load.number.replace(/^#\s*/, ''));
+    const distinctive = load.specific || !/^\d+$/.test(load.number.replace(/^#\s*/, ''));
+    // The broker's own domain is on the rate con and the load number is only a count of digits many brokers share: nothing to say.
+    if (outcome.level === 'ok' && !distinctive && !related) return outcome;
     return {
       ...outcome,
       level: distinctive || related ? 'error' : 'warning',

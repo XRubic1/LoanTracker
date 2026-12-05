@@ -42,3 +42,23 @@ describe('a load number the reader missed', () => {
     expect(judgeLoad('400842931', 'cardinal', facts, seen)).toMatchObject({ status: 'fits', number: '31449-02309' });
   });
 });
+
+import { prefixShape, refinedShapes, loadShapes } from '@/lib/loadNumbers';
+describe('refined formats with fixed leading digits', () => {
+  it('fixes the first digits of a load number', () => {
+    expect(prefixShape('40491294')).toBe('40######');
+    expect(prefixShape('31449-02309')).toBe('31###-#####');
+    expect(loadShapes('40491294')).toEqual(['########', '40######']);
+  });
+  it('keeps a prefix only when nearly all of a shape\'s loads share it', () => {
+    expect(refinedShapes(['40491294', '40501111', '40771234', '40881235', '40999999']).map((s) => s.shape)).toEqual(['40######']);
+    expect(refinedShapes(['40491294', '51501111', '62771234', '73881235'])).toEqual([]);
+  });
+  it('tells brokers with the same digit count apart', () => {
+    const f = (k: string, n: string, v: string) => fact(k, n, v);
+    const facts = [f('arrive', 'ARRIVE', '########'), f('arrive', 'ARRIVE', '40######'), f('chr', 'CH ROBINSON', '########'), f('chr', 'CH ROBINSON', '85######')];
+    expect(judgeLoad('40491294', 'arrive', facts)).toMatchObject({ status: 'fits', specific: true });
+    expect(judgeLoad('85681284', 'arrive', facts)).toMatchObject({ status: 'other', others: ['CH ROBINSON'], specific: true });
+    expect(judgeLoad('12345678', 'arrive', facts).status).toBe('misfit');
+  });
+});

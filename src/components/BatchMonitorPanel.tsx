@@ -29,8 +29,8 @@ import {
 import { loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
 import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/verdicts';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
-import { checkBroker, loadShape, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
-import { candidateLoads, judgeLoad, loadApprovals } from '@/lib/loadNumbers';
+import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
+import { candidateLoads, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
@@ -86,9 +86,9 @@ interface Failure {
 const tone = (level: BatchResult['status']) => (level === 'error' ? 'text-red' : level === 'warning' ? 'text-yellow' : 'text-green');
 
 /** A load number's format and the number itself, or null when it is not a plain load number. */
-function loadShapeOf(load: string | undefined): { shape: string; example: string } | null {
-  const shape = load ? loadShape(load) : null;
-  return shape && load ? { shape, example: load.trim().toUpperCase().replace(/^#\s*/, '') } : null;
+function loadShapeOf(load: string | undefined): { shapes: string[]; example: string } | null {
+  const shapes = load ? loadShapes(load) : [];
+  return shapes.length && load ? { shapes, example: load.trim().toUpperCase().replace(/^#\s*/, '') } : null;
 }
 
 export function BatchMonitorPanel({
@@ -300,7 +300,7 @@ export function BatchMonitorPanel({
                   outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
                   // The right company on a domain the system lacks, and a load number in this broker's own distinctive format: settled.
                   // Divisions of one company (Cardinal, Ryder) share a domain, so the load number is what tells them apart.
-                  if (outcomes[index].kind === 'new_domain' && load?.status === 'fits' && !/^[0-9]+$/.test(load.number.replace(/^#\s*/, ''))) {
+                  if (outcomes[index].kind === 'new_domain' && load?.status === 'fits' && (load.specific || !/^[0-9]+$/.test(load.number.replace(/^#\s*/, '')))) {
                     outcomes[index] = { ...outcomes[index], level: 'ok', kind: 'matches', label: 'Matches (load format)', message: '', compared: true, aiNote: `load ${load.number} fits ${outcomes[index].broker}'s format (${load.expected.join(', ')}); ${outcomes[index].aiNote ?? ''}` };
                   }
                 } catch {
@@ -312,7 +312,7 @@ export function BatchMonitorPanel({
           // An invoice whose broker domain was verified shows what that broker's load numbers look like.
           const passed = outcomes[index];
           const shown = latest.current.facts && passed?.level === 'ok' && passed.kind === 'matches' ? loadShapeOf(rateLoad[index]) : null;
-          if (shown) learned.find((l) => l.invoiceKey === row.invoice_key)?.sightings.push({ brokerKey: brokerKey(row.customer), brokerName: row.customer.trim().slice(0, 200), kind: 'load_format', value: shown.shape, example: shown.example });
+          if (shown) for (const value of shown.shapes) learned.find((l) => l.invoiceKey === row.invoice_key)?.sightings.push({ brokerKey: brokerKey(row.customer), brokerName: row.customer.trim().slice(0, 200), kind: 'load_format', value, example: shown.example });
           const o = outcomes[index];
           show((a) => {
             delete a.active[row.invoice_no];
