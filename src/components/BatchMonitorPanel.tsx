@@ -681,7 +681,7 @@ export function BatchMonitorPanel({
                               <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>
                             </span>
                             <span className="min-w-0 flex-1 truncate font-mono text-muted">
-                              {p.compared ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
+                              {p.compared && (p.expected?.length || p.found?.length) ? `${p.expected?.length ? p.expected.join(', ') : '–'} → ${p.found?.length ? p.found.join(', ') : '–'}` : p.message}
                             </span>
                           </div>
                         ))}
