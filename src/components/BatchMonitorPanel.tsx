@@ -31,6 +31,8 @@ import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/v
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { candidateLoads, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
+import { deepCheck } from '@/lib/deepCheckRun';
+import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
@@ -96,9 +98,12 @@ export function BatchMonitorPanel({
   rules,
   facts,
   invoiceLengths,
+  logos = [],
   visible,
   preview,
 }: {
+  /** The brokers' saved logos, for the deeper look. */
+  logos?: BrokerLogo[];
   /** The Daily check tab is the one showing. */
   visible: boolean;
   /** Results to start with, for looking at the layout without the portal. */
@@ -126,7 +131,7 @@ export function BatchMonitorPanel({
   const [ocr, setOcr] = useState(() => readScansSetting(true));
   /** The AI's second look at domain mismatches, for rate cons that text recognition may have garbled. */
   /** The AI looks at the page pictures of scans the text recognition could not read. Off until chosen: it costs a little per invoice. */
-  const [aiImages, setAiImages] = useState(() => localStorage.getItem('batchMonitorAiImages') === 'on');
+  const [aiImages, setAiImages] = useState(() => localStorage.getItem('batchMonitorAiImages') !== 'off');
   const [imagesRead, setImagesRead] = useState(0);
   const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
@@ -134,6 +139,8 @@ export function BatchMonitorPanel({
   const stop = useRef(false);
   /** Page pictures the AI may still be shown in this run. */
   const imageBudget = useRef(60);
+  /** Suspected wrong brokers the deeper look may still be made on in this run. */
+  const deepBudget = useRef(40);
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -154,8 +161,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -307,6 +314,26 @@ export function BatchMonitorPanel({
                   outcomes[index] = { ...outcomes[index], aiChecked: true, message: `${outcomes[index].message} (The AI could not be reached.)` };
                 }
               }
+              // A suspected wrong broker is looked at again, several ways, each written down (a capped number a run).
+              if (latest.current.aiCheck && outcomes[index].level === 'error' && (outcomes[index].expected?.length ?? 0) > 0 && deepBudget.current > 0) {
+                deepBudget.current -= 1;
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · checking again, several ways`));
+                try {
+                  outcomes[index] = await deepCheck({
+                    account,
+                    row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount },
+                    outcome: outcomes[index],
+                    pages,
+                    rateConText: rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | ')),
+                    system: outcomes[index].expected ?? [],
+                    loadNo: read?.rateCon.load ?? '',
+                    logos: latest.current.logos,
+                    invoicePages,
+                  });
+                } catch {
+                  // The deeper look is extra: without it the first verdict stands.
+                }
+              }
             }
           }
           // An invoice whose broker domain was verified shows what that broker's load numbers look like.
@@ -342,6 +369,7 @@ export function BatchMonitorPanel({
       busy.current = true;
       stop.current = false;
       imageBudget.current = 60;
+      deepBudget.current = 40;
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
       const carriers = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       setError(null);
@@ -961,10 +989,10 @@ export function BatchMonitorPanel({
                     {shown.length > 0 && (
                       <div className="border-t border-border">
                         {shown.map((p, i) => (
+                          <div key={`${p.invoiceNo}:${i}`} className="border-b border-border last:border-b-0">
                           <div
-                            key={`${p.invoiceNo}:${i}`}
                             title={p.message}
-                            className={`flex items-center gap-2 border-b border-border px-4 py-0.5 text-[11px] leading-5 last:border-b-0 ${p.markedOk ? 'opacity-50' : p.level === 'error' ? 'bg-red/5' : ''}`}
+                            className={`flex items-center gap-2 px-4 py-0.5 text-[11px] leading-5 ${p.markedOk ? 'opacity-50' : p.level === 'error' ? 'bg-red/5' : ''}`}
                           >
                             <span className="w-14 shrink-0 font-semibold tabular-nums text-ink">#{p.invoiceNo}</span>
                             <span className="w-44 shrink-0 truncate text-ink">{p.broker}</span>
@@ -987,6 +1015,28 @@ export function BatchMonitorPanel({
                             <button type="button" className="shrink-0 text-accent underline" onClick={() => void markOk(b, [p.invoiceNo], !p.markedOk)}>
                               {p.markedOk ? 'undo' : 'mark OK'}
                             </button>
+                            {p.audit && (
+                              <button type="button" className="shrink-0 text-muted underline" onClick={() => toggle(`audit:${key}:${p.invoiceNo}`)}>
+                                {open.has(`audit:${key}:${p.invoiceNo}`) ? 'hide steps' : `why (${p.audit.filter((a) => a.status !== 'skipped').length} checks)`}
+                              </button>
+                            )}
+                          </div>
+                          {p.audit && open.has(`audit:${key}:${p.invoiceNo}`) && (
+                            <ol className="space-y-1 border-t border-border bg-surface px-6 py-2 text-[11px] leading-5">
+                              {p.audit.map((a) => (
+                                <li key={a.title} className="flex gap-2">
+                                  <span className={`w-4 shrink-0 text-center font-bold ${a.status === 'pass' ? 'text-green' : a.status === 'fail' ? 'text-red' : 'text-muted'}`}>
+                                    {a.status === 'pass' ? '✓' : a.status === 'fail' ? '✗' : '–'}
+                                  </span>
+                                  <span>
+                                    <span className="font-semibold text-ink">{a.title}</span>
+                                    <span className="block text-muted">{a.detail}</span>
+                                  </span>
+                                </li>
+                              ))}
+                              <li className="border-t border-border pt-1 text-ink">{p.message}</li>
+                            </ol>
+                          )}
                           </div>
                         ))}
                         {open_.length > 1 && (

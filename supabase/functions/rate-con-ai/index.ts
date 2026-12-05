@@ -51,6 +51,10 @@ Give its name as written on the document and the exact words you took it from ("
 Also list every email address of the broker's own staff (dispatch, operations, carrier support, accounting), each with the exact words it was taken from.
 Answer as {"broker":{"name":"...","quote":"..."},"emails":[{"email":"...","quote":"..."}]}. If the broker is not on the document, leave "broker" out. Never guess or invent.`;
 
+const INVENTORY = `You read a trucking rate confirmation (rate con). The text may come from text recognition on a scan, so letters can be misread. Return JSON only.
+List EVERY email address written anywhere on the document, each with the exact words you took it from ("quote": character for character, one line). Do not skip any, and do not invent any.
+Answer as {"emails":[{"email":"...","quote":"..."}]}.`;
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -62,7 +66,8 @@ Deno.serve(async (req) => {
     const verifying = body.mode === 'verify';
     const domains = body.mode === 'domain';
     const identify = body.mode === 'identify';
-    const allowed: readonly string[] = domains || identify ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
+    const inventory = body.mode === 'inventory';
+    const allowed: readonly string[] = domains || identify || inventory ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     const images = (Array.isArray((body as { images?: unknown }).images) ? ((body as { images: unknown[] }).images) : [])
       .filter((i): i is string => typeof i === 'string' && i.length > 100 && i.length < 1_500_000)
@@ -72,7 +77,7 @@ Deno.serve(async (req) => {
     const carrier = identify && typeof body.billed?.carrier === 'string' && body.billed.carrier ? `The carrier is ${body.billed.carrier}: it is never the broker.
 ` : '';
     const billed = identify ? carrier : verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
-    const answer = await ask(identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${images.length ? 'The pages of the rate confirmation are attached as pictures.\n' : ''}${text}`, 700, images);
+    const answer = await ask(inventory ? INVENTORY : identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${images.length ? 'The pages of the rate confirmation are attached as pictures.\n' : ''}${text}`, inventory ? 1400 : 700, images);
     const raw = answer.text;
     let fields: unknown = {};
     try {

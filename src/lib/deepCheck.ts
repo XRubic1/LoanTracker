@@ -1,0 +1,117 @@
+/**
+ * The deeper look at an invoice the Daily check thinks was billed to the wrong broker: several independent checks, each
+ * written down with why it passed or failed, and a verdict from all of them. The IO lives in deepCheckRun.ts.
+ */
+import { isFreeMail, isIgnoredDomain, registrableDomain } from '@/lib/brokerDomains';
+import type { InvoiceOutcome } from '@/lib/batchMonitor';
+import { loadShapes, prefixShape } from '@/lib/loadNumbers';
+
+export type StepStatus = 'pass' | 'fail' | 'info' | 'skipped';
+
+/** One check, what it found, and which way it points. */
+export interface AuditStep {
+  title: string;
+  status: StepStatus;
+  /** Why, in a sentence: what was looked at and what it showed. */
+  detail: string;
+}
+
+const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Every email domain the AI listed whose address is really written on the pages. */
+export function checkInventory(fields: Record<string, unknown>, pageText: string): string[] {
+  const text = squash(pageText);
+  const out = new Set<string>();
+  for (const e of Array.isArray(fields.emails) ? (fields.emails as { email?: unknown; quote?: unknown }[]) : []) {
+    if (typeof e?.email !== 'string' || typeof e.quote !== 'string' || !e.email.includes('@')) continue;
+    const quote = squash(e.quote);
+    if (quote.length < 5 || !text.includes(quote) || !quote.includes(squash(e.email))) continue;
+    const host = e.email.slice(e.email.indexOf('@') + 1).trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host)) continue;
+    const domain = registrableDomain(host);
+    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain)) out.add(domain);
+  }
+  return [...out];
+}
+
+export interface SequenceFit {
+  /** `unknown`: too few paid loads to say. */
+  status: 'fits' | 'unlike' | 'unknown';
+  detail: string;
+}
+
+/** Fewest recent paid invoices that say anything about a broker's load numbers. */
+export const FEWEST_PAID = 3;
+
+/**
+ * Whether a load number follows the broker's recent paid ones: the same shape, and the same first digits (numbers count
+ * upwards, so a month or two on they still start alike). Meaningless for old invoices, so only recent paid ones are given.
+ */
+export function sequenceFit(load: string, recentPaidLoads: string[]): SequenceFit {
+  const paid = recentPaidLoads.map((l) => l.trim()).filter(Boolean);
+  if (!load.trim()) return { status: 'unknown', detail: 'This invoice has no load number to compare.' };
+  if (paid.length < FEWEST_PAID) return { status: 'unknown', detail: `Only ${paid.length} paid invoice${paid.length === 1 ? '' : 's'} from the last 2 months: too few to compare.` };
+  const [shape] = loadShapes(load);
+  if (!shape) return { status: 'unknown', detail: `Load ${load} is not a plain load number.` };
+  const same = paid.filter((p) => loadShapes(p)[0] === shape);
+  const prefix = prefixShape(load);
+  const alike = prefix ? same.filter((p) => prefixShape(p) === prefix) : same;
+  const share = alike.length / paid.length;
+  const example = paid.slice(0, 3).join(', ');
+  if (share >= 0.6) return { status: 'fits', detail: `Load ${load} follows the ${paid.length} paid loads from the last 2 months (${example}): same format${prefix ? ' and same first digits' : ''}.` };
+  return {
+    status: 'unlike',
+    detail: `Load ${load} is unlike the ${paid.length} paid loads from the last 2 months (${example}): ${same.length === 0 ? 'a different format' : 'the same format, but different first digits'}.`,
+  };
+}
+
+export interface Verdict {
+  level: 'ok' | 'warning' | 'error';
+  label: string;
+  /** How many checks point each way. */
+  against: number;
+  support: number;
+  summary: string;
+}
+
+/** The checks' own readings of what they found, for `decide`. */
+export interface Evidence {
+  /** The AI found the system's domain for this broker on the rate con: the reader missed it. */
+  aiFoundSystemDomain: boolean;
+  /** The AI read the rate con and found no domain of the billed broker either. */
+  aiFoundNone: boolean;
+  sequence: SequenceFit['status'];
+  /** The domains on paid rate cons of this broker, against this one's. */
+  paidDomains: 'same' | 'different' | 'unknown';
+  /** The saved logo of the billed broker: found on the rate con, absent, or none saved. */
+  logo: 'found' | 'absent' | 'none';
+}
+
+/** The verdict from every check. A rate con the reader missed a domain on is cleared; wrong needs several checks to agree. */
+export function decide(e: Evidence): Verdict {
+  if (e.aiFoundSystemDomain) {
+    return { level: 'ok', label: 'Matches (AI found the domain)', against: 0, support: 1, summary: 'The first reading missed the broker’s domain; the AI found it on the rate con.' };
+  }
+  const against = (e.aiFoundNone ? 1 : 0) + (e.sequence === 'unlike' ? 1 : 0) + (e.paidDomains === 'different' ? 1 : 0) + (e.logo === 'absent' ? 1 : 0) + 1; // the first reading
+  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 1 : 0) + (e.logo === 'found' ? 1 : 0);
+  if (support >= 2 && against <= 2) {
+    return { level: 'warning', label: 'Probably fine', against, support, summary: `The domain did not match, but ${support} other checks agree with the billed broker.` };
+  }
+  if (against >= 3 && support === 0) {
+    return { level: 'error', label: `Wrong broker (${against} checks agree)`, against, support, summary: `${against} independent checks point to a different broker.` };
+  }
+  return { level: 'error', label: 'Wrong broker? (not confirmed)', against, support, summary: `${against} check${against === 1 ? '' : 's'} against, ${support} for: look at it.` };
+}
+
+/** The outcome carrying the deeper look: its verdict and every step. */
+export function withDeepCheck(outcome: InvoiceOutcome, steps: AuditStep[], verdict: Verdict): InvoiceOutcome {
+  return {
+    ...outcome,
+    level: verdict.level,
+    kind: verdict.level === 'ok' ? 'matches' : outcome.kind,
+    label: verdict.label,
+    compared: verdict.level === 'ok' ? true : outcome.compared,
+    message: verdict.level === 'ok' ? '' : `${verdict.summary} ${outcome.message}`.trim(),
+    audit: steps,
+  };
+}

@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { checkInventory, decide, sequenceFit, withDeepCheck } from '@/lib/deepCheck';
+import type { InvoiceOutcome } from '@/lib/batchMonitor';
+
+describe('checkInventory', () => {
+  const page = 'Dispatch ops@arrivelogistics.com or billing@gmail.com. Remit audit@audit.triumphpay.com';
+  it('keeps company domains whose address is on the page', () => {
+    const fields = { emails: [{ email: 'ops@arrivelogistics.com', quote: 'Dispatch ops@arrivelogistics.com' }, { email: 'x@fake.com', quote: 'x@fake.com' }, { email: 'billing@gmail.com', quote: 'billing@gmail.com' }] };
+    expect(checkInventory(fields, page)).toEqual(['arrivelogistics.com']);
+  });
+});
+
+describe('sequenceFit', () => {
+  const paid = ['40491294', '40501111', '40771234', '40881235'];
+  it('fits when the shape and first digits follow the recent paid ones', () => expect(sequenceFit('40999999', paid).status).toBe('fits'));
+  it('is unlike when the first digits differ', () => expect(sequenceFit('85681284', paid).status).toBe('unlike'));
+  it('says too few when there are not enough paid invoices', () => expect(sequenceFit('40999999', ['40491294']).status).toBe('unknown'));
+});
+
+describe('decide', () => {
+  const base = { aiFoundSystemDomain: false, aiFoundNone: true, sequence: 'unknown', paidDomains: 'unknown', logo: 'none' } as const;
+  it('clears an invoice whose domain the AI found', () => expect(decide({ ...base, aiFoundSystemDomain: true }).level).toBe('ok'));
+  it('is wrong only when several checks agree', () => {
+    expect(decide({ ...base, sequence: 'unlike', paidDomains: 'different' })).toMatchObject({ level: 'error', label: expect.stringContaining('4 checks') });
+    expect(decide(base).label).toContain('not confirmed');
+  });
+  it('softens to probably fine when the other checks side with the billed broker', () => {
+    expect(decide({ ...base, aiFoundNone: false, sequence: 'fits', logo: 'found' }).level).toBe('warning');
+  });
+  it('writes the steps on the outcome', () => {
+    const o: InvoiceOutcome = { invoiceNo: '1', broker: 'A', level: 'error', kind: 'not_on_rc', message: 'x', compared: true };
+    expect(withDeepCheck(o, [{ title: 't', status: 'fail', detail: 'd' }], decide(base)).audit).toHaveLength(1);
+  });
+});
