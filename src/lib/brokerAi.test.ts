@@ -60,3 +60,11 @@ describe('mistakes seen on real rows', () => {
     expect(id.domains).toEqual(['pgt-services.com']);
   });
 });
+
+import { identityFromImage } from '@/lib/brokerAi';
+describe('identityFromImage', () => {
+  it('keeps a plausible name and company domains, and drops noise', () => {
+    expect(identityFromImage({ broker: { name: 'Arrive Logistics' }, emails: [{ email: 'ops@mail.arrivelogistics.com' }, { email: 'x@gmail.com' }] })).toMatchObject({ name: 'Arrive Logistics', domains: ['arrivelogistics.com'] });
+    expect(identityFromImage({ broker: { name: 'Xq' }, emails: [] })).toBeNull();
+  });
+});

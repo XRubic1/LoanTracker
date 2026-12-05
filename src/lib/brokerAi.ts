@@ -68,6 +68,21 @@ export function knownOther(identity: Identity, billedKey: string, facts: BrokerF
   return null;
 }
 
+/** The identity the AI read from page pictures. Its words cannot be looked up on a page, so only a plausible name and plain domains are kept. */
+export function identityFromImage(fields: Record<string, unknown>): Identity | null {
+  const broker = fields.broker as { name?: unknown; quote?: unknown } | undefined;
+  if (!broker || typeof broker.name !== 'string' || !plausibleName(broker.name)) return null;
+  const domains = new Set<string>();
+  for (const e of Array.isArray(fields.emails) ? (fields.emails as { email?: unknown }[]) : []) {
+    if (typeof e?.email !== 'string' || !e.email.includes('@')) continue;
+    const host = e.email.slice(e.email.indexOf('@') + 1).trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host)) continue;
+    const domain = registrableDomain(host);
+    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain)) domains.add(domain);
+  }
+  return { name: broker.name.trim(), quote: typeof broker.quote === 'string' ? broker.quote.trim() : broker.name.trim(), domains: [...domains] };
+}
+
 /** Whether the rate con's broker is the billed one: a name word in common, or the billed broker's own domain. */
 export function sameCompany(identity: Identity, billed: string, system: string[]): boolean {
   const mine = nameWords(billed);
@@ -128,6 +143,17 @@ async function errorMessage(error: unknown): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** Asks the AI to look at page pictures (JPEG, base64) and say who the broker is. */
+export async function askIdentifyImages(images: string[], carrier = ''): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages: [], images, want: ['broker'], billed: { carrier } } });
+  const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');
+  return { fields: payload?.fields ?? {}, usage: payload?.usage ?? null };
 }
 
 /** Asks the AI who the broker on these pages is. */

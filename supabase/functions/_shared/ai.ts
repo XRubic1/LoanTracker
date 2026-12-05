@@ -7,7 +7,8 @@ export interface Answer {
   output: number;
 }
 
-export async function ask(system: string, user: string, maxTokens = 700): Promise<Answer> {
+/** `images`: JPEG pages as base64, for the model to look at. */
+export async function ask(system: string, user: string, maxTokens = 700, images: string[] = []): Promise<Answer> {
   const key = Deno.env.get('AI_API_KEY');
   if (!key) throw new Error('The AI key is not set up (supabase secrets set AI_API_KEY).');
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'openai').toLowerCase();
@@ -20,7 +21,12 @@ export async function ask(system: string, user: string, maxTokens = 700): Promis
         model,
         max_tokens: maxTokens,
         system,
-        messages: [{ role: 'user', content: user }],
+        messages: [
+          {
+            role: 'user',
+            content: [...images.map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })), { type: 'text', text: user }],
+          },
+        ],
       }),
     });
     const data = await res.json();
@@ -38,7 +44,7 @@ export async function ask(system: string, user: string, maxTokens = 700): Promis
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: system },
-        { role: 'user', content: user },
+        { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map((data) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${data}` } }))] : user },
       ],
     }),
   });

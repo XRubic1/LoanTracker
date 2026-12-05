@@ -31,7 +31,7 @@ import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/v
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, loadShape, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { judgeLoad, loadApprovals } from '@/lib/loadNumbers';
-import { applyIdentity, askIdentify, checkIdentity } from '@/lib/brokerAi';
+import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConPages } from '@/lib/rateCon';
@@ -125,10 +125,15 @@ export function BatchMonitorPanel({
   /** Read scanned rate cons by text recognition: slower, so it is a choice, remembered in this browser like on Check a batch. */
   const [ocr, setOcr] = useState(() => readScansSetting(true));
   /** The AI's second look at domain mismatches, for rate cons that text recognition may have garbled. */
+  /** The AI looks at the page pictures of scans the text recognition could not read. Off until chosen: it costs a little per invoice. */
+  const [aiImages, setAiImages] = useState(() => localStorage.getItem('batchMonitorAiImages') === 'on');
+  const [imagesRead, setImagesRead] = useState(0);
   const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
   const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
+  /** Page pictures the AI may still be shown in this run. */
+  const imageBudget = useRef(60);
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -149,8 +154,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -224,7 +229,7 @@ export function BatchMonitorPanel({
           const { result, viaSupabase } = await readInvoiceFiles(
             account.id,
             { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
-            { keepScans: true, ocr: reading, ocrPages: 8 }
+            { keepScans: true, ocr: reading, ocrPages: 8, images: latest.current.aiImages && latest.current.aiCheck ? 2 : 0 }
           );
           show((a) => (a.active[row.invoice_no] = `${row.customer} · comparing the rate con's domains`));
           if (viaSupabase) {
@@ -255,6 +260,20 @@ export function BatchMonitorPanel({
               outcomes[index] = pictures
                 ? judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' })
                 : judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
+              // Text recognition could not read it: the AI is shown the page pictures (a capped number a run).
+              if (pictures && result.images?.length && imageBudget.current > 0) {
+                imageBudget.current -= 1;
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · AI looks at the page picture`));
+                try {
+                  const { fields } = await askIdentifyImages(result.images, account.label);
+                  setImagesRead((n) => n + 1);
+                  const system = [...(known[who.brokerKey]?.domains ?? []), ...latest.current.facts.filter((f) => f.kind === 'domain' && f.status === 'confirmed' && f.brokerKey === who.brokerKey).map((f) => f.value)];
+                  const seen = applyIdentity(outcomes[index], identityFromImage(fields), system, account.label, latest.current.facts, who.brokerKey);
+                  outcomes[index] = seen === outcomes[index] || !seen.aiChecked ? outcomes[index] : { ...seen, compared: seen.level === 'ok' ? true : seen.compared, aiNote: `from the page picture: ${seen.aiNote ?? ''}` };
+                } catch {
+                  // The picture could not be read by the AI: the row stays a scan.
+                }
+              }
             } else {
               const check = checkBroker({
                 pages,
@@ -317,6 +336,7 @@ export function BatchMonitorPanel({
       if (busy.current) return;
       busy.current = true;
       stop.current = false;
+      imageBudget.current = 60;
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
       const carriers = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       setError(null);
@@ -655,6 +675,17 @@ export function BatchMonitorPanel({
                 }}
               />
               AI double-check
+            </label>
+            <label className="flex items-center gap-2" title="When text recognition cannot read a scanned rate con, the AI looks at the page picture and says who the broker is. About a quarter of a cent per invoice, at most 60 a run.">
+              <input
+                type="checkbox"
+                checked={aiImages}
+                onChange={(e) => {
+                  setAiImages(e.target.checked);
+                  localStorage.setItem('batchMonitorAiImages', e.target.checked ? 'on' : 'off');
+                }}
+              />
+              AI reads scan pictures{imagesRead ? ` (${imagesRead} so far)` : ''}
             </label>
             <span className="flex items-center gap-2 text-xs text-muted">
               Hours (Macedonia)

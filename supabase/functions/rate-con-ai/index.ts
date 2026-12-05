@@ -64,12 +64,15 @@ Deno.serve(async (req) => {
     const identify = body.mode === 'identify';
     const allowed: readonly string[] = domains || identify ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
-    if (pages.length === 0 || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
+    const images = (Array.isArray((body as { images?: unknown }).images) ? ((body as { images: unknown[] }).images) : [])
+      .filter((i): i is string => typeof i === 'string' && i.length > 100 && i.length < 1_500_000)
+      .slice(0, 3);
+    if ((pages.length === 0 && !(identify && images.length > 0)) || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
     const carrier = identify && typeof body.billed?.carrier === 'string' && body.billed.carrier ? `The carrier is ${body.billed.carrier}: it is never the broker.
 ` : '';
     const billed = identify ? carrier : verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
-    const answer = await ask(identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
+    const answer = await ask(identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${images.length ? 'The pages of the rate confirmation are attached as pictures.\n' : ''}${text}`, 700, images);
     const raw = answer.text;
     let fields: unknown = {};
     try {

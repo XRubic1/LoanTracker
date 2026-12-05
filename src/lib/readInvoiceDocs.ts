@@ -3,13 +3,13 @@ import type { ReadPage } from '@/lib/batchReading';
 import type { GrayPage } from '@/lib/logoMatch';
 import { grayPages } from '@/lib/rasterizePdf';
 import { inReadingOrder, isRateConComplete } from '@/lib/rateCon';
-import { MAX_OCR_PAGES, ocrPdfPages } from '@/lib/ocr';
+import { MAX_OCR_PAGES, ocrPdfPages, pageImages } from '@/lib/ocr';
 import { hasBody, pdfPageText } from '@/lib/pdfText';
 import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
 /** An invoice's text is kept, so newly taught rules apply at once without fetching it again. */
 export type InvoiceRead = (
-  | { kind: 'doc'; pages: ReadPage[]; unread: string; left: string[] }
+  | { kind: 'doc'; pages: ReadPage[]; unread: string; left: string[]; /** Pages still without text, drawn for the AI (only when asked for). */ images?: string[] }
   | { kind: 'skipped'; reason: string }
   | { kind: 'failed'; reason: string }
 ) & {
@@ -72,7 +72,8 @@ async function readFiles(
   keepScans: boolean,
   ocr: boolean,
   times?: ReadTimes,
-  ocrPages = MAX_OCR_PAGES
+  ocrPages = MAX_OCR_PAGES,
+  imageCount = 0
 ): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
@@ -111,7 +112,22 @@ async function readFiles(
     return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
   }
   const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
-  return { kind: 'doc', pages, unread, left, looks };
+  // Pages still without text after recognition: the AI can be shown the first of them (never the invoice's own first page).
+  let images: string[] | undefined;
+  if (imageCount > 0 && pictures > 0) {
+    images = [];
+    for (const [partIndex, part] of parts.entries()) {
+      const numbers = part.read.flatMap((p, i) => (!hasBody(p.lines) && !(partIndex === 0 && i === 0 && part.read.length > 1) ? [i + 1] : [])).slice(0, imageCount - images.length);
+      if (numbers.length === 0) continue;
+      try {
+        images.push(...(await pageImages(await bytesOf(part.blob), numbers)));
+      } catch {
+        // Without pictures the AI is simply not asked.
+      }
+      if (images.length >= imageCount) break;
+    }
+  }
+  return { kind: 'doc', pages, unread, left, looks, ...(images?.length ? { images } : {}) };
 }
 
 /**
@@ -131,7 +147,7 @@ export async function drawLogoPages(
 export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
-  { logos = false, keepScans = logos, reuse = false, ocr = false, ocrPages }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean; /** Scanned pages read per invoice; more than usual when the rate con may sit deep in a packet. */ ocrPages?: number } = {}
+  { logos = false, keepScans = logos, reuse = false, ocr = false, ocrPages, images = 0 }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean; /** Pages without text to draw for the AI. */ images?: number; /** Scanned pages read per invoice; more than usual when the rate con may sit deep in a packet. */ ocrPages?: number } = {}
 ): Promise<{ result: InvoiceRead; viaSupabase: boolean; times: ReadTimes }> {
   let viaSupabase = false;
   const times: ReadTimes = { files: 0, text: 0, scans: 0 };
@@ -140,7 +156,7 @@ export async function readInvoiceFiles(
     const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
     times.files = performance.now() - fetching;
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    const result = await readFiles(files, logos, keepScans, ocr, times, ocrPages);
+    const result = await readFiles(files, logos, keepScans, ocr, times, ocrPages, images);
     return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase, times };
   } catch (err) {
     return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase, times };

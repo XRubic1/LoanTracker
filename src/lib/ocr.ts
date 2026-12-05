@@ -100,6 +100,39 @@ export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise
   return out;
 }
 
+/** Draw pages of a PDF as small JPEG pictures (base64) for the AI to look at. Pages that cannot be drawn are left out. */
+export async function pageImages(bytes: Uint8Array, numbers: number[], longSide = 1100): Promise<string[]> {
+  const out: string[] = [];
+  if (numbers.length === 0) return out;
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
+  const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+  try {
+    for (const number of numbers) {
+      if (number > doc.numPages) continue;
+      try {
+        const page = await doc.getPage(number);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: longSide / Math.max(base.width, base.height) });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
+        out.push(canvas.toDataURL('image/jpeg', 0.7).split(',')[1]);
+      } catch {
+        // This page is left out.
+      }
+    }
+  } finally {
+    await doc.destroy();
+  }
+  return out;
+}
+
 const SETTING = 'opsdesk.readScans';
 
 /** Whether scanned pages are read by recognition, as chosen on any screen that reads invoices; kept in this browser. */
