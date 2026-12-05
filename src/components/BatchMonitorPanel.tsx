@@ -25,12 +25,19 @@ import {
   withReread,
 } from '@/lib/batchMonitor';
 import { BATCH_MONITOR_SQL_FILE, claimSlot, loadResults, saveResult } from '@/lib/batchMonitorDb';
-import { checkBroker, type BrokerFact } from '@/lib/brokerKnowledge';
+import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
+import { askDomains, checkDomainAnswer, withDomainVerdict } from '@/lib/domainAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConPages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
+import { readBatchInvoice, type Reading } from '@/lib/batchReading';
+import { recordSightings } from '@/lib/brokerKnowledgeDb';
+import { recordBrokers } from '@/lib/brokerList';
+import { recordExtractions } from '@/lib/extractionDb';
+import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
 import { readScansSetting, setReadScansSetting, stopOcr } from '@/lib/ocr';
+import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
 import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 
@@ -79,9 +86,12 @@ export function BatchMonitorPanel({
   facts,
   invoiceLengths,
   visible,
+  preview,
 }: {
   /** The Daily check tab is the one showing. */
   visible: boolean;
+  /** Results to start with, for looking at the layout without the portal. */
+  preview?: { results: BatchResult[]; waiting?: Waiting[] };
   accounts: PortalAccount[];
   rules: RuleBook;
   facts: BrokerFact[];
@@ -93,8 +103,8 @@ export function BatchMonitorPanel({
   const [viewDay, setViewDay] = useState(() => businessDay(new Date(), savedWindow()));
   const [testDay, setTestDay] = useState(viewDay);
   const [auto, setAuto] = useState(true);
-  const [results, setResults] = useState<BatchResult[]>([]);
-  const [waiting, setWaiting] = useState<Waiting[]>([]);
+  const [results, setResults] = useState<BatchResult[]>(preview?.results ?? []);
+  const [waiting, setWaiting] = useState<Waiting[]>(preview?.waiting ?? []);
   const [failures, setFailures] = useState<Failure[]>([]);
   const [running, setRunning] = useState<{ mode: 'auto' | 'manual'; day: string; carrier: string; index: number; total: number } | null>(null);
   const [last, setLast] = useState<string | null>(null);
@@ -103,14 +113,16 @@ export function BatchMonitorPanel({
   /** Carriers picked for a test run by hand; none picked means all of them. */
   /** Read scanned rate cons by text recognition: slower, so it is a choice, remembered in this browser like on Check a batch. */
   const [ocr, setOcr] = useState(readScansSetting);
+  /** The AI's second look at domain mismatches, for rate cons that text recognition may have garbled. */
+  const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
   const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -124,14 +136,39 @@ export function BatchMonitorPanel({
     }
   }, []);
 
+  /**
+   * Hand what a batch's rate cons showed to the learning: the domains and formats seen for each broker, how well the
+   * reader did, and the wording of the pages. A failure here never touches the check itself.
+   */
+  const teach = useCallback(
+    async (
+      account: MonitorAccount,
+      batchNo: number,
+      learned: { invoiceKey: number; sightings: Sighting[]; extraction: ExtractionRow | null; wording: ReturnType<typeof samplesFrom> }[],
+      brokers: string[]
+    ) => {
+      await recordBrokers(brokers).catch(() => {});
+      await recordSightings(
+        { accountId: account.id, label: account.label, batchNo },
+        learned.map((l) => ({ invoiceKey: l.invoiceKey, sightings: l.sightings }))
+      ).catch(() => {});
+      await recordExtractions(learned.flatMap((l) => (l.extraction ? [l.extraction] : []))).catch(() => {});
+      // One call per invoice: the profile counts the invoices a phrase was seen on.
+      for (const l of learned) if (l.wording.length) await recordSamples(l.wording).catch(() => {});
+    },
+    []
+  );
+
   /** Check one processed batch: every invoice's rate con domains against the system's. */
   const checkBatch = useCallback(
     async (
       account: MonitorAccount,
-      batch: Pick<DayBatch, 'invoices'>,
+      batch: Pick<DayBatch, 'invoices' | 'batch_no'>,
       known: Record<string, SystemDomains>,
       /** Read scans whatever the checkbox says. */
-      forceOcr?: boolean
+      forceOcr?: boolean,
+      /** Add the pages' wording to the rate con profile. Off when the same invoices are read again, so they are not counted twice. */
+      learnWording = true
     ): Promise<InvoiceOutcome[]> => {
       await pullSystemDomains(batch.invoices, known, {
         lookup: portalLookup(account.id),
@@ -142,6 +179,8 @@ export function BatchMonitorPanel({
         stopped: () => stop.current,
       });
       const outcomes: InvoiceOutcome[] = new Array(batch.invoices.length);
+      /** What each invoice's reading taught, kept until the batch is done. Not shown anywhere. */
+      const learned: { invoiceKey: number; sightings: Sighting[]; extraction: ExtractionRow | null; wording: ReturnType<typeof samplesFrom> }[] = [];
       let next = 0;
       const worker = async () => {
         while (next < batch.invoices.length && !stop.current) {
@@ -159,12 +198,22 @@ export function BatchMonitorPanel({
             throw new Error('Stopped: the documents are coming through Supabase instead of the file relay.');
           }
           const base = { invoiceNo: row.invoice_no, brokerName: row.customer };
+          const who = { accountId: account.id, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
           if (result.kind === 'failed') outcomes[index] = judgeInvoice({ ...base, documents: 'failed', check: null, reason: result.reason });
           else if (result.kind === 'skipped') {
             outcomes[index] = judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' });
-          }
-          else {
-            const pages = markInvoicePages(result.pages, latest.current.invoiceLengths[carrierKey(account.label)] ?? 1);
+            learned.push({ invoiceKey: row.invoice_key, sightings: [], extraction: extractionOf(who, null), wording: [] });
+          } else {
+            const invoicePages = latest.current.invoiceLengths[carrierKey(account.label)] ?? 1;
+            const pages = markInvoicePages(result.pages, invoicePages);
+            // Everything the reader can get out of the rate con is worked out as on Check a batch, but only learned from.
+            const read: Reading | null = readBatchInvoice(pages, row.customer, account.label, latest.current.rules, '');
+            learned.push({
+              invoiceKey: row.invoice_key,
+              sightings: sightingsFrom({ pages, brokerName: row.customer, carrierName: account.label, portalLoad: '', reading: read }),
+              extraction: extractionOf(who, read),
+              wording: learnWording ? samplesFrom({ pages, brokerKey: who.brokerKey, invoicePages, billedAmount: row.amount, portalLoad: '' }) : [],
+            });
             if (rateConPages(pages).length === 0) {
               // Pages with no text are pictures: a scanned rate con, not a missing one.
               const pictures = pages.some((p) => p.lines.every((line) => line.trim() === ''));
@@ -183,6 +232,17 @@ export function BatchMonitorPanel({
                 system: known[brokerKey(row.customer)]?.domains,
               });
               outcomes[index] = judgeInvoice({ ...base, documents: 'read', check });
+              const flagged = outcomes[index].level === 'error';
+              const system = outcomes[index].expected ?? [];
+              if (latest.current.aiCheck && flagged && system.length > 0) {
+                try {
+                  const text = rateConPages(pages).map((p) => p.lines.join(' | '));
+                  const { fields } = await askDomains(text, row.customer, system);
+                  outcomes[index] = withDomainVerdict(outcomes[index], checkDomainAnswer(fields, text.join(' '), system));
+                } catch {
+                  // The AI is only a second opinion: without it the first result stands.
+                }
+              }
             }
           }
         }
@@ -190,6 +250,7 @@ export function BatchMonitorPanel({
       await Promise.all(Array.from({ length: Math.min(AT_ONCE, batch.invoices.length) }, worker));
       // A batch is only saved when every invoice was read: one stopped part way would otherwise count as checked.
       if (outcomes.filter(Boolean).length < batch.invoices.length) throw new Error('Stopped before every invoice was read');
+      await teach(account, batch.batch_no, learned, batch.invoices.map((i) => i.customer));
       return outcomes;
     },
     []
@@ -220,7 +281,8 @@ export function BatchMonitorPanel({
           day,
           {
             batches: (account, date, skip) => fetchDayBatches(account.id, date, skip),
-            checkBatch: (account, batch) => checkBatch(account, batch, known),
+            // A batch checked before is read again only to be judged again: its wording was already counted.
+            checkBatch: (account, batch) => checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`)),
             save: saveResult,
           },
           {
@@ -285,7 +347,7 @@ export function BatchMonitorPanel({
             const batch = (await fetchDayBatches(target.accountId, day, others)).find((b) => b.batch_no === target.batchNo);
             if (!batch) throw new Error('The batch is no longer in the portal list');
             const rows = batch.invoices.filter((i) => flagged.has(i.invoice_no));
-            const fresh = await checkBatch({ id: target.accountId, label: target.accountLabel }, { invoices: rows }, known, true);
+            const fresh = await checkBatch({ id: target.accountId, label: target.accountLabel }, { invoices: rows, batch_no: target.batchNo }, known, true, false);
             const updated = withReread(target, flagged, fresh);
             await saveResult(updated);
             setResults((list) => list.map((r) => (r.accountId === updated.accountId && r.batchNo === updated.batchNo ? updated : r)));
@@ -385,23 +447,28 @@ export function BatchMonitorPanel({
 
   const upcoming = nextRun(now, window_);
   const inside = inWindow(now, window_);
+  const flaggedCount = toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning').length, 0);
+  const errorBatches = results.filter((r) => r.status === 'error');
+  const nextText = running
+    ? running.mode === 'auto'
+      ? 'Checking now'
+      : 'Running by hand'
+    : !auto
+      ? 'Automatic checking is off'
+      : `${inside ? 'Inside the check hours' : 'Outside the check hours'} · next run ${upcoming ? clock(upcoming) : '–'}`;
+  const today = businessDay(now, window_);
 
   return (
     <div className="space-y-4">
-      <Section title="Daily check of purchased batches">
+      <Section title="Daily check">
         <div className="space-y-3">
-          <p className="text-sm text-muted">
-            Finds each carrier&rsquo;s batches purchased that day with the status PROCESSED, reads their rate cons and compares the email domain
-            with the broker&rsquo;s domain in the system, as Check a batch does. A batch whose broker does not match shows an error. Nothing else on
-            the rate con is checked.
-          </p>
-          <div className="flex flex-wrap items-end gap-4">
-            <label className="flex items-center gap-2 text-sm text-ink">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-ink">
+            <label className="flex items-center gap-2">
               <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-              Check automatically every 30 minutes
+              Check every 30 minutes
             </label>
             <label
-              className="flex items-center gap-2 text-sm text-ink"
+              className="flex items-center gap-2"
               title="Reads scanned rate cons by text recognition, but only on invoices whose rate con could not be read from the PDF text. Slower: a few seconds per scanned page."
             >
               <input
@@ -414,108 +481,104 @@ export function BatchMonitorPanel({
               />
               Read scans (slower)
             </label>
-            <div>
-              <label className={labelClass} htmlFor="monitor-start">From (Macedonia time)</label>
-              <input id="monitor-start" type="time" value={window_.start} onChange={(e) => e.target.value && changeWindow({ ...window_, start: e.target.value })} className={inputClass} />
-            </div>
-            <div>
-              <label className={labelClass} htmlFor="monitor-end">Until (the next day if earlier)</label>
-              <input id="monitor-end" type="time" value={window_.end} onChange={(e) => e.target.value && changeWindow({ ...window_, end: e.target.value })} className={inputClass} />
-            </div>
+            <label className="flex items-center gap-2" title="When a rate con's domain does not match, the AI looks at the text once more, in case text recognition misread it.">
+              <input
+                type="checkbox"
+                checked={aiCheck}
+                onChange={(e) => {
+                  setAiCheck(e.target.checked);
+                  localStorage.setItem('batchMonitorAi', e.target.checked ? 'on' : 'off');
+                }}
+              />
+              AI double-check
+            </label>
+            <span className="flex items-center gap-2 text-xs text-muted">
+              Hours (Macedonia)
+              <input aria-label="From" type="time" value={window_.start} onChange={(e) => e.target.value && changeWindow({ ...window_, start: e.target.value })} className={`${inputClass} py-1`} />
+              to
+              <input aria-label="Until the next day if earlier" type="time" value={window_.end} onChange={(e) => e.target.value && changeWindow({ ...window_, end: e.target.value })} className={`${inputClass} py-1`} />
+            </span>
           </div>
           <p className="text-xs text-muted">
-            Now {clock(now)} in Macedonia.{' '}
-            {running
-              ? running.mode === 'auto'
-                ? 'Checking now.'
-                : 'Running by hand.'
-              : !auto
-                ? 'Automatic checking is off.'
-                : inside
-                  ? `Inside the check hours. Next run ${upcoming ? clock(upcoming) : '–'}.`
-                  : `Outside the check hours. Next run ${upcoming ? clock(upcoming) : '–'}.`}
+            <span className="tabular-nums text-ink">{clock(now)}</span> in Macedonia · {nextText}
+            {last ? <span> · last run {last}</span> : null}
           </p>
-          <p className="text-xs text-yellow">
-            It runs only while this page is open in a browser. Leave it open on a computer at work; if several people have it open, only one
-            of them runs each 30 minutes and everyone sees the results.
+          <p className="text-xs text-muted">
+            Checks each carrier&rsquo;s PROCESSED batches: the rate con&rsquo;s email domain against the broker&rsquo;s domain in the system. Everything
+            else the reader finds is kept for learning and not shown. It runs only while this page is open; if several people have it open, one
+            of them runs each 30 minutes.
           </p>
 
-          <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3">
-            <div>
-              <label className={labelClass} htmlFor="monitor-day">Test: run for a date</label>
-              <input id="monitor-day" type="date" value={testDay} max={businessDay(now, window_)} onChange={(e) => setTestDay(e.target.value)} className={inputClass} />
-            </div>
-            <button
-              type="button"
-              disabled={Boolean(running) || !testDay || accounts.length === 0}
-              onClick={() => {
-                setViewDay(testDay);
-                latest.current.viewDay = testDay;
-                setResults([]);
-                void execute(testDay, 'manual', true, picked);
-              }}
-              className="btn-primary px-4 py-2 text-sm"
-            >
-              {picked.length ? `Run for this date · ${picked.length} carrier${picked.length === 1 ? '' : 's'}` : 'Run for this date · all carriers'}
-            </button>
-            {running && (
-              <button type="button" onClick={() => (stop.current = true)} className="border border-border px-3 py-2 text-xs text-muted2 hover:border-red hover:text-red">
-                Stop
-              </button>
-            )}
-            {viewDay !== businessDay(now, window_) && (
-              <button type="button" className="text-xs text-accent underline" onClick={() => setViewDay(businessDay(now, window_))}>
-                Show today&rsquo;s batches
-              </button>
-            )}
-          </div>
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className={labelClass} htmlFor="monitor-pick" style={{ marginBottom: 0 }}>
-                Carriers for the test
-              </label>
-              <input
-                id="monitor-pick"
-                value={pickFilter}
-                onChange={(e) => setPickFilter(e.target.value)}
-                placeholder="Search a carrier"
-                className={`${inputClass} w-[220px]`}
-              />
-              <span className="text-xs text-muted">{picked.length ? `${picked.length} picked` : 'none picked: all carriers'}</span>
-              {picked.length > 0 && (
-                <button type="button" className="text-xs text-accent underline" onClick={() => setPicked([])}>
-                  Clear
+          <details className="rounded-lg border border-border">
+            <summary className="cursor-pointer select-none px-3 py-2 text-sm text-ink">Test a past date</summary>
+            <div className="space-y-3 border-t border-border px-3 py-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className={labelClass} htmlFor="monitor-day">Date</label>
+                  <input id="monitor-day" type="date" value={testDay} max={today} onChange={(e) => setTestDay(e.target.value)} className={inputClass} />
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(running) || !testDay || accounts.length === 0}
+                  onClick={() => {
+                    setViewDay(testDay);
+                    latest.current.viewDay = testDay;
+                    setResults([]);
+                    void execute(testDay, 'manual', true, picked);
+                  }}
+                  className="btn-primary px-4 py-2 text-sm"
+                >
+                  {picked.length ? `Run for ${picked.length} carrier${picked.length === 1 ? '' : 's'}` : 'Run for all carriers'}
                 </button>
-              )}
+                {running && (
+                  <button type="button" onClick={() => (stop.current = true)} className="border border-border px-3 py-2 text-xs text-muted2 hover:border-red hover:text-red">
+                    Stop
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    aria-label="Search a carrier"
+                    value={pickFilter}
+                    onChange={(e) => setPickFilter(e.target.value)}
+                    placeholder="Search a carrier to pick"
+                    className={`${inputClass} w-[220px]`}
+                  />
+                  <span className="text-xs text-muted">{picked.length ? `${picked.length} picked` : 'none picked: all carriers'}</span>
+                  {picked.length > 0 && (
+                    <button type="button" className="text-xs text-accent underline" onClick={() => setPicked([])}>
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <ul className="max-h-[140px] overflow-y-auto rounded-lg border border-border text-xs">
+                  {accounts
+                    .filter((a) => picked.includes(a.id) || a.label.toLowerCase().includes(pickFilter.trim().toLowerCase()))
+                    .map((a) => (
+                      <li key={a.id}>
+                        <label className="flex cursor-pointer items-center gap-2 px-2 py-1 hover:bg-surface">
+                          <input
+                            type="checkbox"
+                            checked={picked.includes(a.id)}
+                            onChange={(e) => setPicked((list) => (e.target.checked ? [...list, a.id] : list.filter((id) => id !== a.id)))}
+                          />
+                          <span className="text-ink">{a.label}</span>
+                        </label>
+                      </li>
+                    ))}
+                </ul>
+              </div>
+              <p className="text-xs text-muted">A test run checks every processed batch of that day again, even ones already checked.</p>
             </div>
-            <ul className="max-h-[150px] overflow-y-auto border border-border text-xs">
-              {accounts
-                .filter((a) => picked.includes(a.id) || a.label.toLowerCase().includes(pickFilter.trim().toLowerCase()))
-                .map((a) => (
-                  <li key={a.id}>
-                    <label className="flex cursor-pointer items-center gap-2 px-2 py-1 hover:bg-surface">
-                      <input
-                        type="checkbox"
-                        checked={picked.includes(a.id)}
-                        onChange={(e) => setPicked((list) => (e.target.checked ? [...list, a.id] : list.filter((id) => id !== a.id)))}
-                      />
-                      <span className="text-ink">{a.label}</span>
-                    </label>
-                  </li>
-                ))}
-            </ul>
-          </div>
-          <p className="text-xs text-muted">
-            Running for a date checks every processed batch of that day again, even ones already checked. Pick one or two carriers to try it
-            quickly; the automatic check always covers all of them.
-          </p>
+          </details>
+
           {running && (
             <p className="text-xs tabular-nums text-ink">
               {running.day}: carrier {Math.min(running.index + 1, running.total)} of {running.total}
               {running.carrier ? ` · ${running.carrier}` : ''}
             </p>
           )}
-          {last && <p className="text-xs text-muted">Last run: {last}</p>}
           {error && (
             <p role="alert" className="text-sm text-red">
               {error}
@@ -525,83 +588,133 @@ export function BatchMonitorPanel({
         </div>
       </Section>
 
-      <Section title={`Batches purchased ${viewDay}`} count={`${results.length} checked`} noPadding>
-        <p className="border-b border-border px-4 py-2 text-xs">
-          <span className={counts.error ? 'font-semibold text-red' : 'text-muted'}>{counts.error} with an error</span>
-          <span className="text-muted"> · </span>
-          <span className={counts.warning ? 'text-yellow' : 'text-muted'}>{counts.warning} to look at</span>
-          <span className="text-muted"> · {counts.ok} all right</span>
-          {waiting.length > 0 && <span className="text-muted"> · {waiting.length} not processed yet</span>}
-          {toLookAt.length > 0 && (
-            <button
-              type="button"
-              disabled={Boolean(running)}
-              className="ml-3 text-accent underline disabled:opacity-50"
-              title="Reads only the invoices marked to look at, with scans read, and leaves every other invoice as it is"
-              onClick={() => void reread(toLookAt)}
-            >
-              Read the {toLookAt.reduce((n, b) => n + b.problems.filter((p) => p.level === 'warning').length, 0)} flagged invoices again, with scans
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-ink">
+          Batches purchased {viewDay}
+          {viewDay !== today && (
+            <button type="button" className="ml-3 text-xs font-normal text-accent underline" onClick={() => setViewDay(today)}>
+              show today
             </button>
           )}
+        </h3>
+        {flaggedCount > 0 && (
+          <button
+            type="button"
+            disabled={Boolean(running)}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs text-accent hover:border-accent disabled:opacity-50"
+            title="Reads only the invoices marked to look at, with scans read, and leaves every other invoice as it is"
+            onClick={() => void reread(toLookAt)}
+          >
+            Read the {flaggedCount} flagged invoices again, with scans
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <Kpi label="Checked" value={String(results.length)} sub="batches" />
+        <Kpi label="Broker mismatch" value={String(counts.error)} tone={counts.error ? 'red' : 'muted'} sub={counts.error ? 'needs a decision' : 'none'} />
+        <Kpi label="To look at" value={String(counts.warning)} tone={counts.warning ? 'amber' : 'muted'} sub={counts.warning ? 'scan, no rate con, not set up' : 'none'} />
+        <Kpi label="All match" value={String(counts.ok)} tone={counts.ok ? 'green' : 'muted'} sub="batches" />
+        <Kpi label="Not processed yet" value={String(waiting.length)} tone="muted" sub="checked again next run" />
+      </div>
+
+      {errorBatches.length > 0 && (
+        <div className="rounded-xl border border-red/40 bg-red/5 px-4 py-3" role="alert">
+          <p className="text-sm font-semibold text-red">⚠ Needs attention</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-ink">
+            {errorBatches.map((b) => (
+              <li key={`${b.accountId}:${b.batchNo}`}>
+                {b.accountLabel} · batch #{b.batchNo}: {b.problems.filter((p) => p.level === 'error').length} invoice
+                {b.problems.filter((p) => p.level === 'error').length === 1 ? '' : 's'} with a broker mismatch
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {byCarrier.length === 0 ? (
+        <p className="rounded-xl border border-border px-4 py-6 text-center text-sm text-muted">
+          {running ? 'Checking…' : 'Nothing has been checked for this day yet.'}
         </p>
-        {byCarrier.length === 0 ? (
-          <p className="px-4 py-6 text-center text-sm text-muted">
-            {running ? 'Checking…' : 'Nothing has been checked for this day yet.'}
-          </p>
-        ) : (
-          byCarrier.map(([carrier, batches]) => (
-            <div key={carrier} className="border-b border-border last:border-b-0">
-              <div className="bg-surface px-4 py-1.5 text-[11px] font-semibold uppercase tracking-widest text-label">{carrier}</div>
-              <ul>
-                {batches.map((b) => {
-                  const key = `${b.accountId}:${b.batchNo}`;
-                  const shown = open.has(key) ? b.problems : b.problems.slice(0, 3);
-                  return (
-                    <li key={key} className="border-t border-border px-4 py-2 text-xs first:border-t-0">
-                      <div className="flex flex-wrap items-baseline gap-x-3">
-                        <span className={`font-semibold ${tone(b.status)}`}>{b.status === 'ok' ? '✓' : b.status === 'warning' ? '!' : '✗'}</span>
-                        <span className="font-semibold text-ink">Batch #{b.batchNo}</span>
-                        <span className="tabular-nums text-muted">
-                          {money(b.checkAmount)} · {b.invoices} invoice{b.invoices === 1 ? '' : 's'} · {b.compared} compared
-                        </span>
-                        {b.status === 'error' && <Badge variant="overdue">Broker mismatch</Badge>}
-                        {b.status === 'warning' && <Badge variant="due">Look at it</Badge>}
-                        {b.status === 'ok' && <Badge variant="ok">Matches</Badge>}
+      ) : (
+        <div className="space-y-3">
+          {byCarrier.map(([carrier, batches]) => (
+            <div key={carrier} className="overflow-hidden rounded-xl border border-border">
+              <div className="border-b border-border bg-surface px-4 py-1.5 text-[11px] font-semibold uppercase tracking-widest text-label">{carrier}</div>
+              {batches.map((b) => {
+                const key = `${b.accountId}:${b.batchNo}`;
+                const shown = open.has(key) ? b.problems : b.problems.slice(0, 5);
+                const hasWarning = b.problems.some((p) => p.level === 'warning');
+                return (
+                  <div key={key} className="border-b border-border last:border-b-0">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs">
+                      <span className={`w-3 text-center text-sm font-bold ${tone(b.status)}`}>{b.status === 'ok' ? '✓' : b.status === 'warning' ? '!' : '✗'}</span>
+                      <span className="text-sm font-semibold text-ink">Batch #{b.batchNo}</span>
+                      <span className="tabular-nums text-muted">
+                        {money(b.checkAmount)} · {b.invoices} invoice{b.invoices === 1 ? '' : 's'} · {b.compared} compared
+                      </span>
+                      {b.status === 'error' && <Badge variant="overdue">Broker mismatch</Badge>}
+                      {b.status === 'warning' && <Badge variant="due">To look at</Badge>}
+                      {b.status === 'ok' && <Badge variant="ok">Matches</Badge>}
+                      <span className="ml-auto flex items-center gap-3">
                         {b.checkedAt && <span className="text-muted">checked {clock(new Date(b.checkedAt))}</span>}
-                        {b.problems.some((p) => p.level === 'warning') && (
+                        {hasWarning && (
                           <button type="button" disabled={Boolean(running)} className="text-accent underline disabled:opacity-50" onClick={() => void reread([b])}>
                             Read flagged again, with scans
                           </button>
                         )}
+                      </span>
+                    </div>
+                    {shown.length > 0 && (
+                      <div className="overflow-x-auto border-t border-border">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="text-left text-[10px] font-medium uppercase tracking-widest text-label">
+                              <th className="px-4 py-1.5 font-medium">Invoice</th>
+                              <th className="px-2 py-1.5 font-medium">Broker</th>
+                              <th className="px-2 py-1.5 font-medium">System domain</th>
+                              <th className="px-2 py-1.5 font-medium">Rate con shows</th>
+                              <th className="px-2 py-1.5 font-medium">Result</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {shown.map((p, i) => (
+                              <tr key={`${p.invoiceNo}:${i}`} className={`border-t border-border align-top ${p.level === 'error' ? 'bg-red/5' : ''}`}>
+                                <td className="px-4 py-1.5 font-semibold tabular-nums text-ink">#{p.invoiceNo}</td>
+                                <td className="max-w-[220px] px-2 py-1.5 text-ink">{p.broker}</td>
+                                <td className="px-2 py-1.5 font-mono text-muted">{p.expected?.length ? p.expected.join(', ') : '–'}</td>
+                                <td className="px-2 py-1.5 font-mono text-muted">{p.found?.length ? p.found.join(', ') : '–'}</td>
+                                <td className="px-2 py-1.5">
+                                  <Badge variant={p.level === 'error' ? 'overdue' : 'due'}>{p.label ?? (p.level === 'error' ? 'Mismatch' : 'To look at')}</Badge>
+                                  <div className="mt-0.5 max-w-[360px] break-words text-[11px] text-muted" title={p.message}>
+                                    {p.message}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {b.problems.length > 5 && (
+                          <button type="button" className="w-full border-t border-border px-4 py-1.5 text-left text-xs text-accent underline" onClick={() => toggle(key)}>
+                            {open.has(key) ? 'show fewer' : `show all ${b.problems.length}`}
+                          </button>
+                        )}
                       </div>
-                      {shown.length > 0 && (
-                        <ul className="mt-1 space-y-0.5 pl-5">
-                          {shown.map((p, i) => (
-                            <li key={`${p.invoiceNo}:${i}`} className={`break-words ${p.level === 'error' ? 'text-red' : 'text-yellow'}`}>
-                              #{p.invoiceNo} · {p.broker}: {p.message}
-                            </li>
-                          ))}
-                          {b.problems.length > 3 && (
-                            <li>
-                              <button type="button" className="text-muted underline" onClick={() => toggle(key)}>
-                                {open.has(key) ? 'show fewer' : `show all ${b.problems.length}`}
-                              </button>
-                            </li>
-                          )}
-                        </ul>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          ))
-        )}
-      </Section>
+          ))}
+        </div>
+      )}
 
       {waiting.length > 0 && (
-        <Section title="Not processed yet" count={String(waiting.length)} noPadding>
-          <ul>
+        <details className="rounded-xl border border-border">
+          <summary className="cursor-pointer select-none px-4 py-2 text-sm text-ink">
+            {waiting.length} batch{waiting.length === 1 ? '' : 'es'} not processed yet
+          </summary>
+          <ul className="border-t border-border">
             {waiting.map((w) => (
               <li key={`${w.accountLabel}:${w.batchNo}`} className="flex flex-wrap gap-x-3 border-b border-border px-4 py-1.5 text-xs last:border-b-0">
                 <span className="font-semibold text-ink">{w.accountLabel}</span>
@@ -610,12 +723,13 @@ export function BatchMonitorPanel({
               </li>
             ))}
           </ul>
-        </Section>
+        </details>
       )}
 
       {failures.length > 0 && (
-        <Section title="Could not be checked" count={String(failures.length)} noPadding>
-          <ul className="max-h-[240px] overflow-y-auto">
+        <details open className="rounded-xl border border-red/40">
+          <summary className="cursor-pointer select-none px-4 py-2 text-sm text-red">{failures.length} could not be checked</summary>
+          <ul className="max-h-[240px] overflow-y-auto border-t border-border">
             {failures.map((f, i) => (
               <li key={i} className="border-b border-border px-4 py-1.5 text-xs text-red last:border-b-0">
                 {f.carrier}
@@ -623,8 +737,19 @@ export function BatchMonitorPanel({
               </li>
             ))}
           </ul>
-        </Section>
+        </details>
       )}
+    </div>
+  );
+}
+
+function Kpi({ label, value, sub, tone: color = 'ink' }: { label: string; value: string; sub?: string; tone?: 'ink' | 'red' | 'green' | 'amber' | 'muted' }) {
+  const text = color === 'red' ? 'text-red' : color === 'green' ? 'text-green' : color === 'amber' ? 'text-yellow' : color === 'muted' ? 'text-muted' : 'text-ink';
+  return (
+    <div className="rounded-xl border border-border px-3 py-2.5">
+      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+      <div className={`mt-0.5 text-xl font-bold tabular-nums ${text}`}>{value}</div>
+      {sub ? <div className="text-xs text-muted">{sub}</div> : null}
     </div>
   );
 }

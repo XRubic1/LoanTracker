@@ -75,14 +75,26 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 
 export type Level = 'ok' | 'warning' | 'error';
 
+/** What is wrong, in a word, for the list. */
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread';
+
 export interface InvoiceOutcome {
   invoiceNo: string;
   broker: string;
   level: Level;
+  kind?: OutcomeKind;
+  /** The verdict in a few words, for a chip. */
+  label?: string;
+  /** The broker's domains in the system. */
+  expected?: string[];
+  /** The domains the rate con showed (free mail and the carrier's own left out). */
+  found?: string[];
   /** What is wrong; empty when all is well. */
   message: string;
   /** The rate con was read and its domains compared with the system. */
   compared: boolean;
+  /** The AI took a second look at this mismatch. */
+  aiChecked?: boolean;
 }
 
 /** What the documents allowed: a real check, or a reason there was none. */
@@ -98,22 +110,37 @@ export function judgeInvoice(input: {
   reason?: string;
 }): InvoiceOutcome {
   const base = { invoiceNo: input.invoiceNo, broker: input.brokerName.trim(), compared: false };
-  if (input.documents === 'failed') return { ...base, level: 'warning', message: `Documents could not be downloaded${input.reason ? ` (${input.reason})` : ''}` };
-  if (input.documents === 'scan') {
-    return { ...base, level: 'warning', message: `The rate con is a scan or has no PDF text, so it was not checked${input.reason ? ` (${input.reason})` : ''}` };
+  if (input.documents === 'failed') {
+    return { ...base, level: 'warning', kind: 'failed', label: 'Not downloaded', message: `Documents could not be downloaded${input.reason ? ` (${input.reason})` : ''}` };
   }
-  if (input.documents === 'no_rate_con' || !input.check) return { ...base, level: 'warning', message: 'No rate confirmation was found in the documents' };
+  if (input.documents === 'scan') {
+    return { ...base, level: 'warning', kind: 'scan', label: 'Scan, not read', message: `The rate con is a scan or has no PDF text, so it was not checked${input.reason ? ` (${input.reason})` : ''}` };
+  }
+  if (input.documents === 'no_rate_con' || !input.check) {
+    return { ...base, level: 'warning', kind: 'no_rate_con', label: 'No rate con', message: 'No rate confirmation was found in the documents' };
+  }
   const { status, problems, trusted, domains } = input.check;
-  if (status === 'verified') return { ...base, compared: true, level: 'ok', message: '' };
+  const seen = { compared: true, expected: trusted, found: domains.filter((d) => d.status !== 'free' && d.status !== 'carrier').map((d) => d.domain) };
+  if (status === 'verified') return { ...base, ...seen, level: 'ok', kind: 'matches', label: 'Matches', message: '' };
   if (status === 'suspect' || status === 'missing') {
-    return { ...base, compared: true, level: 'error', message: problems.join('. ') || `The rate con does not show ${base.broker}'s email domain` };
+    const wrong = input.check.wrongBroker.length > 0;
+    return {
+      ...base,
+      ...seen,
+      level: 'error',
+      kind: wrong ? 'wrong_broker' : status === 'suspect' ? 'lookalike' : 'not_on_rc',
+      label: wrong ? 'Wrong broker?' : status === 'suspect' ? 'Suspect domain' : 'Domain not on RC',
+      message: problems.join('. ') || `The rate con does not show ${base.broker}'s email domain`,
+    };
   }
   // No approved domain to compare with: the broker is not set up yet.
   const onRc = domains.map((d) => d.domain);
   return {
     ...base,
-    compared: true,
+    ...seen,
     level: 'warning',
+    kind: 'not_set_up',
+    label: 'Broker not set up',
     message: `Broker not set up: no approved email domain for ${base.broker}${trusted.length ? '' : onRc.length ? `; the RC shows ${onRc.join(', ')}` : ''}`,
   };
 }

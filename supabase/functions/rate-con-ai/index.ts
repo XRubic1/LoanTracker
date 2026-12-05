@@ -40,6 +40,11 @@ For each field, say whether the billed value is on this rate con in the right ro
 - amount: the billed dollar amount is the total agreed rate paid to the carrier.
 Answer as {"broker":{"present":true|false,"quote":"..."},...} for only the requested fields. If you cannot find it, present is false. Never guess.`;
 
+const DOMAINS = `You help check a trucking rate confirmation (rate con). The text may come from text recognition on a scan, so letters can be misread (o/a, i/j/l, m/rn). Return JSON only.
+You are given a broker and the email domains the system holds for it. List every email address on the rate con that belongs to the broker's own staff (not the carrier, not a bank, factoring or payment company).
+For each, "quote" is the email address copied character for character from the text, and "intended" is the one domain from the system's list that it was meant to be, or "" if it is none of them. Never invent an address.
+Answer as {"emails":[{"quote":"...","intended":"..."}]}.`;
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -49,12 +54,13 @@ Deno.serve(async (req) => {
     const body = (await req.json().catch(() => ({}))) as { pages?: unknown; want?: unknown; mode?: unknown; billed?: Record<string, unknown> };
     const pages = Array.isArray(body.pages) ? body.pages.map((p) => String(p)) : [];
     const verifying = body.mode === 'verify';
-    const allowed: readonly string[] = verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
+    const domains = body.mode === 'domain';
+    const allowed: readonly string[] = domains ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     if (pages.length === 0 || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
-    const billed = verifying ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
-    const answer = await ask(verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
+    const billed = verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
+    const answer = await ask(domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
     const raw = answer.text;
     let fields: unknown = {};
     try {
