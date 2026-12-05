@@ -71,14 +71,15 @@ async function readFiles(
   logos: boolean,
   keepScans: boolean,
   ocr: boolean,
-  times?: ReadTimes
+  times?: ReadTimes,
+  ocrPages = MAX_OCR_PAGES
 ): Promise<InvoiceRead> {
   const pdfs = files.filter(isPdf);
   if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
   /** Files that gave no pages: not PDFs, or PDFs that would not open. */
   const left = files.filter((f) => !pdfs.includes(f)).map((f) => `${f.file_name} (not a PDF)`);
   let unreadable = 0;
-  const budget = { left: MAX_OCR_PAGES };
+  const budget = { left: ocrPages };
   const parts: { name: string; blob: Blob; read: Awaited<ReturnType<typeof pdfPageText>> }[] = [];
   for (const file of pdfs) {
     try {
@@ -130,7 +131,7 @@ export async function drawLogoPages(
 export async function readInvoiceFiles(
   accountId: number,
   invoice: { invoiceKey: number; invoiceNo: string },
-  { logos = false, keepScans = logos, reuse = false, ocr = false }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean } = {}
+  { logos = false, keepScans = logos, reuse = false, ocr = false, ocrPages }: { logos?: boolean; keepScans?: boolean; reuse?: boolean; ocr?: boolean; /** Scanned pages read per invoice; more than usual when the rate con may sit deep in a packet. */ ocrPages?: number } = {}
 ): Promise<{ result: InvoiceRead; viaSupabase: boolean; times: ReadTimes }> {
   let viaSupabase = false;
   const times: ReadTimes = { files: 0, text: 0, scans: 0 };
@@ -139,7 +140,7 @@ export async function readInvoiceFiles(
     const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
     times.files = performance.now() - fetching;
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
-    const result = await readFiles(files, logos, keepScans, ocr, times);
+    const result = await readFiles(files, logos, keepScans, ocr, times, ocrPages);
     return { result: files.some((f) => f.merged) ? { ...result, portalMerged: true } : result, viaSupabase, times };
   } catch (err) {
     return { result: { kind: 'failed', reason: err instanceof Error ? err.message : 'Could not get the documents' }, viaSupabase, times };

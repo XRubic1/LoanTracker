@@ -120,7 +120,7 @@ export function BatchMonitorPanel({
   const [open, setOpen] = useState<Set<string>>(new Set());
   /** Carriers picked for a test run by hand; none picked means all of them. */
   /** Read scanned rate cons by text recognition: slower, so it is a choice, remembered in this browser like on Check a batch. */
-  const [ocr, setOcr] = useState(readScansSetting);
+  const [ocr, setOcr] = useState(() => readScansSetting(true));
   /** The AI's second look at domain mismatches, for rate cons that text recognition may have garbled. */
   const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
@@ -221,7 +221,7 @@ export function BatchMonitorPanel({
           const { result, viaSupabase } = await readInvoiceFiles(
             account.id,
             { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no },
-            { keepScans: true, ocr: reading }
+            { keepScans: true, ocr: reading, ocrPages: 8 }
           );
           show((a) => (a.active[row.invoice_no] = `${row.customer} · comparing the rate con's domains`));
           if (viaSupabase) {
@@ -580,7 +580,7 @@ export function BatchMonitorPanel({
                   setReadScansSetting(e.target.checked);
                 }}
               />
-              Read scans (slower)
+              Read scans automatically (slower)
             </label>
             <label className="flex items-center gap-2" title="When a rate con's domain does not match, the AI looks at the text once more, in case text recognition misread it.">
               <input

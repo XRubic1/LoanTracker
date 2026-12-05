@@ -103,11 +103,12 @@ export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise
 const SETTING = 'opsdesk.readScans';
 
 /** Whether scanned pages are read by recognition, as chosen on any screen that reads invoices; kept in this browser. */
-export function readScansSetting(): boolean {
+export function readScansSetting(fallback = false): boolean {
   try {
-    return localStorage.getItem(SETTING) === '1';
+    const saved = localStorage.getItem(SETTING);
+    return saved === null ? fallback : saved === '1';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
