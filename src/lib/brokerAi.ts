@@ -3,7 +3,7 @@
  * system's domains, so it cannot just agree. Its answer is kept only when the words it quotes are on the pages.
  */
 import { getSupabase } from '@/lib/supabase';
-import { isFreeMail } from '@/lib/brokerDomains';
+import { isFreeMail, isIgnoredDomain, registrableDomain } from '@/lib/brokerDomains';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
 import { misreadOf } from '@/lib/domainAi';
 import type { AiUsage } from '@/lib/rateConAi';
@@ -37,8 +37,11 @@ export function checkIdentity(fields: Record<string, unknown>, pageText: string)
     if (typeof e?.email !== 'string' || typeof e.quote !== 'string' || !e.email.includes('@')) continue;
     const q = squash(e.quote);
     if (q.length < 5 || !text.includes(q) || !q.includes(squash(e.email))) continue;
-    const domain = e.email.slice(e.email.indexOf('@') + 1).trim().toLowerCase();
-    if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain) && !isFreeMail(domain)) domains.add(domain);
+    const host = e.email.slice(e.email.indexOf('@') + 1).trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host)) continue;
+    // The company's own domain, not a subdomain of it, and never one ignored for every broker.
+    const domain = registrableDomain(host);
+    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain)) domains.add(domain);
   }
   return { name: broker.name.trim(), quote: String(broker.quote).trim(), domains: [...domains] };
 }
@@ -48,18 +51,24 @@ export function sameCompany(identity: Identity, billed: string, system: string[]
   const mine = nameWords(billed);
   const theirs = new Set(nameWords(identity.name));
   if (mine.some((w) => theirs.has(w))) return true;
+  // "ZIP LINE" and "Zipline": the same name spaced differently.
+  const a = mine.join('');
+  const b = [...theirs].join('');
+  if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) return true;
   if (identity.domains.some((d) => system.some((s) => s.toLowerCase() === d))) return true;
   // Only generic words in the billed name ("Ryder Freight" has "ryder"; "Global Logistics" has none): fall back to the whole name.
   return mine.length === 0 && squash(identity.name).includes(squash(billed)) ;
 }
 
 /** The outcome after the AI's blind reading. A lookalike domain is never cleared; an unreadable answer changes nothing. */
-export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null, system: string[]): InvoiceOutcome {
-  if (!identity) return { ...outcome, aiChecked: true, aiNote: 'The AI could not tell who the broker is' };
+export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null, system: string[], carrier = ''): InvoiceOutcome {
+  if (!identity) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI could not tell who the broker is.)` };
+  // The AI took the carrier for the broker: that says nothing about the billed broker.
+  if (carrier && sameCompany(identity, carrier, [])) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI named the carrier, ${identity.name}, so it could not tell the broker.)` };
   const evidence = `“${identity.quote}”`;
   const own = sameCompany(identity, outcome.broker, system);
   if (!own) {
-    return { ...outcome, level: 'error', kind: 'other_company', label: 'Rate con is for another broker', aiChecked: true, found: identity.domains, message: `The rate con names ${identity.name}, not ${outcome.broker}. ${evidence}`, aiNote: evidence };
+    return { ...outcome, level: 'error', kind: 'other_company', label: 'Other broker', aiChecked: true, found: identity.domains, message: `The rate con names ${identity.name}, not ${outcome.broker}. ${evidence}`, aiNote: evidence };
   }
   const seenSystem = identity.domains.find((d) => system.some((s) => s.toLowerCase() === d));
   const misread = identity.domains.map((d) => ({ d, s: system.find((s) => misreadOf(d, s.toLowerCase())) })).find((x) => x.s);
@@ -94,10 +103,10 @@ async function errorMessage(error: unknown): Promise<string | null> {
 }
 
 /** Asks the AI who the broker on these pages is. */
-export async function askIdentify(pages: string[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
+export async function askIdentify(pages: string[], carrier = ''): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages, want: ['broker'] } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages, want: ['broker'], billed: { carrier } } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');

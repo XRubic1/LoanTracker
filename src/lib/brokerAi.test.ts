@@ -36,3 +36,20 @@ describe('applyIdentity', () => {
 describe('misreadOf', () => {
   it('takes landstar.cor for landstar.com', () => expect(misreadOf('landstar.cor', 'landstar.com')).toBe(true));
 });
+
+describe('mistakes seen on real rows', () => {
+  it('ZIP LINE is Zipline', () => {
+    const id = checkIdentity({ broker: { name: 'Zipline Logistics, LLC', quote: 'Zipline Logistics, LLC' }, emails: [] }, 'Zipline Logistics, LLC | Page 1')!;
+    expect(applyIdentity({ ...base, broker: 'ZIP LINE LOGISTICS' }, id, ['zipline.com'])).not.toMatchObject({ kind: 'other_company' });
+  });
+  it('the carrier named as broker says nothing', () => {
+    const id = checkIdentity({ broker: { name: 'AKINCI LOGISTICS LLC', quote: 'AKINCI LOGISTICS LLC' }, emails: [] }, 'AKINCI LOGISTICS LLC')!;
+    const out = applyIdentity({ ...base, broker: 'JOHANSON TRANSPORTATION' }, id, ['johanson.com'], 'AKINCI LOGISTICS LLC');
+    expect(out).toMatchObject({ level: 'error', kind: 'not_on_rc' });
+    expect(out.message).toContain('carrier');
+  });
+  it('uses the company domain and skips an ignored one', () => {
+    const id = checkIdentity({ broker: { name: 'PGT Trucking Inc', quote: 'Broker: PGT Trucking Inc' }, emails: [{ email: 'a@mail.pgt-services.com', quote: 'Dispatch: a@mail.pgt-services.com' }] }, 'Broker: PGT Trucking Inc Dispatch: a@mail.pgt-services.com')!;
+    expect(id.domains).toEqual(['pgt-services.com']);
+  });
+});

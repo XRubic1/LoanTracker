@@ -265,10 +265,10 @@ export function BatchMonitorPanel({
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · AI reads who the broker is`));
                 try {
                   const text = rateConPages(pages).map((p) => p.lines.join(' | '));
-                  const { fields } = await askIdentify(text);
-                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? []);
+                  const { fields } = await askIdentify(text, account.label);
+                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label);
                 } catch {
-                  outcomes[index] = { ...outcomes[index], aiChecked: true, aiNote: 'The AI could not be reached' };
+                  outcomes[index] = { ...outcomes[index], aiChecked: true, message: `${outcomes[index].message} (The AI could not be reached.)` };
                 }
               }
             }

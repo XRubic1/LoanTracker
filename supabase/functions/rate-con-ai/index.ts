@@ -66,7 +66,9 @@ Deno.serve(async (req) => {
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     if (pages.length === 0 || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
-    const billed = verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
+    const carrier = identify && typeof body.billed?.carrier === 'string' && body.billed.carrier ? `The carrier is ${body.billed.carrier}: it is never the broker.
+` : '';
+    const billed = identify ? carrier : verifying || domains ? `Billed: ${JSON.stringify(body.billed ?? {})}\n` : '';
     const answer = await ask(identify ? IDENTIFY : domains ? DOMAINS : verifying ? VERIFY : PROMPT, `${billed}Requested fields: ${want.join(', ')}\n\n${text}`);
     const raw = answer.text;
     let fields: unknown = {};
