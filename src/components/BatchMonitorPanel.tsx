@@ -298,6 +298,11 @@ export function BatchMonitorPanel({
                   const text = rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
                   const { fields } = await askIdentify(text, account.label);
                   outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
+                  // The right company on a domain the system lacks, and a load number in this broker's own distinctive format: settled.
+                  // Divisions of one company (Cardinal, Ryder) share a domain, so the load number is what tells them apart.
+                  if (outcomes[index].kind === 'new_domain' && load?.status === 'fits' && !/^[0-9]+$/.test(load.number.replace(/^#\s*/, ''))) {
+                    outcomes[index] = { ...outcomes[index], level: 'ok', kind: 'matches', label: 'Matches (load format)', message: '', compared: true, aiNote: `load ${load.number} fits ${outcomes[index].broker}'s format (${load.expected.join(', ')}); ${outcomes[index].aiNote ?? ''}` };
+                  }
                 } catch {
                   outcomes[index] = { ...outcomes[index], aiChecked: true, message: `${outcomes[index].message} (The AI could not be reached.)` };
                 }

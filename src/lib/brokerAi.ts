@@ -103,7 +103,9 @@ export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null
   if (!identity) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI could not tell who the broker is.)` };
   // The AI took the carrier for the broker: that says nothing about the billed broker.
   if (carrier && sameCompany(identity, carrier, [])) return { ...outcome, aiChecked: true, message: `${outcome.message} (The AI named the carrier, ${identity.name}, so it could not tell the broker.)` };
-  const evidence = `“${identity.quote}”`;
+  // The company first, then a short piece of the words it came from.
+  const words = identity.quote.length > 110 ? `${identity.quote.slice(0, 110)}…` : identity.quote;
+  const evidence = `${identity.name}: “${words}”`;
   const own = sameCompany(identity, outcome.broker, system);
   if (!own) {
     // Red only for a broker the system knows. A name nobody knows is as likely a misreading, so a person looks.
