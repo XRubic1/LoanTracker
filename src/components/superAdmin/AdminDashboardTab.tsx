@@ -255,7 +255,7 @@ export function AdminDashboardTab() {
   const [company, setCompany] = useState<number | 'all'>('all');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -294,7 +294,7 @@ export function AdminDashboardTab() {
   const list = useMemo(() => {
     if (!dash) return [];
     const base = q ? dash.clients.filter((c) => c.name.toLowerCase().includes(q)) : showAll ? dash.clients : dash.clients.filter((c) => c.level !== 'low');
-    return base.slice(0, q || showAll ? 200 : 12);
+    return base.slice(0, 300);
   }, [dash, q, showAll]);
   const opened = dash?.clients.find((c) => c.key === open) ?? null;
 
@@ -335,7 +335,7 @@ export function AdminDashboardTab() {
 
       {/* Key figures */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3">
-        <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
+        <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); setQuery(''); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
         <Kpi icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
         <Kpi icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
         <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.ar.negativeReserves.length} negative · ${dash.reserves.overdue.count} late`} />
@@ -345,49 +345,72 @@ export function AdminDashboardTab() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-5">
-        {/* Risk */}
+        {/* Clients: risk and details in one table */}
         <div id="admin-risk" className="lg:col-span-3">
           <Panel
-            icon="alert"
-            title="Client risk"
+            icon="users"
+            title="Clients"
             right={
               <div className="flex items-center gap-2">
                 <div className="relative">
                   <AdminIcon name="search" className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted" />
                   <input value={query} onChange={(e) => setQuery(e.target.value)} className="rounded border border-border bg-surface pl-7 pr-2 py-1 text-[12px] text-ink w-32" placeholder="Client" aria-label="Find client" />
                 </div>
-                <button type="button" onClick={() => setShowAll((v) => !v)} className="text-xs text-muted hover:text-ink underline">
-                  {showAll ? 'Risky' : 'All'}
+                <button type="button" onClick={() => setShowAll((v) => !v)} className="inline-flex items-center gap-1 text-xs text-muted hover:text-ink underline">
+                  {showAll ? 'All' : 'Risky'}
                 </button>
+                <span className="text-[11px] text-muted tabular-nums">{list.length}</span>
               </div>
             }
           >
             {list.length === 0 ? (
               <div className="flex items-center gap-2 text-sm text-muted py-6 justify-center">
-                <AdminIcon name="check" /> Nothing to flag
+                <AdminIcon name="check" /> Nothing to show
               </div>
             ) : (
-              <ul className="divide-y divide-[var(--color-border-subtle)] -my-1.5">
-                {list.map((c) => (
-                  <li key={c.key}>
-                    <button type="button" onClick={() => setOpen(c.key)} className="w-full flex items-center gap-3 py-2 text-left hover:bg-[var(--color-row-hover)] px-1">
-                      <RiskDot level={c.level} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm text-ink">{c.name}</span>
-                        <span className="block truncate text-[11px] text-muted">
-                          {c.companyName ?? 'No team'}
-                          {c.signals.length > 0 && ` · ${c.signals.slice(0, 2).map((s) => s.label).join(' · ')}`}
-                        </span>
-                      </span>
-                      <span className="hidden sm:block w-16 h-1 bg-[var(--color-border-subtle)] shrink-0">
-                        <span className="block h-full bg-ink" style={{ width: `${c.score}%` }} />
-                      </span>
-                      <span className="w-14 text-right text-xs tabular-nums text-ink shrink-0">{c.loanOutstanding > 0 ? short(c.loanOutstanding) : '—'}</span>
-                      <AdminIcon name="chevron" className="w-3.5 h-3.5 text-muted shrink-0" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="overflow-auto max-h-[460px] -mx-3.5 -my-3.5">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-surface text-[10px] uppercase tracking-[0.05em] text-label">
+                    <tr>
+                      <th className="text-left font-medium px-3 py-2">Client</th>
+                      <th className="hidden sm:table-cell text-left font-medium px-2 py-2 w-20">Risk</th>
+                      <th className="text-right font-medium px-2 py-2">A/R</th>
+                      <th className="text-right font-medium px-2 py-2">Sales</th>
+                      <th className="text-right font-medium px-2 py-2">Owed</th>
+                      <th className="text-left font-medium px-2 py-2">Pays</th>
+                      <th className="px-2 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-border-subtle)]">
+                    {list.map((c) => (
+                      <tr key={c.key} onClick={() => setOpen(c.key)} className="cursor-pointer hover:bg-[var(--color-row-hover)]">
+                        <td className="px-3 py-1.5 max-w-[240px]">
+                          <span className="flex items-center gap-2">
+                            <RiskDot level={c.level} />
+                            <span className="min-w-0">
+                              <span className="block truncate text-ink">{c.name}</span>
+                              <span className="block truncate text-[11px] text-muted">
+                                {c.companyName ?? 'No team'}
+                                {c.signals.length > 0 && ` · ${c.signals.slice(0, 2).map((x) => x.label).join(' · ')}`}
+                              </span>
+                            </span>
+                          </span>
+                        </td>
+                        <td className="hidden sm:table-cell px-2">
+                          <span className="block w-16 h-1 bg-[var(--color-border-subtle)]">
+                            <span className="block h-full bg-ink" style={{ width: `${c.score}%` }} />
+                          </span>
+                        </td>
+                        <td className="px-2 text-right tabular-nums text-ink">{c.ar ? short(c.ar.balance) : '—'}</td>
+                        <td className="px-2 text-right tabular-nums text-ink">{c.ar && (c.ar.salesThisMonth ?? c.ar.salesLastMonth) != null ? short((c.ar.salesThisMonth ?? c.ar.salesLastMonth)!) : '—'}</td>
+                        <td className="px-2 text-right tabular-nums text-ink">{short(c.loanOutstanding + c.reserveRemaining + c.fuelOwed)}</td>
+                        <td className="px-2 text-muted">{c.registry?.expenses ?? '—'}</td>
+                        <td className="px-2 text-muted"><AdminIcon name="chevron" className="w-3.5 h-3.5" /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </Panel>
         </div>
@@ -405,7 +428,7 @@ export function AdminDashboardTab() {
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-1">
         <Panel icon="bank" title="A/R & sales">
           {dash.ar.clients === 0 ? (
             <div className="text-sm text-muted py-4 text-center">No portal data yet</div>
@@ -426,39 +449,6 @@ export function AdminDashboardTab() {
               </div>
             </>
           )}
-        </Panel>
-        <Panel icon="users" title="Clients" right={<span className="text-[11px] text-muted tabular-nums">{dash.clients.length}</span>}>
-          <div className="overflow-auto max-h-[420px] -mx-3.5 -my-3.5">
-            <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-surface text-[10px] uppercase tracking-[0.05em] text-label">
-                <tr>
-                  <th className="text-left font-medium px-3 py-2">Client</th>
-                  <th className="text-right font-medium px-2 py-2">A/R</th>
-                  <th className="text-right font-medium px-2 py-2">Sales</th>
-                  <th className="text-right font-medium px-2 py-2">Owed</th>
-                  <th className="text-left font-medium px-2 py-2">Pays</th>
-                  <th className="px-2 py-2" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--color-border-subtle)]">
-                {dash.clients.map((c) => (
-                  <tr key={c.key} onClick={() => setOpen(c.key)} className="cursor-pointer hover:bg-[var(--color-row-hover)]">
-                    <td className="px-3 py-1.5 max-w-[180px]">
-                      <span className="flex items-center gap-2">
-                        <RiskDot level={c.level} />
-                        <span className="truncate text-ink">{c.name}</span>
-                      </span>
-                    </td>
-                    <td className="px-2 text-right tabular-nums text-ink">{c.ar ? short(c.ar.balance) : '—'}</td>
-                    <td className="px-2 text-right tabular-nums text-ink">{c.ar && (c.ar.salesThisMonth ?? c.ar.salesLastMonth) != null ? short((c.ar.salesThisMonth ?? c.ar.salesLastMonth)!) : '—'}</td>
-                    <td className="px-2 text-right tabular-nums text-ink">{short(c.loanOutstanding + c.reserveRemaining + c.fuelOwed)}</td>
-                    <td className="px-2 text-muted">{c.registry?.expenses ?? '—'}</td>
-                    <td className="px-2 text-muted"><AdminIcon name="chevron" className="w-3.5 h-3.5" /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </Panel>
       </div>
 
