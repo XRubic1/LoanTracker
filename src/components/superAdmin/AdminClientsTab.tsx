@@ -25,6 +25,8 @@ import {
 } from '@/lib/utils';
 import { Modal } from '@/components/Modal';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
+import { MergeClientsModal, WebSetupModal } from '@/components/superAdmin/AdminClientTools';
+import { findDuplicateClients } from '@/lib/clientMerge';
 import { nameKey } from '@/lib/watchList';
 import { refreshAnalysis } from '@/lib/clientAnalysisApi';
 import { Badge } from '@/components/Badge';
@@ -205,6 +207,8 @@ export function AdminClientsTab() {
   const [owners, setOwners] = useState<Map<number, string | null>>(new Map());
   const [pull, setPull] = useState<{ done: number; total: number; failed: number } | null>(null);
   const stopPull = useRef(false);
+  const [setup, setSetup] = useState<ClientLoanSummary | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -260,6 +264,16 @@ export function AdminClientsTab() {
     return out;
   }, [portal, registry]);
   const webOf = useCallback((r: ClientLoanSummary): WebState => webByName.get(nameKey(r.clientName)) ?? 'none', [webByName]);
+
+  /** Loans written under a name, to suggest which duplicate to keep. */
+  const activityOf = useCallback(
+    (companyId: number | null, name: string) => loans.filter((l) => l.companyId === companyId && normName(l.loan.client) === normName(name)).length,
+    [loans]
+  );
+  const duplicateCount = useMemo(
+    () => findDuplicateClients(registry.map((r) => ({ id: r.client.id, name: r.client.name, companyId: r.companyId, companyName: r.companyName })), () => 0).length,
+    [registry]
+  );
 
   /** Every web login whose details were never pulled. */
   const unpulled = useMemo(() => portal.filter((a) => a.day == null), [portal]);
@@ -400,6 +414,17 @@ export function AdminClientsTab() {
         {!loading && (
           <span className="text-[11px] text-muted2">{filtered.length} shown</span>
         )}
+        {duplicateCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setMergeOpen(true)}
+            className="flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-1 text-[11px] text-ink hover:bg-[var(--color-row-hover)]"
+            title="Clients written twice with the same name"
+          >
+            <AdminIcon name="users" className="w-3 h-3" />
+            Duplicates ({duplicateCount})
+          </button>
+        )}
         {pull ? (
           <span className="flex items-center gap-2 text-[11px] text-muted2 tabular-nums">
             Pulling {pull.done}/{pull.total}
@@ -474,7 +499,17 @@ export function AdminClientsTab() {
                       ) : webOf(r) === 'login' ? (
                         <AdminIcon name="clock" className="w-4 h-4 inline text-muted2" />
                       ) : (
-                        <span className="text-muted2">—</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSetup(r);
+                          }}
+                          className="text-[11px] text-muted2 underline hover:text-ink"
+                          title="Set up a web login for this client"
+                        >
+                          Set up
+                        </button>
                       )}
                     </td>
                     <td className="px-3 py-1 text-center tabular-nums text-ink font-medium">
@@ -597,6 +632,20 @@ export function AdminClientsTab() {
           </>
         )}
       </Modal>
+      {setup && (
+        <WebSetupModal
+          clientName={setup.clientName}
+          clientId={registry.find((c) => c.companyId === setup.companyId && normName(c.client.name) === normName(setup.clientName))?.client.id ?? registry.find((c) => normName(c.client.name) === normName(setup.clientName))?.client.id ?? null}
+          teamName={setup.companyName}
+          ownerId={setup.companyId != null ? owners.get(setup.companyId) ?? null : null}
+          onClose={() => setSetup(null)}
+          onSaved={() => {
+            setSetup(null);
+            void load();
+          }}
+        />
+      )}
+      {mergeOpen && <MergeClientsModal registry={registry} activityOf={activityOf} onClose={() => setMergeOpen(false)} onMerged={() => void load()} />}
     </div>
   );
 }

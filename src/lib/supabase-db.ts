@@ -990,6 +990,24 @@ export interface AdminArRow {
   months: { month: string; sales: number | null; invoiceCount: number | null }[];
 }
 
+/** What a client merge moved. */
+export interface MergeResult {
+  loans: number;
+  reserves: number;
+  insurance: number;
+  fuel_dues: number;
+  fuel_payments: number;
+}
+
+/** Super admin: merge a duplicate client into the one to keep (same team). Permanent. */
+export async function adminMergeClients(keepId: number, dropId: number): Promise<MergeResult> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('admin_merge_clients', { p_keep: keepId, p_drop: dropId });
+  if (error) throw error;
+  return data as MergeResult;
+}
+
 /** One client's portal row from the admin_ar_sales function. */
 function arRowFromJson(r: Record<string, unknown>, company: { companyId: number | null; companyName: string | null }): AdminArRow {
   return {
