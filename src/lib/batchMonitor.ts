@@ -273,6 +273,16 @@ export interface MonitorSummary {
   failed: number;
 }
 
+/** The list in a random order (Fisher-Yates), without changing the original. */
+export function shuffled<T>(list: T[], random: () => number = Math.random): T[] {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 export const batchKey = (accountId: number, batchNo: number) => `${accountId}:${batchNo}`;
 
 const reason = (err: unknown) => (err instanceof Error && err.message ? err.message : 'Something went wrong');

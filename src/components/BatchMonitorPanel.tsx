@@ -18,6 +18,7 @@ import {
   MONITOR_ZONE,
   nextRun,
   runDay,
+  shuffled,
   slotStart,
   type BatchResult,
   type CheckWindow,
@@ -137,6 +138,8 @@ export function BatchMonitorPanel({
   const [imagesRead, setImagesRead] = useState(0);
   const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
+  /** A test run takes the clients in a random order. */
+  const [randomOrder, setRandomOrder] = useState(false);
   const [pickFilter, setPickFilter] = useState('');
   const stop = useRef(false);
   /** Page pictures the AI may still be shown in this run. */
@@ -165,8 +168,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -400,7 +403,9 @@ export function BatchMonitorPanel({
       deepBudget.current = 40;
       paidCache.current = new Map();
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
-      const carriers = accounts.filter((a) => only.length === 0 || only.includes(a.id));
+      const chosen = accounts.filter((a) => only.length === 0 || only.includes(a.id));
+      // For testing, the clients can be taken in a random order: the first ones are then a different sample each time.
+      const carriers = mode === 'manual' && latest.current.randomOrder ? shuffled(chosen) : chosen;
       setError(null);
       setFailures([]);
       setWaiting([]);
@@ -786,6 +791,16 @@ export function BatchMonitorPanel({
                   className="btn-primary px-4 py-2 text-sm"
                 >
                   {picked.length ? `Run for ${picked.length} carrier${picked.length === 1 ? '' : 's'}` : 'Run for all carriers'}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={randomOrder}
+                  disabled={Boolean(running)}
+                  onClick={() => setRandomOrder((on) => !on)}
+                  title="Takes the clients in a random order, so stopping early gives a different sample each time"
+                  className={`rounded-lg border px-3 py-2 text-xs ${randomOrder ? 'border-accent text-accent' : 'border-border text-muted2 hover:border-accent'}`}
+                >
+                  🔀 Random order: {randomOrder ? 'on' : 'off'}
                 </button>
                 {running && (
                   <button type="button" onClick={() => (stop.current = true)} className="border border-border px-3 py-2 text-xs text-muted2 hover:border-red hover:text-red">

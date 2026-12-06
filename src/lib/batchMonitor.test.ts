@@ -305,3 +305,14 @@ describe('judgeInvoice when the billed load is on the documents', () => {
     expect(out.message).toContain('5535124 is not written');
   });
 });
+
+import { shuffled } from '@/lib/batchMonitor';
+describe('shuffled', () => {
+  it('keeps every item, leaves the original alone and follows the random numbers', () => {
+    const list = [1, 2, 3, 4, 5];
+    const out = shuffled(list, () => 0);
+    expect([...out].sort()).toEqual(list);
+    expect(list).toEqual([1, 2, 3, 4, 5]);
+    expect(out).not.toEqual(list);
+  });
+});
