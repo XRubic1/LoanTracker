@@ -6,12 +6,14 @@ import type { AaaDue, Client, ClientInsurance, Loan, Reserve } from '@/types';
 import type {
   AdminAaaDueRow,
   AdminAaaPaymentRow,
+  AdminArRow,
   AdminClientRow,
   AdminInsuranceRow,
   AdminLoanRow,
   AdminReserveRow,
 } from '@/lib/supabase-db';
-import { aaaDueRemaining, aaaDueStatus, weekStartOf } from '@/lib/aaaDues';
+import { aaaDueRemaining, aaaDueStatus } from '@/lib/aaaDues';
+import { FAST_GROWTH_PERCENT, NEAR_LIMIT_PERCENT, REVIEW_MIN_BALANCE, SALES_DROP_PERCENT } from '@/lib/clientAnalysis';
 import {
   getDaysUntilCancellation,
   isClientInsuranceCancellationWithDate,
@@ -23,8 +25,8 @@ export type RiskLevel = 'high' | 'medium' | 'low';
 
 export const HIGH_RISK_SCORE = 50;
 export const MEDIUM_RISK_SCORE = 20;
-/** Weeks of money-in shown in the collections chart. */
-export const COLLECTION_WEEKS = 8;
+/** Working days (Mon–Fri) of money-in shown in the chart. */
+export const COLLECTION_DAYS = 10;
 
 export interface DashboardInput {
   loans: AdminLoanRow[];
@@ -33,11 +35,13 @@ export interface DashboardInput {
   insurance: AdminInsuranceRow[];
   dues: AdminAaaDueRow[];
   payments: AdminAaaPaymentRow[];
+  /** Portal A/R and sales per client; leave out when not loaded. */
+  ar?: AdminArRow[];
 }
 
 /** One reason a client is risky, with the points it adds. */
 export interface RiskSignal {
-  kind: 'loan' | 'reserve' | 'insurance' | 'fuel' | 'note' | 'new';
+  kind: 'loan' | 'reserve' | 'insurance' | 'fuel' | 'note' | 'new' | 'ar';
   label: string;
   points: number;
 }
@@ -61,6 +65,26 @@ export interface ClientDue {
   status: 'past_due' | 'due' | 'upcoming';
 }
 
+/** A client's A/R and sales from the portal. */
+export interface ClientAr {
+  asOf: string | null;
+  balance: number;
+  /** Change since about 30 days earlier; null without history. */
+  change30: number | null;
+  change30Percent: number | null;
+  creditLimit: number;
+  /** A/R as a share of the credit limit (0 without a limit). */
+  usedPercent: number;
+  cashReserves: number;
+  escrowReserves: number;
+  /** Newest month first. */
+  months: { month: string; sales: number | null; invoiceCount: number | null }[];
+  salesThisMonth: number | null;
+  salesLastMonth: number | null;
+  /** Last month against the month before it, in percent; null when either is missing. */
+  salesChangePercent: number | null;
+}
+
 export interface ClientRisk {
   key: string;
   name: string;
@@ -74,6 +98,7 @@ export interface ClientRisk {
   dues: ClientDue[];
   insurance: ClientInsurance | null;
   registry: Client | null;
+  ar: ClientAr | null;
   /** Open loan money still to collect. */
   loanOutstanding: number;
   reserveRemaining: number;
@@ -82,9 +107,9 @@ export interface ClientRisk {
   fuelNotReceived: number;
 }
 
-export interface WeekMoney {
-  /** Monday of the week (YYYY-MM-DD). */
-  week: string;
+export interface DayMoney {
+  /** A weekday (YYYY-MM-DD). */
+  day: string;
   loans: number;
   reserves: number;
   fuel: number;
@@ -109,9 +134,22 @@ export interface AdminDashboard {
   reserves: { open: number; remaining: number; overdue: CountedAmount };
   fuel: { owed: number; pastDue: CountedAmount; openDues: number; notReceived: CountedAmount; collected30: number };
   insurance: { out: number; cancelling: number; cancellingSoon: number; ok: number };
+  /** Portal A/R and sales across the clients that have them. */
+  ar: {
+    clients: number;
+    balance: number;
+    change30: number | null;
+    salesThisMonth: number;
+    salesLastMonth: number;
+    nearLimit: number;
+    overLimit: number;
+    salesDrops: number;
+    /** Biggest A/R balances first. */
+    top: { key: string; name: string; balance: number; sales: number | null }[];
+  };
   /** How clients pay: money in per week and the split by method / provider. */
   payments: {
-    weeks: WeekMoney[];
+    days: DayMoney[];
     last30: number;
     previous30: number;
     onTimeLoanRate: number | null;
@@ -153,6 +191,10 @@ export function scoreClient(facts: {
   fuelNotReceived: number;
   hasWarningNote: boolean;
   isNew: boolean;
+  /** Optional A/R facts. */
+  arUsedPercent?: number;
+  salesDropPercent?: number | null;
+  arGrowthPercent?: number | null;
 }): { score: number; signals: RiskSignal[] } {
   const signals: RiskSignal[] = [];
   const add = (kind: RiskSignal['kind'], label: string, points: number) => points > 0 && signals.push({ kind, label, points });
@@ -170,6 +212,10 @@ export function scoreClient(facts: {
   }
   if (facts.fuelPastDue > 0) add('fuel', 'Fuel past due', 15);
   if (facts.fuelNotReceived > 0) add('fuel', 'Fuel payment not received', 10);
+  if ((facts.arUsedPercent ?? 0) > 100) add('ar', 'Over credit limit', 20);
+  else if ((facts.arUsedPercent ?? 0) >= NEAR_LIMIT_PERCENT) add('ar', 'Near credit limit', 10);
+  if (facts.salesDropPercent != null && facts.salesDropPercent <= -SALES_DROP_PERCENT) add('ar', `Sales down ${Math.abs(Math.round(facts.salesDropPercent))}%`, 10);
+  if (facts.arGrowthPercent != null && facts.arGrowthPercent >= FAST_GROWTH_PERCENT) add('ar', `A/R up ${Math.round(facts.arGrowthPercent)}%`, 5);
   if (facts.hasWarningNote) add('note', 'Warning note', 10);
   if (facts.isNew) add('new', 'New client', 5);
 
@@ -177,14 +223,29 @@ export function scoreClient(facts: {
   return { score, signals };
 }
 
-/** Monday-start week buckets, oldest first, ending with the current week. */
-export function weekBuckets(today: string, count = COLLECTION_WEEKS): string[] {
-  const thisWeek = weekStartOf(today);
-  const [y, m, d] = thisWeek.split('-').map(Number);
-  return Array.from({ length: count }, (_, i) => {
-    const day = new Date(y, m - 1, d - 7 * (count - 1 - i));
-    return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-  });
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parse = (day: string) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+/** The last `count` working days (Mon–Fri), oldest first, ending today or the latest weekday. */
+export function weekdayBuckets(today: string, count = COLLECTION_DAYS): string[] {
+  const d = parse(today);
+  const out: string[] = [];
+  while (out.length < count) {
+    if (d.getDay() !== 0 && d.getDay() !== 6) out.unshift(iso(d));
+    d.setDate(d.getDate() - 1);
+  }
+  return out;
+}
+
+/** Weekend money is shown on the Monday after it, so the chart only has Mon–Fri. */
+export function toWorkday(day: string): string {
+  const d = parse(day);
+  if (d.getDay() === 6) d.setDate(d.getDate() + 2);
+  else if (d.getDay() === 0) d.setDate(d.getDate() + 1);
+  return iso(d);
 }
 
 const daysBetween = (from: string, to: string) =>
@@ -209,6 +270,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
         dues: [],
         insurance: null,
         registry: null,
+        ar: null,
         loanOutstanding: 0,
         reserveRemaining: 0,
         fuelOwed: 0,
@@ -316,6 +378,52 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
     }
   }
 
+  // Portal A/R and sales, matched to a client by its registry id, else by name.
+  const registryById = new Map(input.clients.map((c) => [c.client.id, c]));
+  const ar = { clients: 0, balance: 0, changeSum: 0, hasChange: false, thisMonth: 0, lastMonth: 0, near: 0, over: 0, drops: 0 };
+  const currentMonth = today.slice(0, 7);
+  const monthOf = (m: string) => m.slice(0, 7);
+  for (const r of input.ar ?? []) {
+    const reg = r.clientId != null ? registryById.get(r.clientId) : undefined;
+    const row = reg ? ensure(reg.client.name, reg.companyId, reg.companyName) : ensure(r.label, r.companyId, r.companyName);
+    if (r.day == null) continue;
+    const sales = (offset: number) => {
+      const d = parse(currentMonth + '-01');
+      d.setMonth(d.getMonth() - offset);
+      const key = iso(d).slice(0, 7);
+      return r.months.find((m) => monthOf(m.month) === key)?.sales ?? null;
+    };
+    const thisM = sales(0);
+    const lastM = sales(1);
+    const prevM = sales(2);
+    const change = r.arBefore == null ? null : cents(r.arBalance - r.arBefore);
+    row.ar = {
+      asOf: r.day,
+      balance: r.arBalance,
+      change30: change,
+      change30Percent: change != null && r.arBefore! > 0 ? (change / r.arBefore!) * 100 : null,
+      creditLimit: r.creditLimit,
+      usedPercent: r.creditLimit > 0 ? (r.arBalance / r.creditLimit) * 100 : 0,
+      cashReserves: r.cashReserves,
+      escrowReserves: r.escrowReserves,
+      months: r.months,
+      salesThisMonth: thisM,
+      salesLastMonth: lastM,
+      salesChangePercent: lastM != null && prevM != null && prevM >= REVIEW_MIN_BALANCE ? ((lastM - prevM) / prevM) * 100 : null,
+    };
+    ar.clients += 1;
+    ar.balance += r.arBalance;
+    if (change != null) {
+      ar.changeSum += change;
+      ar.hasChange = true;
+    }
+    ar.thisMonth += thisM ?? 0;
+    ar.lastMonth += lastM ?? 0;
+    if (row.ar.usedPercent > 100) ar.over += 1;
+    else if (row.ar.usedPercent >= NEAR_LIMIT_PERCENT) ar.near += 1;
+    if (row.ar.salesChangePercent != null && row.ar.salesChangePercent <= -SALES_DROP_PERCENT) ar.drops += 1;
+  }
+
   // Score every client.
   const insurance = { out: 0, cancelling: 0, cancellingSoon: 0, ok: 0 };
   let newClients = 0;
@@ -345,6 +453,9 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       fuelNotReceived: c.fuelNotReceived,
       hasWarningNote: !!c.registry?.warning_note?.trim(),
       isNew,
+      arUsedPercent: c.ar?.usedPercent,
+      salesDropPercent: c.ar?.salesChangePercent,
+      arGrowthPercent: c.ar && c.ar.balance - (c.ar.change30 ?? 0) >= REVIEW_MIN_BALANCE ? c.ar.change30Percent : null,
     });
     c.score = score;
     c.signals = signals;
@@ -353,13 +464,12 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
   clients.sort((a, b) => b.score - a.score || b.loanOutstanding - a.loanOutstanding || a.name.localeCompare(b.name));
 
   // Money in per week: loan instalments, reserve deductions, fuel payments.
-  const buckets = weekBuckets(today);
-  const weeks: WeekMoney[] = buckets.map((week) => ({ week, loans: 0, reserves: 0, fuel: 0, total: 0 }));
-  const idx = new Map(weeks.map((w, i) => [w.week, i]));
+  const days: DayMoney[] = weekdayBuckets(today).map((day) => ({ day, loans: 0, reserves: 0, fuel: 0, total: 0 }));
+  const idx = new Map(days.map((w, i) => [w.day, i]));
   const put = (date: string | undefined, amount: number, field: 'loans' | 'reserves' | 'fuel') => {
     if (!date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return;
-    const i = idx.get(weekStartOf(date.slice(0, 10)));
-    if (i != null) weeks[i][field] += amount;
+    const i = idx.get(toWorkday(date.slice(0, 10)));
+    if (i != null) days[i][field] += amount;
   };
   let last30 = 0;
   let previous30 = 0;
@@ -389,7 +499,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
     put(p.payment.paymentDate, num(p.payment.amount), 'fuel');
     count30(p.payment.paymentDate, num(p.payment.amount));
   }
-  for (const w of weeks) {
+  for (const w of days) {
     w.loans = cents(w.loans);
     w.reserves = cents(w.reserves);
     w.fuel = cents(w.fuel);
@@ -445,8 +555,23 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       collected30: cents(fuel.collected30),
     },
     insurance,
+    ar: {
+      clients: ar.clients,
+      balance: cents(ar.balance),
+      change30: ar.hasChange ? cents(ar.changeSum) : null,
+      salesThisMonth: cents(ar.thisMonth),
+      salesLastMonth: cents(ar.lastMonth),
+      nearLimit: ar.near,
+      overLimit: ar.over,
+      salesDrops: ar.drops,
+      top: clients
+        .filter((c) => c.ar)
+        .sort((a, b) => b.ar!.balance - a.ar!.balance)
+        .slice(0, 8)
+        .map((c) => ({ key: c.key, name: c.name, balance: c.ar!.balance, sales: c.ar!.salesThisMonth ?? c.ar!.salesLastMonth })),
+    },
     payments: {
-      weeks,
+      days,
       last30: cents(last30),
       previous30: cents(previous30),
       onTimeLoanRate,

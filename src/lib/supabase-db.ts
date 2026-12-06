@@ -969,6 +969,25 @@ export interface AdminAaaPaymentRow {
   companyId: number | null;
 }
 
+/** One client's latest portal A/R and recent sales (from the admin_ar_sales function). */
+export interface AdminArRow {
+  accountId: number;
+  clientId: number | null;
+  label: string;
+  companyId: number | null;
+  companyName: string | null;
+  /** Day of the newest saved balance. */
+  day: string | null;
+  arBalance: number;
+  /** Balance about 30 days before `day`; null without that history. */
+  arBefore: number | null;
+  creditLimit: number;
+  cashReserves: number;
+  escrowReserves: number;
+  /** Newest month first: first day of month, sales, invoices. */
+  months: { month: string; sales: number | null; invoiceCount: number | null }[];
+}
+
 /** Everything the Super Admin dashboard shows, read in one go (no polling). */
 export interface AdminDashboardData {
   loans: AdminLoanRow[];
@@ -977,6 +996,8 @@ export interface AdminDashboardData {
   insurance: AdminInsuranceRow[];
   dues: AdminAaaDueRow[];
   payments: AdminAaaPaymentRow[];
+  /** Empty until the admin_ar_sales migration is applied. */
+  ar: AdminArRow[];
   companies: { id: number; name: string }[];
 }
 
@@ -992,7 +1013,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
   const since = new Date(Date.now() - ADMIN_FUEL_HISTORY_DAYS * 86400000).toISOString().slice(0, 10);
-  const [co, loans, reserves, clients, insurance, dues, payments] = await Promise.all([
+  const [co, loans, reserves, clients, insurance, dues, payments, arRes] = await Promise.all([
     supabase.from('companies').select('id, name, owner_id'),
     supabase.from('loans').select('*').order('id', { ascending: false }),
     supabase.from('reserves').select('*').order('id', { ascending: false }),
@@ -1000,6 +1021,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
     supabase.from('client_insurance').select('*').order('client', { ascending: true }),
     supabase.from('aaa_dues').select('*').or(`closed_at.is.null,week_start.gte.${since}`),
     supabase.from('aaa_payments').select('*').gte('payment_date', since).order('payment_date', { ascending: false }),
+    supabase.rpc('admin_ar_sales'),
   ]);
   for (const r of [co, loans, reserves, clients, insurance]) if (r.error) throw r.error;
 
@@ -1022,6 +1044,25 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
     payments: payments.error
       ? []
       : ((payments.data ?? []) as AaaPaymentRow[]).map((row) => ({ payment: aaaPaymentFromRow(row)!, ...tag(row.owner_id) })),
+    ar: arRes.error
+      ? []
+      : ((arRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
+          accountId: Number(r.account_id),
+          clientId: r.client_id == null ? null : Number(r.client_id),
+          label: String(r.label ?? ''),
+          ...tag(r.owner_id as string | null),
+          day: r.day ? String(r.day) : null,
+          arBalance: Number(r.ar_balance) || 0,
+          arBefore: r.ar_30d_ago == null ? null : Number(r.ar_30d_ago),
+          creditLimit: Number(r.credit_limit) || 0,
+          cashReserves: Number(r.cash_reserves) || 0,
+          escrowReserves: Number(r.escrow_reserves) || 0,
+          months: ((r.months ?? []) as Record<string, unknown>[]).map((m) => ({
+            month: String(m.month),
+            sales: m.sales == null ? null : Number(m.sales),
+            invoiceCount: m.invoice_count == null ? null : Number(m.invoice_count),
+          })),
+        })),
     companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name })),
   };
 }

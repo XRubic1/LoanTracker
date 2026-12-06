@@ -5,7 +5,8 @@ import {
   reserveRemaining,
   riskLevel,
   scoreClient,
-  weekBuckets,
+  toWorkday,
+  weekdayBuckets,
   type DashboardInput,
 } from './adminDashboard';
 import type { AaaDue, AaaPayment, Client, ClientInsurance, Loan, Reserve } from '@/types';
@@ -97,7 +98,7 @@ const payment = (over: Partial<AaaPayment> = {}): AaaPayment => ({
   ...over,
 });
 
-const empty = (): DashboardInput => ({ loans: [], reserves: [], clients: [], insurance: [], dues: [], payments: [] });
+const empty = (): DashboardInput => ({ loans: [], reserves: [], clients: [], insurance: [], dues: [], payments: [], ar: [] });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -170,11 +171,15 @@ describe('helpers', () => {
     expect(reserveRemaining(reserve({ paidCount: 10 }))).toBe(0);
   });
 
-  it('builds Monday weeks ending this week', () => {
-    const weeks = weekBuckets(TODAY, 3);
-    expect(weeks).toHaveLength(3);
-    expect(weeks[2]).toBe('2026-11-30'); // Sunday 6 Dec belongs to the week of Mon 30 Nov
-    expect(weeks[0]).toBe('2026-11-16');
+  it('lists only working days, oldest first', () => {
+    const days = weekdayBuckets(TODAY, 6); // today is Sunday 6 Dec
+    expect(days).toEqual(['2026-11-27', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']);
+  });
+
+  it('moves weekend dates to Monday', () => {
+    expect(toWorkday('2026-12-05')).toBe('2026-12-07');
+    expect(toWorkday('2026-12-06')).toBe('2026-12-07');
+    expect(toWorkday('2026-12-03')).toBe('2026-12-03');
   });
 });
 
@@ -242,7 +247,7 @@ describe('dashboard', () => {
     expect(d.totals.mediumRisk).toBe(1);
   });
 
-  it('sums money in per week and for the last 30 days', () => {
+  it('sums money in per working day and for the last 30 days', () => {
     const input: DashboardInput = {
       ...empty(),
       loans: [
@@ -257,12 +262,11 @@ describe('dashboard', () => {
       payments: [{ payment: payment({ amount: 200, paymentDate: '2026-12-03' }), ...tag }],
     };
     const d = buildAdminDashboard(input, TODAY);
-    const thisWeek = d.payments.weeks[d.payments.weeks.length - 1];
-    expect(thisWeek.week).toBe('2026-11-30');
-    expect(thisWeek.loans).toBe(100);
-    expect(thisWeek.reserves).toBe(100);
-    expect(thisWeek.fuel).toBe(200);
-    expect(thisWeek.total).toBe(400);
+    expect(d.payments.days.every((x) => ![0, 6].includes(new Date(x.day + 'T12:00:00').getDay()))).toBe(true);
+    const at = (day: string) => d.payments.days.find((x) => x.day === day)!;
+    expect(at('2026-12-01').loans).toBe(100);
+    expect(at('2026-12-02').reserves).toBe(100);
+    expect(at('2026-12-03').fuel).toBe(200);
     expect(d.payments.last30).toBe(400);
     expect(d.fuel.collected30).toBe(200);
   });
@@ -290,5 +294,45 @@ describe('dashboard', () => {
       ],
     };
     expect(buildAdminDashboard(input, TODAY).payments.byMethod).toEqual({ wire: 1, ach: 1, none: 1 });
+  });
+});
+
+describe('A/R and sales', () => {
+  const arRow = (over = {}) => ({
+    accountId: 1,
+    clientId: 1,
+    label: 'ACME TRUCKING LLC',
+    ...tag,
+    day: '2026-12-05',
+    arBalance: 98000,
+    arBefore: 60000,
+    creditLimit: 100000,
+    cashReserves: 1000,
+    escrowReserves: 2000,
+    months: [
+      { month: '2026-12-01', sales: 20000, invoiceCount: 10 },
+      { month: '2026-11-01', sales: 30000, invoiceCount: 20 },
+      { month: '2026-10-01', sales: 90000, invoiceCount: 40 },
+    ],
+    ...over,
+  });
+
+  it('attaches A/R and sales to the registry client and flags the risks', () => {
+    const d = buildAdminDashboard({ ...empty(), clients: [{ client: client(), ...tag }], ar: [arRow()] }, TODAY);
+    expect(d.clients).toHaveLength(1);
+    const a = d.clients[0].ar!;
+    expect(a.balance).toBe(98000);
+    expect(a.usedPercent).toBe(98);
+    expect(a.salesThisMonth).toBe(20000);
+    expect(a.salesLastMonth).toBe(30000);
+    expect(Math.round(a.salesChangePercent!)).toBe(-67);
+    expect(d.clients[0].signals.map((s) => s.label)).toEqual(['Near credit limit', 'Sales down 67%', 'A/R up 63%']);
+    expect(d.ar).toMatchObject({ clients: 1, balance: 98000, change30: 38000, nearLimit: 1, salesDrops: 1, salesThisMonth: 20000 });
+  });
+
+  it('flags a client over its credit limit', () => {
+    const d = buildAdminDashboard({ ...empty(), ar: [arRow({ clientId: null, arBalance: 120000 })] }, TODAY);
+    expect(d.ar.overLimit).toBe(1);
+    expect(d.clients[0].name).toBe('ACME TRUCKING LLC');
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
-import { buildAdminDashboard, type ClientRisk, type RiskLevel, type WeekMoney } from '@/lib/adminDashboard';
+import { buildAdminDashboard, type ClientRisk, type RiskLevel, type DayMoney } from '@/lib/adminDashboard';
 import { Badge } from '@/components/Badge';
 import { Modal } from '@/components/Modal';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
@@ -97,13 +97,15 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
 
 const WEEK_SHADES = { loans: 'bg-ink', reserves: 'bg-ink/55', fuel: 'bg-ink/25' } as const;
 
-function WeeksChart({ weeks }: { weeks: WeekMoney[] }) {
+const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+function DaysChart({ weeks }: { weeks: DayMoney[] }) {
   const max = Math.max(1, ...weeks.map((w) => w.total));
   return (
     <div>
       <div className="flex items-end gap-1.5 h-28">
         {weeks.map((w) => (
-          <div key={w.week} className="flex-1 h-full flex flex-col justify-end" title={`${fmtDate(w.week)} · ${money(w.total)}`}>
+          <div key={w.day} className="flex-1 h-full flex flex-col justify-end" title={`${fmtDate(w.day)} · ${money(w.total)}`}>
             <div className="flex flex-col-reverse" style={{ height: `${(w.total / max) * 100}%` }}>
               {(['loans', 'reserves', 'fuel'] as const).map((k) => (
                 <div key={k} className={WEEK_SHADES[k]} style={{ height: w.total ? `${(w[k] / w.total) * 100}%` : 0 }} />
@@ -114,8 +116,9 @@ function WeeksChart({ weeks }: { weeks: WeekMoney[] }) {
       </div>
       <div className="flex gap-1.5 mt-1">
         {weeks.map((w) => (
-          <div key={w.week} className="flex-1 text-center text-[9px] text-muted">
-            {w.week.slice(5).replace('-', '/')}
+          <div key={w.day} className="flex-1 text-center text-[9px] text-muted leading-tight">
+            {DOW[new Date(w.day + 'T12:00:00').getDay()]}
+            <div>{w.day.slice(8)}</div>
           </div>
         ))}
       </div>
@@ -167,6 +170,16 @@ function ClientDetail({ c, onClose }: { c: ClientRisk; onClose: () => void }) {
         <Stat label="Fuel owed" value={money(c.fuelOwed)} />
       </div>
 
+      {c.ar && (
+        <DetailList icon="bank" title="A/R & sales">
+          <DetailRow left="A/R" right={c.ar.change30 != null ? <span className="text-[11px] text-muted tabular-nums">{c.ar.change30 >= 0 ? '+' : '-'}{short(Math.abs(c.ar.change30))} / 30d</span> : null} value={money(c.ar.balance)} />
+          {c.ar.creditLimit > 0 && <DetailRow left="Credit limit" right={<span className="text-[11px] text-muted tabular-nums">{Math.round(c.ar.usedPercent)}% used</span>} value={money(c.ar.creditLimit)} />}
+          <DetailRow left="Reserves (cash / escrow)" right={null} value={`${money(c.ar.cashReserves)} / ${money(c.ar.escrowReserves)}`} />
+          {c.ar.months.map((m) => (
+            <DetailRow key={m.month} left={`Sales ${m.month.slice(0, 7)}`} right={m.invoiceCount != null ? <span className="text-[11px] text-muted">{m.invoiceCount} inv</span> : null} value={m.sales != null ? money(m.sales) : '—'} />
+          ))}
+        </DetailList>
+      )}
       {c.loans.length > 0 && (
         <DetailList icon="coins" title="Loans">
           {c.loans.map(({ loan, remaining, overdueWeeks }) => (
@@ -292,6 +305,7 @@ export function AdminDashboardTab() {
         insurance: keep(data.insurance),
         dues: keep(data.dues),
         payments: keep(data.payments),
+        ar: keep(data.ar),
       },
       todayLocal()
     );
@@ -341,8 +355,9 @@ export function AdminDashboardTab() {
       {error && <div className="text-xs text-red">{error}</div>}
 
       {/* Key figures */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3">
         <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
+        <Kpi icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
         <Kpi icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
         <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.reserves.open} open · ${dash.reserves.overdue.count} late`} />
         <Kpi icon="fuel" label="Fuel owed" value={short(dash.fuel.owed)} sub={`${dash.fuel.pastDue.count} past due`} />
@@ -400,8 +415,8 @@ export function AdminDashboardTab() {
 
         {/* Payments */}
         <div className="lg:col-span-2">
-          <Panel icon="trend" title="Money in · 8 weeks">
-            <WeeksChart weeks={dash.payments.weeks} />
+          <Panel icon="trend" title="Money in · Mon–Fri">
+            <DaysChart weeks={dash.payments.days} />
             <div className="grid grid-cols-3 gap-3 mt-4 pt-3 border-t border-border">
               <Stat label="Wire" value={String(m.wire)} sub={pct(m.wire / mTotal)} />
               <Stat label="ACH" value={String(m.ach)} sub={pct(m.ach / mTotal)} />
@@ -409,6 +424,63 @@ export function AdminDashboardTab() {
             </div>
           </Panel>
         </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Panel icon="bank" title="A/R & sales">
+          {dash.ar.clients === 0 ? (
+            <div className="text-sm text-muted py-4 text-center">No portal data yet</div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+                <Stat label="A/R" value={money(dash.ar.balance)} sub={dash.ar.change30 == null ? undefined : `${dash.ar.change30 >= 0 ? '+' : '-'}${short(Math.abs(dash.ar.change30))} / 30d`} />
+                <Stat label="Sales, this month" value={money(dash.ar.salesThisMonth)} />
+                <Stat label="Sales, last month" value={money(dash.ar.salesLastMonth)} />
+                <Stat label="Limit alerts" value={String(dash.ar.nearLimit + dash.ar.overLimit)} sub={dash.ar.salesDrops ? `${dash.ar.salesDrops} sales drops` : undefined} />
+              </div>
+              <div className="space-y-2">
+                {dash.ar.top.map((t) => (
+                  <button key={t.key} type="button" onClick={() => setOpen(t.key)} className="block w-full text-left">
+                    <Meter label={t.name} value={short(t.balance)} sub={t.sales != null ? `${short(t.sales)} sales` : undefined} share={t.balance / Math.max(1, dash.ar.top[0].balance)} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </Panel>
+        <Panel icon="users" title="Clients" right={<span className="text-[11px] text-muted tabular-nums">{dash.clients.length}</span>}>
+          <div className="overflow-auto max-h-[420px] -mx-3.5 -my-3.5">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-surface text-[10px] uppercase tracking-[0.05em] text-label">
+                <tr>
+                  <th className="text-left font-medium px-3 py-2">Client</th>
+                  <th className="text-right font-medium px-2 py-2">A/R</th>
+                  <th className="text-right font-medium px-2 py-2">Sales</th>
+                  <th className="text-right font-medium px-2 py-2">Owed</th>
+                  <th className="text-left font-medium px-2 py-2">Pays</th>
+                  <th className="px-2 py-2" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--color-border-subtle)]">
+                {dash.clients.map((c) => (
+                  <tr key={c.key} onClick={() => setOpen(c.key)} className="cursor-pointer hover:bg-[var(--color-row-hover)]">
+                    <td className="px-3 py-1.5 max-w-[180px]">
+                      <span className="flex items-center gap-2">
+                        <RiskDot level={c.level} />
+                        <span className="truncate text-ink">{c.name}</span>
+                      </span>
+                    </td>
+                    <td className="px-2 text-right tabular-nums text-ink">{c.ar ? short(c.ar.balance) : '—'}</td>
+                    <td className="px-2 text-right tabular-nums text-ink">{c.ar && (c.ar.salesThisMonth ?? c.ar.salesLastMonth) != null ? short((c.ar.salesThisMonth ?? c.ar.salesLastMonth)!) : '—'}</td>
+                    <td className="px-2 text-right tabular-nums text-ink">{short(c.loanOutstanding + c.reserveRemaining + c.fuelOwed)}</td>
+                    <td className="px-2 text-muted">{c.registry?.expenses ?? '—'}</td>
+                    <td className="px-2 text-muted"><AdminIcon name="chevron" className="w-3.5 h-3.5" /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
