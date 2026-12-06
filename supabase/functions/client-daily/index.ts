@@ -568,6 +568,23 @@ Deno.serve(async (req) => {
       if (platformAdmin) caller = { ...caller, ownerId: body.asOwner };
     }
 
+    // The notes written on one invoice, read live from the portal (nothing is stored). Only invoices the summary has seen.
+    if (body.action === 'notes') {
+      const accountId = Number(body.accountId);
+      const invoiceKey = Number(body.invoiceKey);
+      if (!Number.isInteger(accountId) || !Number.isInteger(invoiceKey)) return json({ error: 'Choose an invoice.' }, 400);
+      const { data: found } = await admin.from('portal_upload_accounts').select('*').eq('id', accountId).eq('owner_id', caller.ownerId).maybeSingle();
+      if (!found) return json({ error: 'Login not found.' }, 404);
+      const { data: known } = await admin.from('client_summary_invoices').select('invoice_key').eq('account_id', accountId).eq('invoice_key', invoiceKey).maybeSingle();
+      if (!known) return json({ error: 'Invoice not found.' }, 404);
+      try {
+        const notes = await getInvoiceNotes(await login(found as AccountRow), invoiceKey);
+        return json({ notes: notes.slice(-60).map((n) => ({ date: n.date, note: n.note.slice(0, 2000), response: n.response.slice(0, 2000) })) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the notes.' }, 502);
+      }
+    }
+
     if (body.action === 'run') {
       const accountId = Number(body.accountId);
       const { data: found } = Number.isInteger(accountId)

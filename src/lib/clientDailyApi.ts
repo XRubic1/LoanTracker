@@ -205,3 +205,22 @@ export async function runDailySummary(accountId: number): Promise<{ open: number
   }
   return { open: payload?.open ?? 0, findings: payload?.findings ?? 0 };
 }
+
+export interface PortalNote {
+  date: string | null;
+  note: string;
+  response: string;
+}
+
+/** The notes written on one invoice, read from the portal when you open it (not stored anywhere). */
+export async function loadInvoiceNotes(accountId: number, invoiceKey: number): Promise<PortalNote[]> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('client-daily', { body: { action: 'notes', accountId, invoiceKey } });
+  const payload = data as { error?: string; notes?: PortalNote[] } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) {
+    throw new Error((await errorMessage(error)) ?? 'The notes are not reachable. Deploy the client-daily function (npx.cmd supabase functions deploy client-daily).');
+  }
+  return payload?.notes ?? [];
+}

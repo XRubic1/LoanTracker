@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listAnalysisAccounts } from '@/lib/clientAnalysisApi';
-import { loadDailySummary, runDailySummary, type DailySummaryData, type DayRow, type FindingRow } from '@/lib/clientDailyApi';
+import { loadDailySummary, loadInvoiceNotes, runDailySummary, type DailySummaryData, type DayRow, type FindingRow, type PortalNote } from '@/lib/clientDailyApi';
 import { BUCKETS, groupFindings, KIND_LABEL, type FindingGroup, type FindingKind, type Severity } from '@/lib/clientDaily';
 import { SummaryIcon, type SummaryIconName } from '@/components/dailySummary/SummaryIcon';
 
@@ -135,45 +135,104 @@ const countKinds = (findings: FindingRow[]) => {
 const stakeOf = (findings: FindingRow[]) =>
   groupFindings(findings.filter((f) => MONEY_KINDS.includes(f.kind) || (f.kind === 'no_payment' && f.days >= 80))).reduce((s, g) => s + (g.amount ?? 0), 0);
 
-/** One kind at one broker: icon, broker, how many invoices, dollars, age, and what the notes say. */
+/** The notes written on one invoice in the portal, read when you open it (nothing is kept in the app). */
+function InvoiceNotes({ accountId, invoiceKey }: { accountId: number; invoiceKey: number }) {
+  const [state, setState] = useState<{ notes: PortalNote[] | null; error: string | null }>({ notes: null, error: null });
+  useEffect(() => {
+    let live = true;
+    loadInvoiceNotes(accountId, invoiceKey)
+      .then((notes) => live && setState({ notes, error: null }))
+      .catch((err) => live && setState({ notes: null, error: err instanceof Error ? err.message : 'Could not read the notes.' }));
+    return () => {
+      live = false;
+    };
+  }, [accountId, invoiceKey]);
+  if (state.error) return <p className="px-4 py-2 text-xs text-red">{state.error}</p>;
+  if (!state.notes) return <p className="px-4 py-2 text-xs text-muted">Loading…</p>;
+  if (state.notes.length === 0) return <p className="px-4 py-2 text-xs text-muted">No notes.</p>;
+  return (
+    <ul className="space-y-2 px-4 py-2.5">
+      {state.notes.map((n, i) => (
+        <li key={i} className="grid grid-cols-[3rem_1fr] gap-3 text-sm">
+          <span className="text-xs tabular-nums text-muted">{short(n.date)}</span>
+          <span className="min-w-0 text-ink">
+            {n.note}
+            {n.response ? <span className="mt-0.5 block text-xs text-muted">↳ {n.response}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One kind at one broker: click for its invoices, click an invoice for the notes written on it. */
 function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
+  const [open, setOpen] = useState(false);
+  const [invoice, setInvoice] = useState<number | null>(null);
   const numbers = g.items.map((i) => i.invoice_no).filter(Boolean);
   // Only notes that tell you something: what a claim or problem is. Overdue and age lines are already shown as numbers.
   const showQuote = ['claim', 'chargeback', 'chargeback_risk', 'broker_risk', 'paperwork'].includes(g.kind);
   const said = showQuote || g.kind === 'ae_assist' ? [...new Map(g.items.filter((i) => i.quote || i.text).map((i) => [(i.quote || i.text).toLowerCase(), i])).values()].slice(0, 2) : [];
+  const money2 = g.kind === 'claim' || g.kind === 'chargeback';
   return (
-    <li className="flex items-start gap-3 px-4 py-2">
-      <span className="mt-0.5">
-        <Dot level={g.severity} />
-      </span>
-      <SummaryIcon name={KIND_ICON[g.kind]} className={`mt-0.5 h-4 w-4 ${KIND_COLOR[g.kind]}`} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm text-ink">
-          {g.broker || '—'}
-          {g.items.length > 1 && <span className="ml-1.5 text-muted">×{g.items.length}</span>}
-          <span className="ml-2 text-xs text-muted">
-            {numbers.slice(0, 4).join(' · ')}
-            {numbers.length > 4 ? ` +${numbers.length - 4}` : ''}
-          </span>
-        </div>
-        {said.map((i) => (
-          <p key={i.invoice_key} className="mt-0.5 text-xs leading-snug text-muted">
-            {i.text}
-            {showQuote && i.quote ? <span className="italic"> “{i.quote}”</span> : null}
-          </p>
-        ))}
-      </div>
-      {g.amount != null && (
-        <span className="shrink-0 text-right">
-          <span className={`block text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(g.amount)}</span>
-          {(g.kind === 'claim' || g.kind === 'chargeback') && (
-            <span className="block text-xs tabular-nums text-muted" title="What is still unpaid on these invoices">
-              of {money(g.items.reduce((s, i) => s + i.balance, 0))} open
-            </span>
-          )}
+    <li>
+      <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-start gap-3 px-4 py-2 text-left hover:bg-surface">
+        <span className="mt-0.5">
+          <Dot level={g.severity} />
         </span>
+        <SummaryIcon name={KIND_ICON[g.kind]} className={`mt-0.5 h-4 w-4 ${KIND_COLOR[g.kind]}`} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm text-ink">
+            {g.broker || '—'}
+            {g.items.length > 1 && <span className="ml-1.5 text-muted">×{g.items.length}</span>}
+            <span className="ml-2 text-xs text-muted">
+              {numbers.slice(0, 4).join(' · ')}
+              {numbers.length > 4 ? ` +${numbers.length - 4}` : ''}
+            </span>
+          </div>
+          {said.map((i) => (
+            <p key={i.invoice_key} className="mt-0.5 text-xs leading-snug text-muted">
+              {i.text}
+              {showQuote && i.quote ? <span className="italic"> “{i.quote}”</span> : null}
+            </p>
+          ))}
+        </div>
+        {g.amount != null && (
+          <span className="shrink-0 text-right">
+            <span className={`block text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(g.amount)}</span>
+            {money2 && (
+              <span className="block text-xs tabular-nums text-muted" title="What is still unpaid on these invoices">
+                of {money(g.items.reduce((sum, i) => sum + i.balance, 0))} open
+              </span>
+            )}
+          </span>
+        )}
+        <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{g.days}d</span>
+        <SummaryIcon name="chevron" className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-muted transition-transform ${open ? 'rotate-90' : ''}`} />
+      </button>
+      {open && (
+        <ul className="divide-y divide-divider border-t border-divider bg-surface/40">
+          {g.items.map((i) => {
+            const isOpen = invoice === i.invoice_key;
+            return (
+              <li key={i.invoice_key}>
+                <button type="button" onClick={() => setInvoice(isOpen ? null : i.invoice_key)} className="flex w-full items-center gap-3 py-2 pl-12 pr-4 text-left hover:bg-surface">
+                  <SummaryIcon name="chevron" className={`h-3 w-3 shrink-0 text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+                  <span className="min-w-0 flex-1 truncate text-sm text-ink">INV {i.invoice_no || i.invoice_key}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted">{money(i.balance)} open</span>
+                  {i.est_amount != null && money2 && <span className={`shrink-0 text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(i.est_amount)}</span>}
+                  <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{i.days}d</span>
+                </button>
+                {isOpen && (
+                  <div className="border-t border-divider bg-page pl-9">
+                    <InvoiceNotes accountId={i.account_id} invoiceKey={i.invoice_key} />
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
-      <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{g.days}d</span>
     </li>
   );
 }
