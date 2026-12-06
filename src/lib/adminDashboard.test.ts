@@ -341,6 +341,20 @@ describe('A/R and sales', () => {
     expect(d.clients[0].name).toBe('ACME TRUCKING LLC');
   });
 
+  it('tells who has a web login, with and without data', () => {
+    const d = buildAdminDashboard(
+      {
+        ...empty(),
+        clients: [1, 2, 3].map((id) => ({ client: client({ id, name: 'C' + id }), ...tag })),
+        ar: [arRow({ accountId: 1, clientId: 1, label: 'C1' }), arRow({ accountId: 2, clientId: 2, label: 'C2', day: null, arBalance: 0 })],
+      },
+      TODAY
+    );
+    const by = (n: string) => d.clients.find((c) => c.name === n)!.portal;
+    expect([by('C1'), by('C2'), by('C3')]).toEqual(['data', 'login', 'none']);
+    expect(d.totals).toMatchObject({ webLogin: 2, webData: 1 });
+  });
+
   it('lists clients with a negative reserve, worst first, and flags them', () => {
     const d = buildAdminDashboard(
       {

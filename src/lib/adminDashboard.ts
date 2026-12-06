@@ -103,6 +103,8 @@ export interface ClientRisk {
   insurance: ClientInsurance | null;
   registry: Client | null;
   ar: ClientAr | null;
+  /** Web (portal) login: none, set up but nothing pulled yet, or set up with data. */
+  portal: 'none' | 'login' | 'data';
   /** Open loan money still to collect. */
   loanOutstanding: number;
   reserveRemaining: number;
@@ -128,6 +130,9 @@ export interface CountedAmount {
 export interface AdminDashboard {
   clients: ClientRisk[];
   totals: {
+    /** Clients with a web login (and how many of them have data). */
+    webLogin: number;
+    webData: number;
     clients: number;
     atRisk: number;
     mediumRisk: number;
@@ -293,6 +298,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
         insurance: null,
         registry: null,
         ar: null,
+        portal: 'none',
         loanOutstanding: 0,
         reserveRemaining: 0,
         fuelOwed: 0,
@@ -408,6 +414,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
   for (const r of input.ar ?? []) {
     const reg = r.clientId != null ? registryById.get(r.clientId) : undefined;
     const row = reg ? ensure(reg.client.name, reg.companyId, reg.companyName) : ensure(r.label, r.companyId, r.companyName);
+    row.portal = r.day == null ? 'login' : 'data';
     if (r.day == null) continue;
     const sales = (offset: number) => {
       const d = parse(currentMonth + '-01');
@@ -554,6 +561,8 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
   return {
     clients,
     totals: {
+      webLogin: clients.filter((c) => c.portal !== 'none').length,
+      webData: clients.filter((c) => c.portal === 'data').length,
       clients: clients.length,
       atRisk: clients.filter((c) => c.level === 'high').length,
       mediumRisk: clients.filter((c) => c.level === 'medium').length,

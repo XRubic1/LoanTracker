@@ -109,8 +109,8 @@ export async function loadAnalysis(accountId: number): Promise<AnalysisData> {
 }
 
 /** `months` and `days` say how much was read this time; an older function version answers without them. */
-export const refreshAnalysis = (accountId: number) =>
-  call<{ ok: true; months?: number; days?: number }>({ action: 'refresh', accountId });
+export const refreshAnalysis = (accountId: number, ownerId?: string | null) =>
+  call<{ ok: true; months?: number; days?: number }>({ action: 'refresh', accountId }, ownerId ?? viewingOwner);
 
 export const backfillAnalysis = (accountId: number, from: string, to: string) =>
   call<{ ok: true; months: number }>({ action: 'backfill', accountId, from, to });

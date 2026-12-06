@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  fetchAdminPortalAccounts,
+  fetchAllClientsForAdmin,
   fetchAllClientInsuranceForAdmin,
   fetchAllLoansForAdmin,
   fetchCompaniesForAdmin,
+  type AdminArRow,
+  type AdminClientRow,
   type AdminInsuranceRow,
   type AdminLoanRow,
 } from '@/lib/supabase-db';
@@ -20,10 +24,13 @@ import {
   isDueThisWeek,
 } from '@/lib/utils';
 import { Modal } from '@/components/Modal';
+import { AdminIcon } from '@/components/superAdmin/AdminIcon';
+import { refreshAnalysis } from '@/lib/clientAnalysisApi';
 import { Badge } from '@/components/Badge';
 import type { Loan } from '@/types';
 
-type ViewFilter = 'all' | 'risky';
+type ViewFilter = 'all' | 'risky' | 'noweb';
+type WebState = 'none' | 'login' | 'data';
 
 /** Normalize client name for joining loans / insurance / registry. */
 function normName(name: string): string {
@@ -192,17 +199,27 @@ export function AdminClientsTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ClientLoanSummary | null>(null);
+  const [portal, setPortal] = useState<AdminArRow[]>([]);
+  const [registry, setRegistry] = useState<AdminClientRow[]>([]);
+  const [owners, setOwners] = useState<Map<number, string | null>>(new Map());
+  const [pull, setPull] = useState<{ done: number; total: number; failed: number } | null>(null);
+  const stopPull = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const companyId = companyFilter === 'all' ? null : companyFilter;
-      const [loanRows, insuranceRows, companyRows] = await Promise.all([
+      const [loanRows, insuranceRows, companyRows, portalRows, clientRows] = await Promise.all([
         fetchAllLoansForAdmin(companyId),
         fetchAllClientInsuranceForAdmin(companyId),
         fetchCompaniesForAdmin(),
+        fetchAdminPortalAccounts(),
+        fetchAllClientsForAdmin(companyId),
       ]);
+      setPortal(portalRows.accounts);
+      setOwners(portalRows.owners);
+      setRegistry(clientRows);
       setLoans(loanRows);
       setInsurance(insuranceRows);
       setCompanies(companyRows.map((c) => ({ id: c.id, name: c.name })));
@@ -222,10 +239,51 @@ export function AdminClientsTab() {
     [loans, insurance]
   );
 
+  /** Web (portal) state per client: matched by the registry client the login is linked to, else by its label. */
+  const webByKey = useMemo(() => {
+    const nameOfClient = new Map(registry.map((c) => [c.client.id, c.client.name]));
+    const out = new Map<string, WebState>();
+    for (const a of portal) {
+      const name = (a.clientId != null ? nameOfClient.get(a.clientId) : undefined) ?? a.label;
+      const key = `${a.companyId ?? 'x'}|${normName(name)}`;
+      const state: WebState = a.day == null ? 'login' : 'data';
+      if (out.get(key) !== 'data') out.set(key, state);
+    }
+    return out;
+  }, [portal, registry]);
+  const webOf = useCallback((r: ClientLoanSummary): WebState => webByKey.get(r.key) ?? 'none', [webByKey]);
+
+  /** Every web login whose details were never pulled. */
+  const unpulled = useMemo(() => portal.filter((a) => a.day == null), [portal]);
+
+  const pullAll = async () => {
+    if (pull || unpulled.length === 0) return;
+    stopPull.current = false;
+    const progress = { done: 0, total: unpulled.length, failed: 0 };
+    setPull({ ...progress });
+    let next = 0;
+    const worker = async () => {
+      while (!stopPull.current && next < unpulled.length) {
+        const a = unpulled[next++];
+        try {
+          await refreshAnalysis(a.accountId, a.companyId != null ? owners.get(a.companyId) ?? null : null);
+        } catch {
+          progress.failed += 1;
+        }
+        progress.done += 1;
+        setPull({ ...progress });
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    setPull(null);
+    await load();
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return summaries.filter((r) => {
       if (viewFilter === 'risky' && r.risks.length === 0) return false;
+      if (viewFilter === 'noweb' && webOf(r) !== 'none') return false;
       if (!q) return true;
       return (
         r.clientName.toLowerCase().includes(q) ||
@@ -233,14 +291,15 @@ export function AdminClientsTab() {
         r.risks.some((x) => x.toLowerCase().includes(q))
       );
     });
-  }, [summaries, search, viewFilter]);
+  }, [summaries, search, viewFilter, webOf]);
 
   const stats = useMemo(() => {
     const risky = summaries.filter((r) => r.risks.length > 0).length;
     const openLoans = summaries.reduce((s, r) => s + r.openLoans, 0);
     const outstanding = summaries.reduce((s, r) => s + r.outstanding, 0);
-    return { clients: summaries.length, risky, openLoans, outstanding };
-  }, [summaries]);
+    const web = summaries.filter((r) => webOf(r) !== 'none').length;
+    return { clients: summaries.length, risky, openLoans, outstanding, web };
+  }, [summaries, webOf]);
 
   /** Loans for the selected client (same team + name), newest first. */
   const selectedLoans = useMemo(() => {
@@ -277,6 +336,12 @@ export function AdminClientsTab() {
               <span className="font-medium">{stats.risky}</span> risky
             </span>
             <span>
+              <span className="text-ink font-medium">
+                {stats.web}/{stats.clients}
+              </span>{' '}
+              on web
+            </span>
+            <span>
               <span className="text-ink font-medium">{stats.openLoans}</span> open
             </span>
             <span>
@@ -289,6 +354,7 @@ export function AdminClientsTab() {
             [
               { id: 'all', label: 'All' },
               { id: 'risky', label: 'Risky' },
+              { id: 'noweb', label: 'No web' },
             ] as const
           ).map((opt) => (
             <button
@@ -326,6 +392,28 @@ export function AdminClientsTab() {
         {!loading && (
           <span className="text-[11px] text-muted2">{filtered.length} shown</span>
         )}
+        {pull ? (
+          <span className="flex items-center gap-2 text-[11px] text-muted2 tabular-nums">
+            Pulling {pull.done}/{pull.total}
+            {pull.failed > 0 && ` · ${pull.failed} failed`}
+            <button type="button" onClick={() => (stopPull.current = true)} className="underline hover:text-ink">
+              Stop
+            </button>
+          </span>
+        ) : (
+          !loading &&
+          unpulled.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void pullAll()}
+              className="flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-1 text-[11px] text-ink hover:bg-[var(--color-row-hover)]"
+              title="Pull details from the web portal for every client that has a login but no data yet"
+            >
+              <AdminIcon name="refresh" className="w-3 h-3" />
+              Pull from web ({unpulled.length})
+            </button>
+          )
+        )}
       </div>
 
       {loading ? (
@@ -341,10 +429,11 @@ export function AdminClientsTab() {
       ) : (
         <div className="panel-surface flex-1 min-h-0 overflow-hidden flex flex-col">
           <div className="flex-1 min-h-0 overflow-auto admin-table-scroll">
-            <table className="w-full border-collapse text-[12px] min-w-[800px]">
+            <table className="w-full border-collapse text-[12px] min-w-[860px]">
               <thead className="sticky top-0 z-[1]">
                 <tr className="border-b border-border bg-[var(--color-panel)] text-[10px] uppercase tracking-wider text-label">
                   <th className="text-left font-normal px-3 py-1.5">Client</th>
+                  <th className="text-center font-normal px-3 py-1.5">Web</th>
                   <th className="text-center font-normal px-3 py-1.5">Loans</th>
                   <th className="text-center font-normal px-3 py-1.5">Open</th>
                   <th className="text-right font-normal px-3 py-1.5">Outstanding</th>
@@ -361,6 +450,24 @@ export function AdminClientsTab() {
                   >
                     <td className="px-3 py-1 font-medium text-ink text-accent hover:underline">
                       {r.clientName}
+                    </td>
+                    <td
+                      className="px-3 py-1 text-center"
+                      title={
+                        webOf(r) === 'data'
+                          ? 'Web login set up, details pulled'
+                          : webOf(r) === 'login'
+                            ? 'Web login set up, nothing pulled yet'
+                            : 'No web login'
+                      }
+                    >
+                      {webOf(r) === 'data' ? (
+                        <AdminIcon name="check" className="w-4 h-4 inline text-ink" />
+                      ) : webOf(r) === 'login' ? (
+                        <AdminIcon name="clock" className="w-4 h-4 inline text-muted2" />
+                      ) : (
+                        <span className="text-muted2">—</span>
+                      )}
                     </td>
                     <td className="px-3 py-1 text-center tabular-nums text-ink font-medium">
                       {r.totalLoans}

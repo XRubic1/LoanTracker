@@ -990,6 +990,56 @@ export interface AdminArRow {
   months: { month: string; sales: number | null; invoiceCount: number | null }[];
 }
 
+/** One client's portal row from the admin_ar_sales function. */
+function arRowFromJson(r: Record<string, unknown>, company: { companyId: number | null; companyName: string | null }): AdminArRow {
+  return {
+    accountId: Number(r.account_id),
+    clientId: r.client_id == null ? null : Number(r.client_id),
+    label: String(r.label ?? ''),
+    ...company,
+    day: r.day ? String(r.day) : null,
+    arBalance: Number(r.ar_balance) || 0,
+    arBefore: r.ar_30d_ago == null ? null : Number(r.ar_30d_ago),
+    creditLimit: Number(r.credit_limit) || 0,
+    cashReserves: Number(r.cash_reserves) || 0,
+    escrowReserves: Number(r.escrow_reserves) || 0,
+    aging:
+      r.aging_current == null
+        ? null
+        : {
+            day: String(r.aging_day),
+            current: Number(r.aging_current) || 0,
+            over45: Number(r.aging_over_45) || 0,
+            over60: Number(r.aging_over_60) || 0,
+          },
+    months: ((r.months ?? []) as Record<string, unknown>[]).map((m) => ({
+      month: String(m.month),
+      sales: m.sales == null ? null : Number(m.sales),
+      invoiceCount: m.invoice_count == null ? null : Number(m.invoice_count),
+    })),
+  };
+}
+
+/** Which clients have a web (portal) login and whether anything was pulled. Empty until the admin_ar_sales migration is applied. */
+export async function fetchAdminPortalAccounts(): Promise<{ accounts: AdminArRow[]; owners: Map<number, string | null> }> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const [co, res] = await Promise.all([supabase.from('companies').select('id, name, owner_id'), supabase.rpc('admin_ar_sales')]);
+  const byOwner = new Map<string, { id: number; name: string }>();
+  const owners = new Map<number, string | null>();
+  for (const c of co.data ?? []) {
+    owners.set(c.id, (c.owner_id as string | null) ?? null);
+    if (c.owner_id) byOwner.set(c.owner_id, { id: c.id, name: c.name });
+  }
+  const accounts = res.error
+    ? []
+    : ((res.data ?? []) as Record<string, unknown>[]).map((r) => {
+        const c = byOwner.get(String(r.owner_id));
+        return arRowFromJson(r, { companyId: c?.id ?? null, companyName: c?.name ?? null });
+      });
+  return { accounts, owners };
+}
+
 /** Everything the Super Admin dashboard shows, read in one go (no polling). */
 export interface AdminDashboardData {
   loans: AdminLoanRow[];
@@ -1046,34 +1096,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
     payments: payments.error
       ? []
       : ((payments.data ?? []) as AaaPaymentRow[]).map((row) => ({ payment: aaaPaymentFromRow(row)!, ...tag(row.owner_id) })),
-    ar: arRes.error
-      ? []
-      : ((arRes.data ?? []) as Record<string, unknown>[]).map((r) => ({
-          accountId: Number(r.account_id),
-          clientId: r.client_id == null ? null : Number(r.client_id),
-          label: String(r.label ?? ''),
-          ...tag(r.owner_id as string | null),
-          day: r.day ? String(r.day) : null,
-          arBalance: Number(r.ar_balance) || 0,
-          arBefore: r.ar_30d_ago == null ? null : Number(r.ar_30d_ago),
-          creditLimit: Number(r.credit_limit) || 0,
-          cashReserves: Number(r.cash_reserves) || 0,
-          escrowReserves: Number(r.escrow_reserves) || 0,
-          aging:
-            r.aging_current == null
-              ? null
-              : {
-                  day: String(r.aging_day),
-                  current: Number(r.aging_current) || 0,
-                  over45: Number(r.aging_over_45) || 0,
-                  over60: Number(r.aging_over_60) || 0,
-                },
-          months: ((r.months ?? []) as Record<string, unknown>[]).map((m) => ({
-            month: String(m.month),
-            sales: m.sales == null ? null : Number(m.sales),
-            invoiceCount: m.invoice_count == null ? null : Number(m.invoice_count),
-          })),
-        })),
+    ar: arRes.error ? [] : ((arRes.data ?? []) as Record<string, unknown>[]).map((r) => arRowFromJson(r, tag(r.owner_id as string | null))),
     companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name, ownerId: (c.owner_id as string | null) ?? null })),
   };
 }
