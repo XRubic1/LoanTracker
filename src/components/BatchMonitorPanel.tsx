@@ -327,7 +327,7 @@ export function BatchMonitorPanel({
                 }
               }
               // A suspected wrong broker is looked at again, several ways, each written down (a capped number a run).
-              if (latest.current.aiCheck && outcomes[index].level === 'error' && (outcomes[index].expected?.length ?? 0) > 0 && deepBudget.current > 0) {
+              if (latest.current.aiCheck && outcomes[index].level === 'error' && deepBudget.current > 0) {
                 deepBudget.current -= 1;
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · checking again, several ways`));
                 try {

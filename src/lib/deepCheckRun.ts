@@ -58,7 +58,7 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
   steps.push({
     title: '1. Domain on the rate con against the system',
     status: 'fail',
-    detail: `The system holds ${list(outcome.expected ?? [])} for ${row.customer.trim()}; the first reading found ${list(outcome.found ?? [])} on the rate con. ${outcome.message}`.trim(),
+    detail: `The system holds ${(outcome.expected ?? []).length ? list(outcome.expected ?? []) : 'no domain'} for ${row.customer.trim()}; the first reading found ${list(outcome.found ?? [])} on the rate con. ${outcome.message}`.trim(),
   });
 
   // 2. The AI lists every email on the rate con, to see whether the reader missed one.
@@ -67,11 +67,12 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     const domains = checkInventory(fields, ctx.rateConText.join(' '));
     const missed = domains.filter((d) => !(outcome.found ?? []).includes(d));
     evidence.aiFoundSystemDomain = domains.some((d) => system.map((s) => s.toLowerCase()).includes(d));
-    evidence.aiFoundNone = !evidence.aiFoundSystemDomain;
+    // With no domain in the system there is nothing the AI could have failed to find.
+    evidence.aiFoundNone = system.length > 0 && !evidence.aiFoundSystemDomain;
     steps.push({
       title: '2. AI reads the rate con again for every email',
       status: evidence.aiFoundSystemDomain ? 'pass' : 'fail',
-      detail: `The AI lists ${list(domains)} (words checked against the page). ${missed.length ? `The first reading missed: ${missed.join(', ')}. ` : 'It found nothing the first reading had not. '}${evidence.aiFoundSystemDomain ? 'The system’s domain is among them.' : `None is ${list(system)}.`}`,
+      detail: `The AI lists ${list(domains)} (words checked against the page). ${missed.length ? `The first reading missed: ${missed.join(', ')}. ` : 'It found nothing the first reading had not. '}${evidence.aiFoundSystemDomain ? 'The system’s domain is among them.' : (system.length ? `None is ${list(system)}.` : 'The system holds no domain to look for.')}`,
     });
   } catch (err) {
     steps.push({ title: '2. AI reads the rate con again for every email', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the AI could not be reached'}.` });
