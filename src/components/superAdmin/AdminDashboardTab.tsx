@@ -95,17 +95,45 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-function SalesChart({ months }: { months: { month: string; sales: number; invoices: number }[] }) {
+function SalesChart({ months, currentMonth }: { months: { month: string; sales: number; invoices: number }[]; currentMonth: string }) {
   const max = Math.max(1, ...months.map((m) => m.sales));
+  const done = months.filter((m) => m.month < currentMonth);
+  const last = done[done.length - 1];
+  const before = done[done.length - 2];
+  const change = last && before && before.sales > 0 ? ((last.sales - before.sales) / before.sales) * 100 : null;
   return (
-    <div className="flex items-end gap-4 h-36">
-      {months.map((m) => (
-        <div key={m.month} className="flex-1 h-full flex flex-col justify-end items-center gap-1" title={`${m.invoices} invoices`}>
-          <span className="text-[11px] tabular-nums text-ink">{short(m.sales)}</span>
-          <div className="w-full bg-ink" style={{ height: `${Math.max(2, (m.sales / max) * 78)}%` }} />
-          <span className="text-[10px] text-muted">{MONTHS[Number(m.month.slice(5, 7)) - 1]}</span>
+    <div>
+      {last && (
+        <div className="flex items-baseline gap-2 mb-4">
+          <span className="text-[26px] font-medium leading-none text-ink tabular-nums">{short(last.sales)}</span>
+          <span className="text-xs text-muted">{MONTHS[Number(last.month.slice(5, 7)) - 1]}</span>
+          {change != null && (
+            <span className="text-xs tabular-nums text-ink border border-border px-1.5 py-0.5">
+              {change >= 0 ? '+' : '-'}
+              {Math.abs(Math.round(change))}%
+            </span>
+          )}
         </div>
-      ))}
+      )}
+      <div className="space-y-2.5">
+        {[...months].reverse().map((m) => {
+          const partial = m.month >= currentMonth;
+          return (
+            <div key={m.month} title={`${m.invoices.toLocaleString('en-US')} invoices`}>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="text-muted">
+                  {MONTHS[Number(m.month.slice(5, 7)) - 1]}
+                  {partial && ' · so far'}
+                </span>
+                <span className="tabular-nums text-ink">{short(m.sales)}</span>
+              </div>
+              <div className="mt-1 h-2 bg-[var(--color-border-subtle)]">
+                <div className={`h-full ${partial ? 'bg-ink/45' : 'bg-ink'}`} style={{ width: `${Math.max(1, (m.sales / max) * 100)}%` }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -285,14 +313,20 @@ export function AdminDashboardTab() {
           </Panel>
         </div>
 
-        {/* Payments */}
-        <div className="lg:col-span-2">
+        {/* Sales and how clients pay */}
+        <div className="lg:col-span-2 flex flex-col gap-4 [&>section:last-child]:flex-1">
           <Panel icon="trend" title="Sales">
-            {dash.ar.salesByMonth.length === 0 ? <div className="text-sm text-muted py-8 text-center">No portal data yet</div> : <SalesChart months={dash.ar.salesByMonth} />}
-            <div className="grid grid-cols-3 gap-3 mt-4 pt-3 border-t border-border">
-              <Stat label="Wire" value={String(m.wire)} sub={pct(m.wire / mTotal)} />
-              <Stat label="ACH" value={String(m.ach)} sub={pct(m.ach / mTotal)} />
-              <Stat label="Unset" value={String(m.none)} sub={pct(m.none / mTotal)} />
+            {dash.ar.salesByMonth.length === 0 ? (
+              <div className="text-sm text-muted py-8 text-center">No portal data yet</div>
+            ) : (
+              <SalesChart months={dash.ar.salesByMonth} currentMonth={todayLocal().slice(0, 7)} />
+            )}
+          </Panel>
+          <Panel icon="bank" title="How clients pay">
+            <div className="space-y-3">
+              <Meter label="ACH" value={String(m.ach)} sub={pct(m.ach / mTotal)} share={m.ach / mTotal} />
+              <Meter label="Wire" value={String(m.wire)} sub={pct(m.wire / mTotal)} share={m.wire / mTotal} />
+              <Meter label="Not set" value={String(m.none)} sub={pct(m.none / mTotal)} share={m.none / mTotal} />
             </div>
           </Panel>
         </div>
