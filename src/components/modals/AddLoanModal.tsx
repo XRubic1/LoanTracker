@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Modal } from '@/components/Modal';
+import { StrictClientPicker } from '@/components/StrictClientPicker';
 import type { Loan, LoanProviderType } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchCompaniesForAdmin } from '@/lib/supabase-db';
@@ -12,6 +13,8 @@ interface AddLoanModalProps {
   onAdd: (payload: Omit<Loan, 'id'>, forOwnerId?: string | null) => Promise<Loan>;
   /** Prefill team when opened from Super Admin with a team filter selected. */
   defaultTeamOwnerId?: string | null;
+  /** Clients that may be picked; any other name is refused. */
+  clientNames: string[];
 }
 
 interface AdminTeamChoice {
@@ -26,6 +29,7 @@ export function AddLoanModal({
   onClose,
   onAdd,
   defaultTeamOwnerId,
+  clientNames,
 }: AddLoanModalProps) {
   const { isPlatformAdmin } = useAuth();
   const [teamChoices, setTeamChoices] = useState<AdminTeamChoice[]>([]);
@@ -192,13 +196,9 @@ export function AddLoanModal({
         )}
 
         <div className="flex gap-2.5 flex-wrap">
-          <input
-            type="text"
-            placeholder="Client Name"
-            value={client}
-            onChange={(e) => setClient(e.target.value)}
-            className={`${inputClass} flex-1 min-w-0`}
-          />
+          <div className="flex-1 min-w-0">
+            <StrictClientPicker value={client} onChange={setClient} names={clientNames} placeholder="Client (start typing)" className={`${inputClass} w-full`} />
+          </div>
           <input
             type="text"
             placeholder="Ref (e.g. L530)"
