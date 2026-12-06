@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DailySummaryData, DayRow } from '@/lib/clientDailyApi';
 import { DailySummaryPage, DailySummaryView } from './DailySummaryPage';
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isPlatformAdmin: false }) }));
 
 const day = (over: Partial<DayRow> = {}): DayRow => ({
   account_id: 1,

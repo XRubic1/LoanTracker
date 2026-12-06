@@ -221,6 +221,24 @@ export async function runDailySummary(accountId: number, skipDone = false): Prom
   return { open: payload?.open ?? 0, findings: payload?.findings ?? 0, skipped: payload?.skipped === true };
 }
 
+/** Whether the morning run is switched on (off until a super admin turns it on). */
+export async function loadDailyEnabled(): Promise<boolean> {
+  const supabase = getSupabase();
+  if (!supabase) return false;
+  const { data } = await supabase.from('client_summary_settings').select('daily_enabled').eq('id', 1).maybeSingle();
+  return (data as { daily_enabled?: boolean } | null)?.daily_enabled === true;
+}
+
+/** Super admin: switch the morning run on or off. */
+export async function setDailyEnabled(enabled: boolean): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('client-daily', { body: { action: 'setDaily', enabled } });
+  const payload = data as { error?: string } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) throw new Error((await errorMessage(error)) ?? 'Could not change the switch. Deploy the client-daily function.');
+}
+
 export interface PortalNote {
   date: string | null;
   note: string;

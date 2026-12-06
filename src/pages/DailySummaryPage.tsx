@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listAnalysisAccounts } from '@/lib/clientAnalysisApi';
-import { loadDailySummary, loadInvoiceNotes, runDailySummary, type DailySummaryData, type DayRow, type FindingRow, type PortalNote } from '@/lib/clientDailyApi';
+import { useAuth } from '@/contexts/AuthContext';
+import { loadDailyEnabled, loadDailySummary, loadInvoiceNotes, runDailySummary, setDailyEnabled, type DailySummaryData, type DayRow, type FindingRow, type PortalNote } from '@/lib/clientDailyApi';
 import { BUCKETS, groupFindings, KIND_LABEL, type FindingGroup, type FindingKind, type Severity } from '@/lib/clientDaily';
 import { formatCost } from '@/lib/aiCost';
 import { SummaryIcon, type SummaryIconName } from '@/components/dailySummary/SummaryIcon';
@@ -635,6 +636,20 @@ export function DailySummaryPage() {
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
+  const { isPlatformAdmin } = useAuth();
+  const [daily, setDaily] = useState<boolean | null>(null);
+  useEffect(() => {
+    void loadDailyEnabled().then(setDaily).catch(() => setDaily(null));
+  }, []);
+  const flipDaily = async () => {
+    if (daily == null) return;
+    try {
+      await setDailyEnabled(!daily);
+      setDaily(!daily);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the switch.');
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -704,9 +719,15 @@ export function DailySummaryPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="page-title">Daily summary</h1>
-          <p className="text-xs text-muted">{newest ? `As of ${short(newest)}` : 'Runs every morning'}</p>
+          <p className="text-xs text-muted">{newest ? `As of ${short(newest)}` : 'Not run yet'}{daily === false ? ' · morning run off' : ''}</p>
         </div>
         <div className="flex items-center gap-2">
+          {isPlatformAdmin && daily != null && (
+            <button type="button" role="switch" aria-checked={daily} onClick={() => void flipDaily()} className="flex items-center gap-2 border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface" title="Run every client automatically each morning">
+              <span className={`inline-block h-2.5 w-2.5 ${daily ? 'bg-green' : 'bg-muted'}`} />
+              Morning run {daily ? 'on' : 'off'}
+            </button>
+          )}
           <button type="button" disabled={progress != null} onClick={() => void togglePicker()} className="flex items-center gap-2 border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface disabled:opacity-60">
             <SummaryIcon name="user" className="h-4 w-4" />
             Choose clients

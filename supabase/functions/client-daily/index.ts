@@ -534,6 +534,9 @@ async function runOne(admin: Admin, account: AccountRow, today: string, deadline
 }
 
 async function runScheduled(admin: Admin, body: Record<string, unknown>): Promise<Response> {
+  // The morning run only happens while the switch is on (client_summary_settings.daily_enabled).
+  const { data: setting } = await admin.from('client_summary_settings').select('daily_enabled').eq('id', 1).maybeSingle();
+  if (!setting?.daily_enabled) return json({ ok: true, disabled: true });
   const parts = Math.max(1, Math.min(16, Number(body.parts) || 1));
   const part = Math.max(0, Math.min(parts - 1, Number(body.part) || 0));
   const started = Date.now();
@@ -607,6 +610,16 @@ Deno.serve(async (req) => {
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : 'Could not read the notes.' }, 502);
       }
+    }
+
+    // Turn the morning run on or off. Platform admins only.
+    if (body.action === 'setDaily') {
+      const { data: platformAdmin } = await admin.from('platform_admins').select('email').eq('email', caller.email.trim().toLowerCase()).maybeSingle();
+      if (!platformAdmin) return json({ error: 'Only a super admin can change this.' }, 403);
+      const enabled = body.enabled === true;
+      const { error: saveError } = await admin.from('client_summary_settings').upsert({ id: 1, daily_enabled: enabled, updated_at: new Date().toISOString() });
+      if (saveError) return json({ error: saveError.message }, 500);
+      return json({ ok: true, enabled });
     }
 
     if (body.action === 'run') {
