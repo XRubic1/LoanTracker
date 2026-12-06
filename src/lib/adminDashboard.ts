@@ -144,6 +144,8 @@ export interface AdminDashboard {
     nearLimit: number;
     overLimit: number;
     salesDrops: number;
+    /** Clients whose portal cash or escrow reserve is below zero, most negative first. */
+    negativeReserves: { key: string; name: string; cash: number; escrow: number; amount: number }[];
     /** Biggest A/R balances first. */
     top: { key: string; name: string; balance: number; sales: number | null }[];
   };
@@ -195,6 +197,8 @@ export function scoreClient(facts: {
   arUsedPercent?: number;
   salesDropPercent?: number | null;
   arGrowthPercent?: number | null;
+  /** Sum of the negative portal reserves (0 when none). */
+  negativeReserve?: number;
 }): { score: number; signals: RiskSignal[] } {
   const signals: RiskSignal[] = [];
   const add = (kind: RiskSignal['kind'], label: string, points: number) => points > 0 && signals.push({ kind, label, points });
@@ -203,6 +207,7 @@ export function scoreClient(facts: {
     // 25 for being late, +10 for each extra week behind (capped).
     add('loan', `Loan ${facts.loanOverdueWeeks}w late`, 25 + Math.min(25, Math.max(0, facts.loanOverdueWeeks - 1) * 10));
   }
+  if ((facts.negativeReserve ?? 0) < 0) add('reserve', 'Negative reserve', 25);
   if (facts.reserveOverdue > 0) add('reserve', 'Reserve deduction late', 20);
   if (facts.insuranceOut) add('insurance', 'Insurance out', 30);
   else if (facts.insuranceCancelDays != null) {
@@ -453,6 +458,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       fuelNotReceived: c.fuelNotReceived,
       hasWarningNote: !!c.registry?.warning_note?.trim(),
       isNew,
+      negativeReserve: c.ar ? Math.min(0, c.ar.cashReserves) + Math.min(0, c.ar.escrowReserves) : 0,
       arUsedPercent: c.ar?.usedPercent,
       salesDropPercent: c.ar?.salesChangePercent,
       arGrowthPercent: c.ar && c.ar.balance - (c.ar.change30 ?? 0) >= REVIEW_MIN_BALANCE ? c.ar.change30Percent : null,
@@ -564,6 +570,16 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       nearLimit: ar.near,
       overLimit: ar.over,
       salesDrops: ar.drops,
+      negativeReserves: clients
+        .filter((c) => c.ar && (c.ar.cashReserves < 0 || c.ar.escrowReserves < 0))
+        .map((c) => ({
+          key: c.key,
+          name: c.name,
+          cash: c.ar!.cashReserves,
+          escrow: c.ar!.escrowReserves,
+          amount: cents(Math.min(0, c.ar!.cashReserves) + Math.min(0, c.ar!.escrowReserves)),
+        }))
+        .sort((a, b) => a.amount - b.amount),
       top: clients
         .filter((c) => c.ar)
         .sort((a, b) => b.ar!.balance - a.ar!.balance)

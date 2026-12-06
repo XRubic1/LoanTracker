@@ -335,4 +335,17 @@ describe('A/R and sales', () => {
     expect(d.ar.overLimit).toBe(1);
     expect(d.clients[0].name).toBe('ACME TRUCKING LLC');
   });
+
+  it('lists clients with a negative reserve, worst first, and flags them', () => {
+    const d = buildAdminDashboard(
+      {
+        ...empty(),
+        clients: [{ client: client(), ...tag }, { client: client({ id: 2, name: 'Other' }), ...tag }],
+        ar: [arRow({ cashReserves: -500, escrowReserves: 200 }), arRow({ accountId: 2, clientId: 2, label: 'Other', cashReserves: -100, escrowReserves: -900 })],
+      },
+      TODAY
+    );
+    expect(d.ar.negativeReserves.map((n) => [n.name, n.amount])).toEqual([['Other', -1000], ['Acme Trucking', -500]]);
+    expect(d.clients.find((c) => c.name === 'Other')!.signals.map((s) => s.label)).toContain('Negative reserve');
+  });
 });

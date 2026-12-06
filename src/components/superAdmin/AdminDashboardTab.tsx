@@ -359,7 +359,7 @@ export function AdminDashboardTab() {
         <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
         <Kpi icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
         <Kpi icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
-        <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.reserves.open} open · ${dash.reserves.overdue.count} late`} />
+        <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.ar.negativeReserves.length} negative · ${dash.reserves.overdue.count} late`} />
         <Kpi icon="fuel" label="Fuel owed" value={short(dash.fuel.owed)} sub={`${dash.fuel.pastDue.count} past due`} />
         <Kpi icon="trend" label="In, 30 days" value={short(dash.payments.last30)} sub={growth == null ? undefined : `${growth >= 0 ? '+' : ''}${Math.round(growth * 100)}% vs before`} />
         <Kpi icon="check" label="On time" value={pct(dash.payments.onTimeLoanRate)} sub="open loans" />
@@ -488,6 +488,26 @@ export function AdminDashboardTab() {
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Left to deduct" value={money(dash.reserves.remaining)} sub={`${dash.reserves.open} open`} />
             <Stat label="Late" value={String(dash.reserves.overdue.count)} sub={dash.reserves.overdue.count ? money(dash.reserves.overdue.amount) : undefined} />
+          </div>
+          <div className="mt-3 pt-3 border-t border-border">
+            <div className="flex items-baseline justify-between text-[10px] text-label uppercase tracking-[0.05em] mb-1.5">
+              <span>Negative</span>
+              <span className="tabular-nums text-ink">{dash.ar.negativeReserves.length}</span>
+            </div>
+            {dash.ar.negativeReserves.length === 0 ? (
+              <div className="text-xs text-muted">None</div>
+            ) : (
+              <ul className="space-y-1 max-h-40 overflow-auto">
+                {dash.ar.negativeReserves.map((n) => (
+                  <li key={n.key}>
+                    <button type="button" onClick={() => setOpen(n.key)} className="w-full flex items-center justify-between gap-2 text-sm hover:bg-[var(--color-row-hover)] px-1">
+                      <span className="truncate text-ink">{n.name}</span>
+                      <span className="tabular-nums text-ink shrink-0">-{money(Math.abs(n.amount))}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </Panel>
 
