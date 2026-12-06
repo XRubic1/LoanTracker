@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildAdminDashboard,
+  fuelDetailRows,
+  loanDetailRows,
+  reserveDetailRows,
+  salesDetailRows,
   clientKey,
   reserveRemaining,
   riskLevel,
@@ -373,5 +377,56 @@ describe('A/R and sales', () => {
 
   it('has no aging until the daily check has saved some', () => {
     expect(buildAdminDashboard({ ...empty(), ar: [arRow()] }, TODAY).ar.aging).toBeNull();
+  });
+});
+
+describe('detail lists', () => {
+  const input = (): DashboardInput => ({
+    ...empty(),
+    loans: [
+      { loan: loan({ id: 1, client: 'Late Co', startDate: '2026-10-05', paidCount: 2 }), ...tag },
+      { loan: loan({ id: 2, client: 'Fine Co' }), ...tag },
+      { loan: loan({ id: 3, client: 'Done Co', paidCount: 10 }), ...tag },
+    ],
+    reserves: [
+      { reserve: reserve({ id: 1, client: 'Fine Co', paidCount: 4 }), ...tag },
+      { reserve: reserve({ id: 2, client: 'Done Co', paidCount: 10 }), ...tag },
+    ],
+    dues: [
+      { due: due({ id: 1, client: 'Fine Co', weekStart: '2026-12-07' }), ...tag },
+      { due: due({ id: 2, client: 'Late Co', weekStart: '2026-11-16' }), ...tag },
+    ],
+  });
+
+  it('lists open loans with the late ones first', () => {
+    const rows = loanDetailRows(buildAdminDashboard(input(), TODAY).clients);
+    expect(rows.map((r) => r.client)).toEqual(['Late Co', 'Fine Co']);
+    expect(rows[0].lateWeeks).toBeGreaterThan(0);
+    expect(rows[0].remaining).toBe(800);
+  });
+
+  it('lists running reserves only', () => {
+    const rows = reserveDetailRows(buildAdminDashboard(input(), TODAY).clients);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ client: 'Fine Co', remaining: 600, paid: 4, total: 10 });
+  });
+
+  it('lists open fuel with past due first', () => {
+    const rows = fuelDetailRows(buildAdminDashboard(input(), TODAY).clients);
+    expect(rows.map((r) => [r.client, r.status])).toEqual([['Late Co', 'past_due'], ['Fine Co', 'upcoming']]);
+  });
+
+  it('lists sales per client, biggest first', () => {
+    const d = buildAdminDashboard(
+      {
+        ...empty(),
+        ar: [
+          { accountId: 1, clientId: null, label: 'Small', ...tag, day: '2026-12-05', arBalance: 1, arBefore: null, creditLimit: 0, cashReserves: 0, escrowReserves: 0, aging: null, months: [{ month: '2026-12-01', sales: 100, invoiceCount: 1 }] },
+          { accountId: 2, clientId: null, label: 'Big', ...tag, day: '2026-12-05', arBalance: 1, arBefore: null, creditLimit: 0, cashReserves: 0, escrowReserves: 0, aging: null, months: [{ month: '2026-12-01', sales: 900, invoiceCount: 1 }] },
+        ],
+      },
+      TODAY
+    );
+    expect(salesDetailRows(d.clients).map((r) => r.client)).toEqual(['Big', 'Small']);
   });
 });

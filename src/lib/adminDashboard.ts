@@ -650,3 +650,111 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
   };
 }
 
+
+// ---- Detail lists behind the dashboard panels ----
+
+export interface LoanDetailRow {
+  key: string;
+  client: string;
+  team: string;
+  provider: string;
+  ref: string;
+  paid: number;
+  total: number;
+  remaining: number;
+  lateWeeks: number;
+}
+
+/** Every open loan, latest first, then biggest balance. */
+export function loanDetailRows(clients: ClientRisk[]): LoanDetailRow[] {
+  const rows: LoanDetailRow[] = [];
+  for (const c of clients) {
+    for (const { loan, remaining, overdueWeeks } of c.loans) {
+      if (loan.paidCount >= loan.totalInstallments) continue;
+      rows.push({
+        key: c.key,
+        client: c.name,
+        team: c.companyName ?? 'No team',
+        provider: loan.providerType === 'Other' ? loan.providerName?.trim() || 'Other' : 'TruFunding',
+        ref: loan.ref || `#${loan.id}`,
+        paid: loan.paidCount,
+        total: loan.totalInstallments,
+        remaining,
+        lateWeeks: overdueWeeks,
+      });
+    }
+  }
+  return rows.sort((a, b) => b.lateWeeks - a.lateWeeks || b.remaining - a.remaining);
+}
+
+export interface ReserveDetailRow {
+  key: string;
+  client: string;
+  team: string;
+  paid: number;
+  total: number;
+  remaining: number;
+  late: boolean;
+}
+
+/** Every reserve still being deducted, late first. */
+export function reserveDetailRows(clients: ClientRisk[]): ReserveDetailRow[] {
+  const rows: ReserveDetailRow[] = [];
+  for (const c of clients) {
+    for (const { reserve, remaining, overdue } of c.reserves) {
+      if (reserve.paidCount >= reserve.installments) continue;
+      rows.push({ key: c.key, client: c.name, team: c.companyName ?? 'No team', paid: reserve.paidCount, total: reserve.installments, remaining, late: overdue });
+    }
+  }
+  return rows.sort((a, b) => Number(b.late) - Number(a.late) || b.remaining - a.remaining);
+}
+
+export interface FuelDetailRow {
+  key: string;
+  client: string;
+  team: string;
+  payee: string;
+  weekStart: string;
+  owed: number;
+  remaining: number;
+  status: 'past_due' | 'due' | 'upcoming';
+}
+
+/** Every open fuel payment, past due first. */
+export function fuelDetailRows(clients: ClientRisk[]): FuelDetailRow[] {
+  const order = { past_due: 0, due: 1, upcoming: 2 } as const;
+  const rows: FuelDetailRow[] = [];
+  for (const c of clients) {
+    for (const { due, remaining, status } of c.dues) {
+      rows.push({ key: c.key, client: c.name, team: c.companyName ?? 'No team', payee: due.payee, weekStart: due.weekStart, owed: due.amount, remaining, status });
+    }
+  }
+  return rows.sort((a, b) => order[a.status] - order[b.status] || b.remaining - a.remaining);
+}
+
+export interface SalesDetailRow {
+  key: string;
+  client: string;
+  team: string;
+  thisMonth: number | null;
+  lastMonth: number | null;
+  /** Last month against the month before it, in percent. */
+  changePercent: number | null;
+  arBalance: number;
+}
+
+/** Sales per client, biggest this month first (last month when this month has none). */
+export function salesDetailRows(clients: ClientRisk[]): SalesDetailRow[] {
+  return clients
+    .filter((c) => c.ar && (c.ar.salesThisMonth != null || c.ar.salesLastMonth != null))
+    .map((c) => ({
+      key: c.key,
+      client: c.name,
+      team: c.companyName ?? 'No team',
+      thisMonth: c.ar!.salesThisMonth,
+      lastMonth: c.ar!.salesLastMonth,
+      changePercent: c.ar!.salesChangePercent,
+      arBalance: c.ar!.balance,
+    }))
+    .sort((a, b) => (b.thisMonth ?? b.lastMonth ?? 0) - (a.thisMonth ?? a.lastMonth ?? 0));
+}

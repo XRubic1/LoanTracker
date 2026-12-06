@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
 import { buildAdminDashboard, type RiskLevel } from '@/lib/adminDashboard';
+import { AdminDetailView, type DetailKind } from '@/components/superAdmin/AdminDetailView';
 import { ClientProfile } from '@/components/ClientProfile';
 import { setAnalysisOwner } from '@/lib/clientAnalysisApi';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
@@ -37,6 +38,7 @@ function Panel({
   children,
   fill,
   flush,
+  onOpen,
   className = '',
 }: {
   icon: AdminIconName;
@@ -47,16 +49,23 @@ function Panel({
   fill?: boolean;
   /** No padding around the body (tables). */
   flush?: boolean;
+  /** Makes the header a button that opens the full list. */
+  onOpen?: () => void;
   className?: string;
 }) {
   return (
     <section className={`panel-surface min-w-0 ${fill ? 'flex flex-col min-h-0 h-full' : ''} ${className}`}>
-      <div className="flex items-center justify-between gap-2 px-4 py-[11px] border-b border-border shrink-0">
+      <div
+        className={`flex items-center justify-between gap-2 px-4 py-[11px] border-b border-border shrink-0 ${onOpen ? 'cursor-pointer hover:bg-[var(--color-row-hover)]' : ''}`}
+        onClick={onOpen}
+        role={onOpen ? 'button' : undefined}
+        title={onOpen ? 'View details' : undefined}
+      >
         <span className="flex items-center gap-2 text-[11px] font-medium text-ink uppercase tracking-[0.04em]">
           <AdminIcon name={icon} className="w-4 h-4 text-muted" />
           {title}
         </span>
-        {right}
+        {right ?? (onOpen && <AdminIcon name="chevron" className="w-3.5 h-3.5 text-muted" />)}
       </div>
       <div className={`${flush ? '' : 'p-3.5'} ${fill ? 'flex-1 min-h-0 overflow-auto admin-table-scroll' : ''}`}>{children}</div>
     </section>
@@ -233,6 +242,7 @@ export function AdminDashboardTab() {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(true);
+  const [view, setView] = useState<DetailKind | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -313,10 +323,10 @@ export function AdminDashboardTab() {
       {/* Key figures */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); setQuery(''); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
-        <Kpi icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
-        <Kpi icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
-        <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.ar.negativeReserves.length} negative · ${dash.reserves.overdue.count} late`} />
-        <Kpi icon="fuel" label="Fuel owed" value={short(dash.fuel.owed)} sub={`${dash.fuel.pastDue.count} past due`} />
+        <Kpi onClick={() => setView('sales')} icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
+        <Kpi onClick={() => setView('loans')} icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
+        <Kpi onClick={() => setView('reserves')} icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.ar.negativeReserves.length} negative · ${dash.reserves.overdue.count} late`} />
+        <Kpi onClick={() => setView('fuel')} icon="fuel" label="Fuel owed" value={short(dash.fuel.owed)} sub={`${dash.fuel.pastDue.count} past due`} />
         <Kpi icon="trend" label="In, 30 days" value={short(dash.payments.last30)} sub={growth == null ? undefined : `${growth >= 0 ? '+' : ''}${Math.round(growth * 100)}% vs before`} />
       </div>
 
@@ -397,7 +407,7 @@ export function AdminDashboardTab() {
         </div>
 
         <div className="lg:col-span-4 flex flex-col gap-4 min-h-0">
-          <Panel icon="trend" title="Sales">
+          <Panel icon="trend" title="Sales" onOpen={() => setView('sales')}>
             {dash.ar.salesByMonth.length === 0 ? (
               <div className="text-sm text-muted py-6 text-center">No portal data yet</div>
             ) : (
@@ -405,7 +415,7 @@ export function AdminDashboardTab() {
             )}
           </Panel>
           <div className="flex-1 min-h-0">
-            <Panel fill icon="bank" title="Biggest A/R">
+            <Panel fill icon="bank" title="Biggest A/R" onOpen={() => setView('sales')}>
               {dash.ar.top.length === 0 ? (
                 <div className="text-sm text-muted py-4 text-center">No portal data yet</div>
               ) : (
@@ -432,7 +442,7 @@ export function AdminDashboardTab() {
           )}
         </Panel>
 
-        <Panel icon="wallet" title="Reserves">
+        <Panel icon="wallet" title="Reserves" onOpen={() => setView('reserves')}>
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Left to deduct" value={money(dash.reserves.remaining)} sub={`${dash.reserves.open} open · ${dash.reserves.overdue.count} late`} />
             <Stat label="Negative" value={String(dash.ar.negativeReserves.length)} sub={dash.ar.negativeReserves.length ? `-${money(Math.abs(dash.ar.negativeReserves.reduce((t, n) => t + n.amount, 0)))}` : undefined} />
@@ -451,7 +461,7 @@ export function AdminDashboardTab() {
           )}
         </Panel>
 
-        <Panel icon="coins" title="Loans">
+        <Panel icon="coins" title="Loans" onOpen={() => setView('loans')}>
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Owed" value={money(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.closed} closed`} />
             <Stat label="Late" value={String(dash.loans.overdue.count)} sub={dash.loans.overdue.count ? `${money(dash.loans.overdue.amount)} · up to ${dash.loans.worstLoanWeeks}w` : undefined} />
@@ -463,7 +473,7 @@ export function AdminDashboardTab() {
           </div>
         </Panel>
 
-        <Panel icon="fuel" title="Fuel">
+        <Panel icon="fuel" title="Fuel" onOpen={() => setView('fuel')}>
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Owed" value={money(dash.fuel.owed)} sub={`${dash.fuel.openDues} open`} />
             <Stat label="Past due" value={String(dash.fuel.pastDue.count)} sub={dash.fuel.pastDue.count ? money(dash.fuel.pastDue.amount) : undefined} />
@@ -481,7 +491,7 @@ export function AdminDashboardTab() {
           </div>
         </Panel>
 
-        <Panel icon="building" title="Teams">
+        <Panel icon="building" title="Teams" onOpen={() => setView('teams')}>
           <div className="space-y-2.5">
             {dash.companies.slice(0, 5).map((c) => (
               <Meter key={c.id ?? 'x'} label={c.name} value={short(c.exposure)} sub={c.atRisk ? `${c.atRisk} at risk` : `${c.clients}`} share={c.exposure / exposureMax} />
@@ -489,6 +499,8 @@ export function AdminDashboardTab() {
           </div>
         </Panel>
       </div>
+
+      {view && <AdminDetailView kind={view} dash={dash} onClose={() => setView(null)} onOpenClient={setOpen} onPickTeam={(id) => setCompany(id ?? 'all')} />}
 
       {opened && (
         <AdminClientProfile
