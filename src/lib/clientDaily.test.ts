@@ -6,6 +6,7 @@ import {
   daysWithoutReply,
   emptyReading,
   evaluateInvoice,
+  groupFindings,
   exposureOf,
   groundReading,
   mergeFindings,
@@ -352,5 +353,32 @@ describe('notes fingerprint', () => {
     expect(notesFingerprint(a)).toBe(notesFingerprint([...a]));
     expect(notesFingerprint(a)).not.toBe(notesFingerprint([...a, { date: '2026-11-02', note: 'again', response: '' }]));
     expect(notesFingerprint(a)).not.toBe(notesFingerprint([{ ...a[0], note: 'called back' }]));
+  });
+});
+
+describe('grouping for the page', () => {
+  const row = (invoice_no: string, over: Record<string, unknown> = {}) => ({
+    kind: 'claim' as const,
+    severity: 'high' as const,
+    broker: 'American Transport Group, LLC',
+    est_amount: 14000,
+    days: 50,
+    quote: 'the customer filed a claim for around $14,000',
+    invoice_no,
+    ...over,
+  });
+  it('makes one line per kind per broker and counts the same note once', () => {
+    const g = groupFindings([row('1', { days: 81 }), row('2'), row('3'), row('9', { kind: 'ae_assist', est_amount: null, quote: '' })]);
+    expect(g).toHaveLength(2);
+    expect(g[0]).toMatchObject({ kind: 'claim', amount: 14000, days: 81 });
+    expect(g[0].items).toHaveLength(3);
+    expect(g[1].amount).toBeNull();
+  });
+  it('adds up different claims at the same broker', () => {
+    expect(groupFindings([row('1'), row('2', { quote: 'another load, shortage of $500', est_amount: 500 })])[0].amount).toBe(14500);
+  });
+  it('counts the same copied note once in the day exposure too', () => {
+    const f = (k: number) => ({ invoiceKey: k, kind: 'claim' as const, amount: 14000, balance: 3000, days: 50, broker: 'ATG LLC', quote: 'the customer filed a claim for around $14,000' });
+    expect(exposureOf([f(1), f(2), f(3)]).claims).toBe(14000);
   });
 });

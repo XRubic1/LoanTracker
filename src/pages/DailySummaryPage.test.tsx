@@ -49,14 +49,14 @@ describe('DailySummaryPage', () => {
     expect(html).toContain('Run now');
   });
 
-  it('shows the action list, the aging per client and the negative-reserve mark from loaded data', () => {
+  it('shows one row per client with icon counts, the aging bar and the claim amount', () => {
     const html = renderToStaticMarkup(<DailySummaryView data={fixture} />);
-    expect(html).toContain('Needs your action');
     expect(html).toContain('Acme Trucking');
-    expect(html).toContain('INV A100');
     expect(html).toContain('$450');
-    expect(html).toContain('$2,000');
-    expect(html).toContain('No payment info');
+    expect(html).toContain('title="Claim"');
+    expect(html).toContain('title="No payment info"');
+    expect(html).toContain('80+ days');
+    expect(html).not.toContain('deducted $450.00');
   });
 
   it('says so when nothing has been run yet', () => {

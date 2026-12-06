@@ -401,15 +401,23 @@ export interface DaySummary {
 const MONEY_FIRST: FindingKind[] = ['claim', 'chargeback'];
 
 /** Money that could come out of the client's account. Each invoice counts once, at its most serious. */
-export function exposureOf(findings: { invoiceKey: number; kind: FindingKind; amount: number | null; balance: number; days: number }[]): { claims: number; risk: number } {
+export function exposureOf(
+  findings: { invoiceKey: number; kind: FindingKind; amount: number | null; balance: number; days: number; broker?: string; quote?: string }[]
+): { claims: number; risk: number } {
   const perInvoice = new Map<number, typeof findings>();
   for (const f of findings) perInvoice.set(f.invoiceKey, [...(perInvoice.get(f.invoiceKey) ?? []), f]);
   let claims = 0;
   let risk = 0;
+  // The same note copied onto several invoices of one broker is one claim, counted once (at its biggest).
+  const sameNote = new Map<string, number>();
   for (const list of perInvoice.values()) {
     const confirmed = list.filter((f) => MONEY_FIRST.includes(f.kind));
     if (confirmed.length) {
-      claims += Math.max(...confirmed.map((f) => f.amount ?? f.balance));
+      const top = confirmed.reduce((a, b) => ((b.amount ?? b.balance) > (a.amount ?? a.balance) ? b : a));
+      const amount = top.amount ?? top.balance;
+      const note = top.quote ? `${brokerKey(top.broker ?? '')}|${normalizeText(top.quote)}` : '';
+      if (note) sameNote.set(note, Math.max(sameNote.get(note) ?? 0, amount));
+      else claims += amount;
       continue;
     }
     const risky = list
@@ -417,7 +425,58 @@ export function exposureOf(findings: { invoiceKey: number; kind: FindingKind; am
       .map((f) => (f.kind === 'chargeback_risk' ? (f.amount ?? f.balance) : f.balance));
     if (risky.length) risk += Math.max(...risky);
   }
+  for (const n of sameNote.values()) claims += n;
   return { claims: cents(claims), risk: cents(risk) };
+}
+
+/** What the page needs of a finding to group it. */
+export interface Groupable {
+  kind: FindingKind;
+  severity: Severity;
+  broker: string;
+  est_amount: number | null;
+  days: number;
+  quote: string;
+  invoice_no: string;
+}
+
+export interface FindingGroup<T extends Groupable> {
+  kind: FindingKind;
+  severity: Severity;
+  broker: string;
+  items: T[];
+  /** Dollars: money findings with the same note at one broker count once. Null for kinds without money. */
+  amount: number | null;
+  /** The oldest invoice in the group. */
+  days: number;
+}
+
+/** One line per kind per broker instead of one per invoice. */
+export function groupFindings<T extends Groupable>(rows: T[]): FindingGroup<T>[] {
+  const groups = new Map<string, FindingGroup<T>>();
+  for (const r of rows) {
+    const key = `${r.kind}|${brokerKey(r.broker)}`;
+    const g = groups.get(key) ?? { kind: r.kind, severity: r.severity, broker: r.broker, items: [], amount: null, days: 0 };
+    g.items.push(r);
+    if (RANK[r.severity] < RANK[g.severity]) g.severity = r.severity;
+    g.days = Math.max(g.days, r.days);
+    groups.set(key, g);
+  }
+  for (const g of groups.values()) {
+    const seen = new Map<string, number>();
+    let total = 0;
+    let any = false;
+    g.items.forEach((r, i) => {
+      if (r.est_amount == null) return;
+      any = true;
+      const note = r.quote && (g.kind === 'claim' || g.kind === 'chargeback' || g.kind === 'chargeback_risk') ? normalizeText(r.quote) : `#${i}`;
+      seen.set(note, Math.max(seen.get(note) ?? 0, r.est_amount));
+    });
+    for (const n of seen.values()) total += n;
+    g.amount = any ? cents(total) : null;
+    g.items.sort((a, b) => b.days - a.days);
+  }
+  return [...groups.values()].sort((a, b) => RANK[a.severity] - RANK[b.severity] || (b.amount ?? 0) - (a.amount ?? 0) || b.days - a.days);
 }
 
 export function summarizeDay(invoices: OpenInvoiceRow[], findings: Finding[], reserve: number | null): DaySummary {
