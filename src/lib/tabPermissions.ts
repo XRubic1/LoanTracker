@@ -16,6 +16,7 @@ export const ASSIGNABLE_PAGE_IDS: PageId[] = [
   'analysis',
   'concentration',
   'clientReserves',
+  'dailySummary',
   'batches',
   'api',
 ];
@@ -36,6 +37,7 @@ export const PAGE_LABELS: Record<PageId, string> = {
   analysis: 'Client Analysis',
   concentration: 'Broker Concentration',
   clientReserves: 'Client Reserves',
+  dailySummary: 'Daily Summary',
   batches: 'Batches',
   api: 'API',
   userActivity: 'User Activity',

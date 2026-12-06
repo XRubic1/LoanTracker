@@ -1,0 +1,588 @@
+/**
+ * Daily client summary: the rules, as plain functions (no database, no portal, no AI), so they can be tested.
+ * The edge function client-daily imports this file (keep it free of '@/' imports).
+ *
+ * What is arithmetic is worked out here (age, 60 / 80 day marks, unpaid, 14 days without a reply, money at risk).
+ * The AI only reads the free text of the invoice notes; groundReading() throws away anything it says that is not
+ * backed by words really written in those notes.
+ */
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+/** Older than this (days): an invoice with no carrier response needs an account executive. */
+export const AE_INVOICE_DAYS = 60;
+/** A carrier contacted for more than this many days with no reply needs an account executive. */
+export const AE_CONTACT_DAYS = 14;
+/** From this age an invoice with no payment information is flagged; the closer to 80 the higher it ranks. */
+export const NO_PAYMENT_FROM = 61;
+export const NEAR_80_FROM = 70;
+export const CLOSE_AT = 80;
+/** Notes are read for open invoices at least this old (younger ones are only aged, never read). */
+export const MIN_READ_DAYS = 21;
+/** The most invoices of one client whose notes are read in a run (the oldest first). */
+export const MAX_READ = 100;
+
+export type BucketKey = 'd0_30' | 'd31_60' | 'd61_79' | 'd80_plus';
+export const BUCKETS: { key: BucketKey; label: string }[] = [
+  { key: 'd0_30', label: '0–30' },
+  { key: 'd31_60', label: '31–60' },
+  { key: 'd61_79', label: '61–79' },
+  { key: 'd80_plus', label: '80+' },
+];
+
+export type FindingKind = 'claim' | 'chargeback' | 'chargeback_risk' | 'ae_assist' | 'no_payment' | 'paperwork' | 'broker_risk';
+export type Severity = 'high' | 'medium' | 'low';
+export const KINDS: FindingKind[] = ['claim', 'chargeback', 'chargeback_risk', 'ae_assist', 'no_payment', 'paperwork', 'broker_risk'];
+export const KIND_LABEL: Record<FindingKind, string> = {
+  claim: 'Claim',
+  chargeback: 'Chargeback',
+  chargeback_risk: 'Chargeback risk',
+  ae_assist: 'A/E needed',
+  no_payment: 'No payment info',
+  paperwork: 'Paperwork',
+  broker_risk: 'Broker at risk',
+};
+/** What the AI may report from notes. The rest of the kinds are worked out in code. */
+export type IssueKind = 'claim' | 'chargeback' | 'chargeback_risk' | 'paperwork' | 'broker_risk';
+export const ISSUE_KINDS: IssueKind[] = ['claim', 'chargeback', 'chargeback_risk', 'paperwork', 'broker_risk'];
+
+// ---------- dates and money ----------
+
+const ISO = /^\d{4}-\d{2}-\d{2}$/;
+export const isIsoDay = (value: unknown): value is string => typeof value === 'string' && ISO.test(value) && !Number.isNaN(Date.parse(value));
+
+/** Whole days from `from` to `to` (YYYY-MM-DD). */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / DAY_MS);
+}
+
+export const ageDays = (invoiceDate: string, today: string): number => Math.max(0, daysBetween(invoiceDate, today));
+
+export const cents = (n: number): number => Math.round(n * 100) / 100;
+
+export function bucketOf(days: number): BucketKey {
+  if (days <= 30) return 'd0_30';
+  if (days <= 60) return 'd31_60';
+  if (days < CLOSE_AT) return 'd61_79';
+  return 'd80_plus';
+}
+
+export type Buckets = Record<BucketKey, { n: number; amount: number }>;
+
+export function agingBuckets(invoices: { days: number; balance: number }[]): Buckets {
+  const out: Buckets = { d0_30: { n: 0, amount: 0 }, d31_60: { n: 0, amount: 0 }, d61_79: { n: 0, amount: 0 }, d80_plus: { n: 0, amount: 0 } };
+  for (const i of invoices) {
+    const b = out[bucketOf(i.days)];
+    b.n += 1;
+    b.amount = cents(b.amount + i.balance);
+  }
+  return out;
+}
+
+/** "Adams Express, LLC" and "ADAMS EXPRESS" are the same broker. */
+export function brokerKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\b(llc|l l c|inc|incorporated|corp|corporation|co|company|ltd|lp|llp)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ---------- invoices and notes ----------
+
+export interface OpenInvoiceRow {
+  invoiceKey: number;
+  invoiceNo: string;
+  broker: string;
+  amount: number;
+  balance: number;
+  /** YYYY-MM-DD */
+  date: string;
+  days: number;
+}
+
+export interface NoteRow {
+  date: string | null;
+  note: string;
+  response: string;
+}
+
+/** No payment is on record when the balance is still the whole invoice (nothing has been applied to it). */
+export const unpaid = (i: { amount: number; balance: number }): boolean => i.balance >= i.amount - 0.005;
+
+export interface ReadIssue {
+  kind: IssueKind;
+  /** Dollars the notes say the problem is about; null when they say none. */
+  amount: number | null;
+  text: string;
+  quote: string;
+}
+
+/** What the AI took from one invoice's notes, after groundReading() has checked it. */
+export interface Reading {
+  /** The invoice has no notes at all. */
+  noNotes: boolean;
+  issues: ReadIssue[];
+  /** Dates the carrier was contacted, and dates the carrier answered (each one is the date of a real note). */
+  contacts: string[];
+  responses: string[];
+  contactQuote: string;
+  /** The notes give payment information (a pay date, a remittance, a payment promised or sent). */
+  payment: { info: boolean; date: string | null; quote: string };
+  summary: string;
+}
+
+export const emptyReading = (noNotes: boolean): Reading => ({
+  noNotes,
+  issues: [],
+  contacts: [],
+  responses: [],
+  contactQuote: '',
+  payment: { info: false, date: null, quote: '' },
+  summary: '',
+});
+
+// ---------- grounding the AI ----------
+
+/** Lower case, letters and digits only, one space between words: so a quote still matches after the AI changes spacing or punctuation. */
+export const normalizeText = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9$.,% ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** All the words of an invoice's notes as one string to check quotes against. */
+export const notesText = (notes: NoteRow[]): string => normalizeText(notes.map((n) => `${n.note} ${n.response}`).join(' '));
+
+/** A quote counts only when its words really are in the notes (and it is long enough to mean something). */
+export function quoteIsInNotes(quote: string, text: string): boolean {
+  const q = normalizeText(quote);
+  return q.length >= 8 && text.includes(q);
+}
+
+/** Dollar figures written in a piece of text. */
+export function moneyIn(text: string): number[] {
+  const found: number[] = [];
+  for (const m of text.matchAll(/\$?\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?/g)) {
+    const n = Number(`${m[1].replace(/,/g, '')}${m[2] ?? ''}`);
+    if (Number.isFinite(n)) found.push(n);
+  }
+  return found;
+}
+
+const short = (text: unknown, max: number): string => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
+
+/**
+ * Turns the AI's raw answer for one invoice into a Reading, keeping only what the notes back up:
+ *  - an issue needs a quote that is really in the notes, and an amount only when that figure is written in the quote;
+ *  - a contact / response date must be the date of a real note;
+ *  - payment information needs a real quote.
+ */
+export function groundReading(raw: unknown, notes: NoteRow[]): Reading {
+  const text = notesText(notes);
+  const noteDates = new Set(notes.map((n) => n.date).filter((d): d is string => !!d));
+  const data = asRecord(raw);
+  const out = emptyReading(false);
+
+  const seen = new Set<IssueKind>();
+  for (const item of Array.isArray(data.issues) ? data.issues : []) {
+    const row = asRecord(item);
+    const kind = row.kind as IssueKind;
+    const quote = short(row.quote, 300);
+    if (!ISSUE_KINDS.includes(kind) || !quoteIsInNotes(quote, text)) continue;
+    const said = row.amount == null || row.amount === '' ? null : Number(row.amount);
+    const backed = said != null && Number.isFinite(said) && said > 0 && moneyIn(quote).some((n) => Math.abs(n - said) < 0.005);
+    const issue: ReadIssue = { kind, amount: backed ? cents(said as number) : null, text: short(row.text, 240), quote };
+    // One issue per kind: keep the one with an amount, then the first.
+    const at = out.issues.findIndex((i) => i.kind === kind);
+    if (at === -1) out.issues.push(issue);
+    else if (out.issues[at].amount == null && issue.amount != null) out.issues[at] = issue;
+    seen.add(kind);
+  }
+
+  const dates = (value: unknown) =>
+    [...new Set((Array.isArray(value) ? value : []).map(String).filter((d) => isIsoDay(d) && noteDates.has(d)))].sort();
+  out.contacts = dates(data.contacts);
+  out.responses = dates(data.responses);
+  const contactQuote = short(data.contactQuote, 300);
+  out.contactQuote = quoteIsInNotes(contactQuote, text) ? contactQuote : '';
+
+  const pay = asRecord(data.payment);
+  const payQuote = short(pay.quote, 300);
+  if (pay.info === true && quoteIsInNotes(payQuote, text)) {
+    out.payment = { info: true, date: isIsoDay(pay.payDate) ? pay.payDate : null, quote: payQuote };
+  }
+  out.summary = short(data.summary, 300);
+  return out;
+}
+
+// ---------- the rules ----------
+
+export interface Finding {
+  invoiceKey: number;
+  invoiceNo: string;
+  broker: string;
+  kind: FindingKind;
+  severity: Severity;
+  /** Estimated dollars: what the notes say, or (basis 'balance') the invoice balance as the most it could be. */
+  amount: number | null;
+  amountBasis: 'notes' | 'balance' | null;
+  balance: number;
+  days: number;
+  text: string;
+  quote: string;
+}
+
+/** Days the carrier has been contacted with no answer since: null when there is no unanswered contact. */
+export function daysWithoutReply(reading: Reading | null, today: string): number | null {
+  if (!reading || reading.contacts.length === 0) return null;
+  const lastReply = reading.responses.length ? reading.responses[reading.responses.length - 1] : '';
+  const waiting = reading.contacts.filter((d) => d > lastReply);
+  if (waiting.length === 0) return null;
+  return daysBetween(waiting[0], today);
+}
+
+const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+
+/** Findings for one open invoice. `reading` is null when its notes were not read (too young, or could not be read). */
+export function evaluateInvoice(inv: OpenInvoiceRow, reading: Reading | null, today: string): Finding[] {
+  const base = { invoiceKey: inv.invoiceKey, invoiceNo: inv.invoiceNo, broker: inv.broker, balance: inv.balance, days: inv.days };
+  const out: Finding[] = [];
+
+  for (const issue of reading?.issues ?? []) {
+    const money = issue.kind === 'claim' || issue.kind === 'chargeback' || issue.kind === 'chargeback_risk';
+    const amount = money ? (issue.amount ?? inv.balance) : null;
+    const severity: Severity =
+      issue.kind === 'claim' || issue.kind === 'chargeback' || issue.kind === 'broker_risk'
+        ? 'high'
+        : inv.days > AE_INVOICE_DAYS
+          ? 'high'
+          : 'medium';
+    out.push({
+      ...base,
+      kind: issue.kind,
+      severity,
+      amount,
+      amountBasis: !money ? null : issue.amount != null ? 'notes' : 'balance',
+      text: issue.text || KIND_LABEL[issue.kind],
+      quote: issue.quote,
+    });
+  }
+
+  // A/E assistance: the carrier was contacted for more than 2 weeks with no reply, or the invoice is over 60 days
+  // old and the carrier has not answered at all.
+  const waiting = daysWithoutReply(reading, today);
+  if (waiting != null && waiting > AE_CONTACT_DAYS) {
+    out.push({ ...base, kind: 'ae_assist', severity: inv.days > AE_INVOICE_DAYS ? 'high' : 'medium', amount: null, amountBasis: null, text: `Carrier contacted ${waiting} days ago, no reply`, quote: reading?.contactQuote ?? '' });
+  } else if (inv.days > AE_INVOICE_DAYS && (!reading || reading.responses.length === 0)) {
+    out.push({
+      ...base,
+      kind: 'ae_assist',
+      severity: 'high',
+      amount: null,
+      amountBasis: null,
+      text: reading?.noNotes ? `${inv.days} days old, no notes, no carrier response` : `${inv.days} days old, no carrier response`,
+      quote: '',
+    });
+  }
+
+  // Heading for the 80-day mark with no payment information.
+  const paymentInfo = !unpaid(inv) || reading?.payment.info === true;
+  if (inv.days >= NO_PAYMENT_FROM && !paymentInfo) {
+    out.push({
+      ...base,
+      kind: 'no_payment',
+      severity: inv.days >= CLOSE_AT - 5 ? 'high' : inv.days >= NEAR_80_FROM ? 'medium' : 'low',
+      amount: inv.balance,
+      amountBasis: 'balance',
+      text: inv.days >= CLOSE_AT ? `${inv.days} days, past 80, no payment info` : `${inv.days} days, ${CLOSE_AT - inv.days} to 80, no payment info`,
+      quote: '',
+    });
+  }
+  return out;
+}
+
+const RANK: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
+
+/** The list for "needs your action": most serious first, then the larger amount, then the older invoice. */
+export function sortByUrgency<T extends { severity: Severity; amount?: number | null; est_amount?: number | null; balance: number; days: number }>(rows: T[]): T[] {
+  const money = (r: T) => r.amount ?? r.est_amount ?? r.balance;
+  return [...rows].sort((a, b) => RANK[a.severity] - RANK[b.severity] || money(b) - money(a) || b.days - a.days);
+}
+
+export const needsAction = <T extends { severity: Severity; kind: FindingKind }>(rows: T[]): T[] => rows.filter((r) => r.severity === 'high' || r.kind === 'ae_assist');
+
+// ---------- keeping findings from one day to the next ----------
+
+export interface StoredFinding extends Finding {
+  accountId: number;
+  status: 'open' | 'resolved';
+  firstSeen: string;
+  lastSeen: string;
+  resolvedOn: string | null;
+  resolveReason: 'paid_or_closed' | 'cleared' | null;
+  peakDays: number;
+  reopened: number;
+}
+
+const keyOf = (f: { invoiceKey: number; kind: FindingKind }) => `${f.invoiceKey}:${f.kind}`;
+
+/**
+ * Today's findings against what is already stored:
+ *  - the same invoice + kind is the same finding: first seen stays, last seen moves to today, a resolved one that
+ *    comes back is reopened (and counted);
+ *  - a stored open finding that is gone resolves, but only when we can tell: the invoice is no longer open, or its
+ *    notes were checked today (`checked`). An invoice whose notes could not be read keeps its findings as they were.
+ */
+export function mergeFindings(
+  accountId: number,
+  stored: StoredFinding[],
+  current: Finding[],
+  today: string,
+  openKeys: Set<number>,
+  checked: Set<number>
+): StoredFinding[] {
+  const byKey = new Map(stored.map((f) => [keyOf(f), f]));
+  const out: StoredFinding[] = [];
+  const now = new Set<string>();
+
+  for (const f of current) {
+    const key = keyOf(f);
+    now.add(key);
+    const old = byKey.get(key);
+    if (!old) {
+      out.push({ ...f, accountId, status: 'open', firstSeen: today, lastSeen: today, resolvedOn: null, resolveReason: null, peakDays: f.days, reopened: 0 });
+    } else {
+      out.push({
+        ...f,
+        accountId,
+        status: 'open',
+        firstSeen: old.firstSeen,
+        lastSeen: today,
+        resolvedOn: null,
+        resolveReason: null,
+        peakDays: Math.max(old.peakDays, f.days),
+        reopened: old.reopened + (old.status === 'resolved' ? 1 : 0),
+      });
+    }
+  }
+
+  for (const old of stored) {
+    if (old.status !== 'open' || now.has(keyOf(old))) continue;
+    if (!openKeys.has(old.invoiceKey)) out.push({ ...old, status: 'resolved', resolvedOn: today, resolveReason: 'paid_or_closed' });
+    else if (checked.has(old.invoiceKey)) out.push({ ...old, status: 'resolved', resolvedOn: today, resolveReason: 'cleared' });
+  }
+  return out;
+}
+
+// ---------- the day ----------
+
+export interface DaySummary {
+  openInvoices: number;
+  openAmount: number;
+  buckets: Buckets;
+  findingsOpen: number;
+  findingsHigh: number;
+  byKind: Record<FindingKind, number>;
+  /** Claims and chargebacks, estimated. */
+  claimsAmount: number;
+  /** Invoices that may be closed or charged back: past 80 days with no payment, chargeback risk, a broker at risk. */
+  riskAmount: number;
+  exposure: number;
+  reserve: number | null;
+  projectedReserve: number | null;
+  negativeRisk: boolean | null;
+}
+
+const MONEY_FIRST: FindingKind[] = ['claim', 'chargeback'];
+
+/** Money that could come out of the client's account. Each invoice counts once, at its most serious. */
+export function exposureOf(findings: { invoiceKey: number; kind: FindingKind; amount: number | null; balance: number; days: number }[]): { claims: number; risk: number } {
+  const perInvoice = new Map<number, typeof findings>();
+  for (const f of findings) perInvoice.set(f.invoiceKey, [...(perInvoice.get(f.invoiceKey) ?? []), f]);
+  let claims = 0;
+  let risk = 0;
+  for (const list of perInvoice.values()) {
+    const confirmed = list.filter((f) => MONEY_FIRST.includes(f.kind));
+    if (confirmed.length) {
+      claims += Math.max(...confirmed.map((f) => f.amount ?? f.balance));
+      continue;
+    }
+    const risky = list
+      .filter((f) => f.kind === 'chargeback_risk' || f.kind === 'broker_risk' || (f.kind === 'no_payment' && f.days >= CLOSE_AT))
+      .map((f) => (f.kind === 'chargeback_risk' ? (f.amount ?? f.balance) : f.balance));
+    if (risky.length) risk += Math.max(...risky);
+  }
+  return { claims: cents(claims), risk: cents(risk) };
+}
+
+export function summarizeDay(invoices: OpenInvoiceRow[], findings: Finding[], reserve: number | null): DaySummary {
+  const buckets = agingBuckets(invoices);
+  const byKind = Object.fromEntries(KINDS.map((k) => [k, 0])) as Record<FindingKind, number>;
+  for (const f of findings) byKind[f.kind] += 1;
+  const { claims, risk } = exposureOf(findings);
+  const exposure = cents(claims + risk);
+  return {
+    openInvoices: invoices.length,
+    openAmount: cents(invoices.reduce((s, i) => s + i.balance, 0)),
+    buckets,
+    findingsOpen: findings.length,
+    findingsHigh: findings.filter((f) => f.severity === 'high').length,
+    byKind,
+    claimsAmount: claims,
+    riskAmount: risk,
+    exposure,
+    reserve,
+    projectedReserve: reserve == null ? null : cents(reserve - exposure),
+    negativeRisk: reserve == null ? null : reserve - exposure < 0,
+  };
+}
+
+// ---------- what is remembered about brokers and clients ----------
+
+export interface Flag {
+  code: string;
+  text: string;
+  count: number;
+  amount: number;
+  since: string | null;
+  last: string | null;
+}
+
+export interface BrokerProfile {
+  brokerKey: string;
+  broker: string;
+  openInvoices: number;
+  openAmount: number;
+  oldestDays: number;
+  noPaymentOpen: number;
+  claimsTotal: number;
+  claimsOpen: number;
+  claimsOpenAmount: number;
+  chargebacksTotal: number;
+  paperworkTotal: number;
+  aeTotal: number;
+  firstFlagged: string | null;
+  lastFlagged: string | null;
+  flags: Flag[];
+}
+
+const minDay = (days: string[]) => (days.length ? days.reduce((a, b) => (a < b ? a : b)) : null);
+const maxDay = (days: string[]) => (days.length ? days.reduce((a, b) => (a > b ? a : b)) : null);
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** A broker is delaying payment when it has two or more invoices over 60 days with no payment information, or any past 80. */
+export const DELAY_INVOICES = 2;
+
+/** What the findings say about each broker of one client (every finding ever kept, resolved or not, plus the open invoices now). */
+export function rollupBrokers(findings: StoredFinding[], openInvoices: OpenInvoiceRow[]): BrokerProfile[] {
+  const keys = new Map<string, string>();
+  for (const f of findings) keys.set(brokerKey(f.broker), f.broker);
+  for (const i of openInvoices) keys.set(brokerKey(i.broker), i.broker);
+  const out: BrokerProfile[] = [];
+  for (const [key, name] of keys) {
+    if (!key) continue;
+    const own = findings.filter((f) => brokerKey(f.broker) === key);
+    const open = openInvoices.filter((i) => brokerKey(i.broker) === key);
+    const ofKind = (kind: FindingKind) => own.filter((f) => f.kind === kind);
+    const claims = ofKind('claim');
+    const openClaims = claims.filter((f) => f.status === 'open');
+    const noPay = ofKind('no_payment').filter((f) => f.status === 'open');
+    const flags: Flag[] = [];
+    const flag = (code: string, rows: StoredFinding[], text: string, amount = 0) =>
+      flags.push({ code, text, count: rows.length, amount: cents(amount), since: minDay(rows.map((f) => f.firstSeen)), last: maxDay(rows.map((f) => f.lastSeen)) });
+
+    if (noPay.length >= DELAY_INVOICES || noPay.some((f) => f.days >= CLOSE_AT)) {
+      const oldest = Math.max(...noPay.map((f) => f.days));
+      flag('delaying_payments', noPay, `Delaying payment: ${plural(noPay.length, 'invoice')} over 60 days, oldest ${oldest}`, noPay.reduce((s, f) => s + f.balance, 0));
+    }
+    if (claims.length) flag('has_claims', claims, `Claims: ${claims.length} in total, ${openClaims.length} open`, openClaims.reduce((s, f) => s + (f.amount ?? f.balance), 0));
+    const charged = ofKind('chargeback');
+    if (charged.length) flag('has_chargebacks', charged, `Chargebacks: ${charged.length}`, charged.reduce((s, f) => s + (f.amount ?? f.balance), 0));
+    const paper = ofKind('paperwork');
+    if (paper.length >= 2) flag('paperwork', paper, `Paperwork problems on ${paper.length} invoices`);
+    const risk = ofKind('broker_risk').filter((f) => f.status === 'open');
+    if (risk.length) flag('at_risk', risk, 'Broker may not pay (see notes)', risk.reduce((s, f) => s + f.balance, 0));
+
+    const flagged = own.filter((f) => f.kind !== 'ae_assist');
+    out.push({
+      brokerKey: key,
+      broker: name,
+      openInvoices: open.length,
+      openAmount: cents(open.reduce((s, i) => s + i.balance, 0)),
+      oldestDays: open.reduce((m, i) => Math.max(m, i.days), 0),
+      noPaymentOpen: noPay.length,
+      claimsTotal: claims.length,
+      claimsOpen: openClaims.length,
+      claimsOpenAmount: cents(openClaims.reduce((s, f) => s + (f.amount ?? f.balance), 0)),
+      chargebacksTotal: charged.length,
+      paperworkTotal: paper.length,
+      aeTotal: ofKind('ae_assist').length,
+      firstFlagged: minDay(flagged.map((f) => f.firstSeen)),
+      lastFlagged: maxDay(flagged.map((f) => f.lastSeen)),
+      flags,
+    });
+  }
+  return out.sort((a, b) => b.flags.length - a.flags.length || b.openAmount - a.openAmount);
+}
+
+export interface ClientProfile {
+  invoicesSeen: number;
+  claimsTotal: number;
+  chargebacksTotal: number;
+  paperworkTotal: number;
+  paperworkAvgDays: number | null;
+  paperworkMaxDays: number | null;
+  over60Total: number;
+  over80Total: number;
+  aeTotal: number;
+  flags: Flag[];
+}
+
+/** A client has "a lot of" paperwork problems from this many invoices. */
+export const PAPERWORK_MANY = 3;
+
+/** What the findings say about one client over time. `invoicesSeen` is every invoice the agent has looked at. */
+export function rollupClient(findings: StoredFinding[], invoicesSeen: number): ClientProfile {
+  const ofKind = (kind: FindingKind) => findings.filter((f) => f.kind === kind);
+  const paper = ofKind('paperwork');
+  const claims = ofKind('claim');
+  const charged = ofKind('chargeback');
+  const noPay = ofKind('no_payment');
+  const over80 = noPay.filter((f) => f.peakDays >= CLOSE_AT);
+  const flags: Flag[] = [];
+  const flag = (code: string, rows: StoredFinding[], text: string, amount = 0) =>
+    flags.push({ code, text, count: rows.length, amount: cents(amount), since: minDay(rows.map((f) => f.firstSeen)), last: maxDay(rows.map((f) => f.lastSeen)) });
+
+  const peaks = paper.map((f) => f.peakDays);
+  const avg = peaks.length ? Math.round(peaks.reduce((s, n) => s + n, 0) / peaks.length) : null;
+  if (paper.length >= PAPERWORK_MANY) flag('paperwork_issues', paper, `Paperwork problems on ${paper.length} invoices, they ran ${avg} days on average`);
+  if (claims.length) flag('claims', claims, `${plural(claims.length, 'claim')} on its invoices`, claims.reduce((s, f) => s + (f.amount ?? f.balance), 0));
+  if (charged.length) flag('chargebacks', charged, `${plural(charged.length, 'chargeback')}`, charged.reduce((s, f) => s + (f.amount ?? f.balance), 0));
+  if (over80.length) flag('invoices_over_80', over80, `${plural(over80.length, 'invoice')} went past 80 days with no payment info`);
+  return {
+    invoicesSeen,
+    claimsTotal: claims.length,
+    chargebacksTotal: charged.length,
+    paperworkTotal: paper.length,
+    paperworkAvgDays: avg,
+    paperworkMaxDays: peaks.length ? Math.max(...peaks) : null,
+    over60Total: new Set(noPay.map((f) => f.invoiceKey)).size,
+    over80Total: new Set(over80.map((f) => f.invoiceKey)).size,
+    aeTotal: ofKind('ae_assist').length,
+    flags,
+  };
+}
+
+/** A short fingerprint of an invoice's notes, so unchanged notes are not read twice. */
+export function notesFingerprint(notes: NoteRow[]): string {
+  let h = 5381;
+  for (const ch of notes.map((n) => `${n.date}|${n.note}|${n.response}`).join('\n')) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return `${notes.length}:${h.toString(36)}`;
+}
+
+export { dollars as formatDollars };

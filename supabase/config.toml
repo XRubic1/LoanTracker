@@ -28,3 +28,7 @@ verify_jwt = false
 # Accident check for Client Insurance. Auth is checked inside.
 [functions.brokersnapshot-crashes]
 verify_jwt = false
+
+# Daily client summary. Runs from pg_cron (see migration 20261207100000) or a signed-in person; auth is checked inside.
+[functions.client-daily]
+verify_jwt = false

@@ -1,0 +1,176 @@
+import { getSupabase } from '@/lib/supabase';
+import type { Flag, FindingKind, Severity } from '@/lib/clientDaily';
+
+/** A client's figures for one day (a row of client_summary_days). */
+export interface DayRow {
+  account_id: number;
+  day: string;
+  account_label: string;
+  status: 'ok' | 'error';
+  error: string | null;
+  open_invoices: number;
+  open_amount: number;
+  n_0_30: number;
+  amt_0_30: number;
+  n_31_60: number;
+  amt_31_60: number;
+  n_61_79: number;
+  amt_61_79: number;
+  n_80_plus: number;
+  amt_80_plus: number;
+  findings_open: number;
+  findings_high: number;
+  claims_amount: number;
+  risk_amount: number;
+  exposure: number;
+  reserve: number | null;
+  projected_reserve: number | null;
+  negative_risk: boolean | null;
+  ran_at: string;
+}
+
+export interface FindingRow {
+  account_id: number;
+  invoice_key: number;
+  invoice_no: string;
+  broker: string;
+  kind: FindingKind;
+  severity: Severity;
+  est_amount: number | null;
+  amount_basis: 'notes' | 'balance' | null;
+  balance: number;
+  days: number;
+  text: string;
+  quote: string;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface BrokerFactRow {
+  account_id: number;
+  broker_key: string;
+  broker: string;
+  open_invoices: number;
+  open_amount: number;
+  oldest_days: number;
+  claims_total: number;
+  claims_open: number;
+  claims_open_amount: number;
+  first_flagged: string | null;
+  last_flagged: string | null;
+  flags: Flag[];
+}
+
+export interface ClientFactRow {
+  account_id: number;
+  account_label: string;
+  last_day: string | null;
+  last_status: 'ok' | 'error' | null;
+  last_error: string | null;
+  flags: Flag[];
+}
+
+export interface DailySummaryData {
+  clients: ClientFactRow[];
+  /** Each client's newest day, and the one before it (to show what moved). */
+  latest: DayRow[];
+  previous: DayRow[];
+  findings: FindingRow[];
+  brokers: BrokerFactRow[];
+}
+
+const num = (v: unknown) => (v == null ? 0 : Number(v));
+const numOrNull = (v: unknown) => (v == null ? null : Number(v));
+
+const DAY_COLUMNS =
+  'account_id, day, account_label, status, error, open_invoices, open_amount, n_0_30, amt_0_30, n_31_60, amt_31_60, n_61_79, amt_61_79, n_80_plus, amt_80_plus, findings_open, findings_high, claims_amount, risk_amount, exposure, reserve, projected_reserve, negative_risk, ran_at';
+
+function cleanDay(r: Record<string, unknown>): DayRow {
+  const out = { ...r } as Record<string, unknown>;
+  for (const key of Object.keys(out)) {
+    if (/^(n_|amt_)|_amount$|^(open_invoices|findings_)|exposure/.test(key)) out[key] = num(out[key]);
+  }
+  out.reserve = numOrNull(r.reserve);
+  out.projected_reserve = numOrNull(r.projected_reserve);
+  return out as unknown as DayRow;
+}
+
+/**
+ * Everything the Daily summary page shows, read straight from the tables (row-level security keeps each team to its
+ * own clients). One load when the page opens and one after a run: nothing polls.
+ */
+export async function loadDailySummary(): Promise<DailySummaryData> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const since = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const [clients, days, findings, brokers] = await Promise.all([
+    supabase.from('client_summary_clients').select('account_id, account_label, last_day, last_status, last_error, flags').order('account_label'),
+    supabase.from('client_summary_days').select(DAY_COLUMNS).gte('day', since).order('day', { ascending: false }).limit(3000),
+    supabase
+      .from('client_summary_findings')
+      .select('account_id, invoice_key, invoice_no, broker, kind, severity, est_amount, amount_basis, balance, days, text, quote, first_seen, last_seen')
+      .eq('status', 'open')
+      .limit(5000),
+    supabase
+      .from('client_summary_brokers')
+      .select('account_id, broker_key, broker, open_invoices, open_amount, oldest_days, claims_total, claims_open, claims_open_amount, first_flagged, last_flagged, flags')
+      .limit(5000),
+  ]);
+  const failed = [clients, days, findings, brokers].find((r) => r.error);
+  if (failed?.error) {
+    throw new Error(/relation .* does not exist|schema cache/i.test(failed.error.message) ? 'The daily summary tables are not set up yet (run the migration).' : failed.error.message);
+  }
+  // Newest ok day of each client, and the ok day before it.
+  const latest = new Map<number, DayRow>();
+  const previous = new Map<number, DayRow>();
+  for (const raw of (days.data ?? []) as Record<string, unknown>[]) {
+    const row = cleanDay(raw);
+    if (row.status !== 'ok') continue;
+    if (!latest.has(row.account_id)) latest.set(row.account_id, row);
+    else if (!previous.has(row.account_id) && row.day < (latest.get(row.account_id) as DayRow).day) previous.set(row.account_id, row);
+  }
+  return {
+    clients: (clients.data ?? []) as ClientFactRow[],
+    latest: [...latest.values()],
+    previous: [...previous.values()],
+    findings: ((findings.data ?? []) as Record<string, unknown>[]).map((f) => ({
+      ...(f as unknown as FindingRow),
+      est_amount: numOrNull(f.est_amount),
+      balance: num(f.balance),
+      days: num(f.days),
+    })),
+    brokers: ((brokers.data ?? []) as Record<string, unknown>[]).map((b) => ({
+      ...(b as unknown as BrokerFactRow),
+      open_invoices: num(b.open_invoices),
+      open_amount: num(b.open_amount),
+      oldest_days: num(b.oldest_days),
+      claims_total: num(b.claims_total),
+      claims_open: num(b.claims_open),
+      claims_open_amount: num(b.claims_open_amount),
+    })),
+  };
+}
+
+async function errorMessage(error: unknown): Promise<string | null> {
+  const ctx = (error as { context?: Response })?.context;
+  if (!ctx || typeof ctx.clone !== 'function') return null;
+  try {
+    const body = (await ctx.clone().json()) as { error?: unknown };
+    return typeof body.error === 'string' ? body.error : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs the summary for one client now (reads the portal and the notes; takes up to a minute or two). */
+export async function runDailySummary(accountId: number): Promise<{ open: number; findings: number }> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.functions.invoke('client-daily', { body: { action: 'run', accountId } });
+  const payload = data as { error?: string; open?: number; findings?: number } | null;
+  if (payload?.error) throw new Error(payload.error);
+  if (error) {
+    throw new Error((await errorMessage(error)) ?? 'The daily summary is not reachable. Deploy the client-daily function (npx.cmd supabase functions deploy client-daily).');
+  }
+  return { open: payload?.open ?? 0, findings: payload?.findings ?? 0 };
+}
