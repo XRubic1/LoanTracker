@@ -23,6 +23,8 @@ import { getLoanOverdueCount, getLoanRemaining, isReserveOverdue } from '@/lib/u
 
 export type RiskLevel = 'high' | 'medium' | 'low';
 
+/** A client with this share of its open A/R older than 60 days is flagged. */
+export const AGED_SHARE_WARNING = 25;
 export const HIGH_RISK_SCORE = 50;
 export const MEDIUM_RISK_SCORE = 20;
 /** Working days (Mon–Fri) of money-in shown in the chart. */
@@ -77,6 +79,8 @@ export interface ClientAr {
   usedPercent: number;
   cashReserves: number;
   escrowReserves: number;
+  /** Open A/R by invoice age (current = up to 45 days, over45 includes over60); null when not saved yet. */
+  aging: { current: number; over45: number; over60: number } | null;
   /** Newest month first. */
   months: { month: string; sales: number | null; invoiceCount: number | null }[];
   salesThisMonth: number | null;
@@ -144,6 +148,8 @@ export interface AdminDashboard {
     nearLimit: number;
     overLimit: number;
     salesDrops: number;
+    /** Open A/R by invoice age across the clients that have it; null until the daily check has saved some. */
+    aging: { clients: number; current: number; over45: number; over60: number; worst: { key: string; name: string; over60: number; share: number }[] } | null;
     /** Sales of all clients per month, oldest first (the portal keeps sales by month, not by day). */
     salesByMonth: { month: string; sales: number; invoices: number }[];
     /** Clients whose portal cash or escrow reserve is below zero, most negative first. */
@@ -162,6 +168,12 @@ export interface AdminDashboard {
   };
   /** Where the risk and the exposure sit, biggest first. */
   companies: { id: number | null; name: string; clients: number; atRisk: number; exposure: number }[];
+}
+
+/** Percent of a client's open A/R that is older than 60 days. */
+function agedShare(a: { current: number; over45: number; over60: number }): number {
+  const total = a.current + a.over45;
+  return total > 0 ? (a.over60 / total) * 100 : 0;
 }
 
 const cents = (n: number) => Math.round(n * 100) / 100;
@@ -195,6 +207,8 @@ export function scoreClient(facts: {
   fuelNotReceived: number;
   hasWarningNote: boolean;
   isNew: boolean;
+  /** Share of the client's open A/R older than 60 days (0-100). */
+  agedOver60Percent?: number;
   /** Optional A/R facts. */
   arUsedPercent?: number;
   salesDropPercent?: number | null;
@@ -223,6 +237,7 @@ export function scoreClient(facts: {
   else if ((facts.arUsedPercent ?? 0) >= NEAR_LIMIT_PERCENT) add('ar', 'Near credit limit', 10);
   if (facts.salesDropPercent != null && facts.salesDropPercent <= -SALES_DROP_PERCENT) add('ar', `Sales down ${Math.abs(Math.round(facts.salesDropPercent))}%`, 10);
   if (facts.arGrowthPercent != null && facts.arGrowthPercent >= FAST_GROWTH_PERCENT) add('ar', `A/R up ${Math.round(facts.arGrowthPercent)}%`, 5);
+  if ((facts.agedOver60Percent ?? 0) >= AGED_SHARE_WARNING) add('ar', 'Old invoices', 10);
   if (facts.hasWarningNote) add('note', 'Warning note', 10);
   if (facts.isNew) add('new', 'New client', 5);
 
@@ -413,6 +428,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       usedPercent: r.creditLimit > 0 ? (r.arBalance / r.creditLimit) * 100 : 0,
       cashReserves: r.cashReserves,
       escrowReserves: r.escrowReserves,
+      aging: r.aging ? { current: r.aging.current, over45: r.aging.over45, over60: r.aging.over60 } : null,
       months: r.months,
       salesThisMonth: thisM,
       salesLastMonth: lastM,
@@ -461,6 +477,7 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       hasWarningNote: !!c.registry?.warning_note?.trim(),
       isNew,
       negativeReserve: c.ar ? Math.min(0, c.ar.cashReserves) + Math.min(0, c.ar.escrowReserves) : 0,
+      agedOver60Percent: c.ar?.aging ? agedShare(c.ar.aging) : undefined,
       arUsedPercent: c.ar?.usedPercent,
       salesDropPercent: c.ar?.salesChangePercent,
       arGrowthPercent: c.ar && c.ar.balance - (c.ar.change30 ?? 0) >= REVIEW_MIN_BALANCE ? c.ar.change30Percent : null,
@@ -572,6 +589,22 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       nearLimit: ar.near,
       overLimit: ar.over,
       salesDrops: ar.drops,
+      aging: (() => {
+        const have = clients.filter((c) => c.ar?.aging);
+        if (have.length === 0) return null;
+        const sum = (f: (a: { current: number; over45: number; over60: number }) => number) => cents(have.reduce((t, c) => t + f(c.ar!.aging!), 0));
+        return {
+          clients: have.length,
+          current: sum((a) => a.current),
+          over45: sum((a) => a.over45),
+          over60: sum((a) => a.over60),
+          worst: have
+            .filter((c) => c.ar!.aging!.over60 > 0)
+            .sort((a, b) => b.ar!.aging!.over60 - a.ar!.aging!.over60)
+            .slice(0, 5)
+            .map((c) => ({ key: c.key, name: c.name, over60: c.ar!.aging!.over60, share: agedShare(c.ar!.aging!) })),
+        };
+      })(),
       salesByMonth: [...(input.ar ?? []).filter((r) => r.day != null).reduce((m, r) => {
         for (const x of r.months) {
           const key = x.month.slice(0, 7);

@@ -139,6 +139,51 @@ function SalesChart({ months, currentMonth }: { months: { month: string; sales: 
   );
 }
 
+function AgingBlock({ aging, onOpen }: { aging: NonNullable<ReturnType<typeof buildAdminDashboard>['ar']['aging']>; onOpen: (key: string) => void }) {
+  const total = Math.max(1, aging.current + aging.over45);
+  const mid = Math.max(0, aging.over45 - aging.over60);
+  const parts = [
+    { label: '0–45 days', amount: aging.current, shade: 'bg-ink/25' },
+    { label: '46–60', amount: mid, shade: 'bg-ink/55' },
+    { label: '60+', amount: aging.over60, shade: 'bg-ink' },
+  ];
+  return (
+    <div>
+      <div className="flex h-3 w-full">
+        {parts.map((p) => (
+          <div key={p.label} className={p.shade} style={{ width: `${(p.amount / total) * 100}%` }} title={`${p.label}: ${money(p.amount)}`} />
+        ))}
+      </div>
+      <div className="grid grid-cols-3 gap-3 mt-3">
+        {parts.map((p) => (
+          <div key={p.label}>
+            <div className="flex items-center gap-1.5 text-[10px] text-label uppercase tracking-[0.05em]">
+              <span className={`w-2 h-2 ${p.shade}`} />
+              {p.label}
+            </div>
+            <div className="text-lg font-medium text-ink tabular-nums leading-tight">{short(p.amount)}</div>
+            <div className="text-[10px] text-muted">{pct(p.amount / total)}</div>
+          </div>
+        ))}
+      </div>
+      {aging.worst.length > 0 && (
+        <ul className="mt-3 pt-3 border-t border-border space-y-1">
+          {aging.worst.map((w) => (
+            <li key={w.key}>
+              <button type="button" onClick={() => onOpen(w.key)} className="w-full flex items-center justify-between gap-2 text-sm hover:bg-[var(--color-row-hover)] px-1">
+                <span className="truncate text-ink">{w.name}</span>
+                <span className="tabular-nums text-ink shrink-0">
+                  {short(w.over60)} <span className="text-muted">· {Math.round(w.share)}%</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** The client profile for another team's client: portal calls are made on that team's behalf while it is open. */
 function AdminClientProfile({ ownerId, onClose, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
   // Set while rendering so it is in place before the profile starts loading. It is cleared when the profile is
@@ -338,6 +383,13 @@ export function AdminDashboardTab() {
               <div className="text-sm text-muted py-8 text-center">No portal data yet</div>
             ) : (
               <SalesChart months={dash.ar.salesByMonth} currentMonth={todayLocal().slice(0, 7)} />
+            )}
+          </Panel>
+          <Panel icon="clock" title="A/R aging">
+            {dash.ar.aging == null ? (
+              <div className="text-sm text-muted py-4 text-center">Fills in after the next daily check</div>
+            ) : (
+              <AgingBlock aging={dash.ar.aging} onOpen={setOpen} />
             )}
           </Panel>
         </div>

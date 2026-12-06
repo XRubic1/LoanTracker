@@ -80,8 +80,31 @@ async function saveMonth(admin: Admin, session: PortalSession, accountId: number
   if (error) throw new Error(error.message);
 }
 
+/** What is still unpaid, split by invoice age: up to 45 days, older than 45, older than 60. Null when the portal cannot say. */
+async function agingBuckets(session: PortalSession): Promise<{ aging_current: number; aging_over_45: number; aging_over_60: number } | null> {
+  try {
+    const open = await listOpenInvoices(session);
+    const today = Date.parse(todayEt());
+    let current = 0;
+    let over45 = 0;
+    let over60 = 0;
+    for (const i of open) {
+      const days = Math.round((today - Date.parse(i.date)) / 86_400_000);
+      if (days > 60) over60 += i.balance;
+      if (days > 45) over45 += i.balance;
+      else current += i.balance;
+    }
+    const cents = (n: number) => Math.round(n * 100) / 100;
+    return { aging_current: cents(current), aging_over_45: cents(over45), aging_over_60: cents(over60) };
+  } catch (err) {
+    console.log('client-analysis aging', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 async function saveSnapshot(admin: Admin, session: PortalSession, accountId: number) {
   const snap = await getAnalysisSnapshot(session);
+  const aging = await agingBuckets(session);
   const { error } = await admin.from('client_analysis_daily').upsert(
     {
       account_id: accountId,
@@ -94,6 +117,7 @@ async function saveSnapshot(admin: Admin, session: PortalSession, accountId: num
       credit_limit: snap.creditLimit,
       top_debtors: snap.topDebtors,
       collected_at: new Date().toISOString(),
+      ...(aging ?? {}),
     },
     { onConflict: 'account_id,day' }
   );

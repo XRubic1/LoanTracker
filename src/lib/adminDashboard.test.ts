@@ -309,6 +309,7 @@ describe('A/R and sales', () => {
     creditLimit: 100000,
     cashReserves: 1000,
     escrowReserves: 2000,
+    aging: null,
     months: [
       { month: '2026-12-01', sales: 20000, invoiceCount: 10 },
       { month: '2026-11-01', sales: 30000, invoiceCount: 20 },
@@ -356,5 +357,21 @@ describe('A/R and sales', () => {
       { month: '2026-11', sales: 60000, invoices: 40 },
       { month: '2026-12', sales: 40000, invoices: 20 },
     ]);
+  });
+
+  it('adds up A/R aging and flags clients with a lot of old invoices', () => {
+    const aged = { day: '2026-12-05', current: 60000, over45: 40000, over60: 30000 };
+    const d = buildAdminDashboard(
+      { ...empty(), clients: [{ client: client(), ...tag }], ar: [arRow({ aging: aged }), arRow({ accountId: 2, clientId: null, label: 'B', aging: null })] },
+      TODAY
+    );
+    expect(d.ar.aging).toMatchObject({ clients: 1, current: 60000, over45: 40000, over60: 30000 });
+    expect(d.ar.aging!.worst[0]).toMatchObject({ name: 'Acme Trucking', over60: 30000 });
+    expect(Math.round(d.ar.aging!.worst[0].share)).toBe(30);
+    expect(d.clients.find((c) => c.name === 'Acme Trucking')!.signals.map((s) => s.label)).toContain('Old invoices');
+  });
+
+  it('has no aging until the daily check has saved some', () => {
+    expect(buildAdminDashboard({ ...empty(), ar: [arRow()] }, TODAY).ar.aging).toBeNull();
   });
 });

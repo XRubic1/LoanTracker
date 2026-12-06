@@ -984,6 +984,8 @@ export interface AdminArRow {
   creditLimit: number;
   cashReserves: number;
   escrowReserves: number;
+  /** Open A/R by invoice age from the newest daily check that saved it; null before the first run after the update. */
+  aging: { day: string; current: number; over45: number; over60: number } | null;
   /** Newest month first: first day of month, sales, invoices. */
   months: { month: string; sales: number | null; invoiceCount: number | null }[];
 }
@@ -1057,6 +1059,15 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
           creditLimit: Number(r.credit_limit) || 0,
           cashReserves: Number(r.cash_reserves) || 0,
           escrowReserves: Number(r.escrow_reserves) || 0,
+          aging:
+            r.aging_current == null
+              ? null
+              : {
+                  day: String(r.aging_day),
+                  current: Number(r.aging_current) || 0,
+                  over45: Number(r.aging_over_45) || 0,
+                  over60: Number(r.aging_over_60) || 0,
+                },
           months: ((r.months ?? []) as Record<string, unknown>[]).map((m) => ({
             month: String(m.month),
             sales: m.sales == null ? null : Number(m.sales),
