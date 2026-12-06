@@ -316,3 +316,45 @@ describe('shuffled', () => {
     expect(out).not.toEqual(list);
   });
 });
+
+describe('runDay with several clients at once', () => {
+  const clients = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, label: `C${i + 1}` }));
+  const make = () => {
+    let running = 0;
+    let most = 0;
+    const saved: number[] = [];
+    const steps = {
+      batches: async (account: { id: number }) => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((r) => setTimeout(r, 5));
+        running -= 1;
+        return [{ trans_key: account.id, batch_no: account.id * 10, status: 'PROCESSED', check_amount: 1, invoice_count: 1, invoices: [{ invoice_key: 1, invoice_no: '1', customer: 'B', amount: 1 }] }];
+      },
+      checkBatch: async () => [{ invoiceNo: '1', broker: 'B', level: 'ok' as const, message: '', compared: true }],
+      save: async (r: { batchNo: number }) => void saved.push(r.batchNo),
+    };
+    return { steps, saved, most: () => most };
+  };
+  const options = { checked: new Set<string>(), recheck: false, stopped: () => false };
+
+  it('checks every client, never more at a time than asked', async () => {
+    const t = make();
+    const summary = await runDay(clients, '2026-12-10', t.steps, { ...options, checked: new Set(), concurrency: 3 });
+    expect(summary).toMatchObject({ checked: 7, failed: 0 });
+    expect(t.saved.sort((a, b) => a - b)).toEqual([10, 20, 30, 40, 50, 60, 70]);
+    expect(t.most()).toBe(3);
+  });
+  it('is one at a time by default', async () => {
+    const t = make();
+    await runDay(clients, '2026-12-10', t.steps, { ...options, checked: new Set() });
+    expect(t.most()).toBe(1);
+  });
+  it('stops taking new clients when told to', async () => {
+    const t = make();
+    let done = 0;
+    const steps = { ...t.steps, save: async (r: { batchNo: number }) => void (done += 1, t.saved.push(r.batchNo)) };
+    await runDay(clients, '2026-12-10', steps, { ...options, checked: new Set(), concurrency: 2, stopped: () => done >= 2 });
+    expect(done).toBeLessThan(7);
+  });
+});

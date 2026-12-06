@@ -156,20 +156,26 @@ export function BatchMonitorPanel({
     done: number;
     phase: string;
     active: Record<string, string>;
-    log: string[];
   }
-  const [activity, setActivity] = useState<Activity | null>(null);
-  const act = useRef<Activity | null>(null);
-  const show = (change: (a: Activity) => void) => {
-    if (!act.current) return;
-    change(act.current);
-    setActivity({ ...act.current, active: { ...act.current.active }, log: [...act.current.log] });
+  /** Every batch being read right now (several, when clients are checked at the same time), and the latest finished invoices. */
+  const [activities, setActivities] = useState<Activity[]>([]);
+  const [recentLog, setRecentLog] = useState<string[]>([]);
+  const live = useRef(new Map<string, Activity>());
+  const recent = useRef<string[]>([]);
+  const publish = () => {
+    setActivities([...live.current.values()].map((a) => ({ ...a, active: { ...a.active } })));
+    setRecentLog([...recent.current]);
   };
+  /** How many clients are checked at the same time. */
+  const [atOnce, setAtOnce] = useState(() => {
+    const saved = Number(localStorage.getItem('batchMonitorClientsAtOnce'));
+    return saved >= 1 && saved <= 4 ? saved : 2;
+  });
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -217,8 +223,15 @@ export function BatchMonitorPanel({
       /** Add the pages' wording to the rate con profile. Off when the same invoices are read again, so they are not counted twice. */
       learnWording = true
     ): Promise<InvoiceOutcome[]> => {
-      act.current = { carrier: account.label, batchNo: batch.batch_no, total: batch.invoices.length, done: 0, phase: 'Looking up the brokers in the portal', active: {}, log: act.current?.log ?? [] };
+      const mine: Activity = { carrier: account.label, batchNo: batch.batch_no, total: batch.invoices.length, done: 0, phase: 'Looking up the brokers in the portal', active: {} };
+      const slot = `${account.id}:${batch.batch_no}`;
+      live.current.set(slot, mine);
+      const show = (change: (a: Activity) => void) => {
+        change(mine);
+        publish();
+      };
       show(() => {});
+      try {
       await pullSystemDomains(batch.invoices, known, {
         lookup: portalLookup(account.id),
         save: saveSystemDomains,
@@ -378,7 +391,7 @@ export function BatchMonitorPanel({
           show((a) => {
             delete a.active[row.invoice_no];
             a.done += 1;
-            a.log = [`#${row.invoice_no} ${row.customer} · ${o ? (o.label ?? (o.level === 'ok' ? 'Matches' : 'To look at')) : 'not read'}`, ...a.log].slice(0, 6);
+            recent.current = [`${account.label} #${row.invoice_no} ${row.customer} · ${o ? (o.label ?? (o.level === 'ok' ? 'Matches' : 'To look at')) : 'not read'}`, ...recent.current].slice(0, 6);
           });
         }
       };
@@ -393,6 +406,10 @@ export function BatchMonitorPanel({
         // Learning never touches the check itself.
       }
       return outcomes;
+      } finally {
+        live.current.delete(slot);
+        publish();
+      }
     },
     []
   );
@@ -444,6 +461,7 @@ export function BatchMonitorPanel({
             checked,
             recheck,
             stopped: () => stop.current,
+            concurrency: latest.current.atOnce,
             onAccount: (account, index, total) => setRunning({ mode, day, carrier: account.label, index, total }),
             onReading: (account, batch) => setRunning({ mode, day, carrier: account.label, index: accounts.findIndex((a) => a.id === account.id), total: carriers.length, reading: { batchNo: batch.batch_no, invoices: batch.invoices.length } }),
             onWaiting: (account, batch) =>
@@ -698,8 +716,10 @@ export function BatchMonitorPanel({
   const errorBatches = results.filter((r) => r.status === 'error');
   useEffect(() => {
     if (!running) {
-      act.current = null;
-      setActivity(null);
+      live.current.clear();
+      recent.current = [];
+      setActivities([]);
+      setRecentLog([]);
     }
   }, [running]);
 
@@ -756,6 +776,24 @@ export function BatchMonitorPanel({
                 }}
               />
               AI reads scan pictures{imagesRead ? ` (${imagesRead} so far)` : ''}
+            </label>
+            <label className="flex items-center gap-2 text-xs text-muted" title="How many clients are checked at the same time. They mostly wait on the portal and the AI, so more at once is faster. Reading scans is still one page at a time.">
+              Clients at once
+              <select
+                value={atOnce}
+                disabled={Boolean(running)}
+                onChange={(e) => {
+                  setAtOnce(Number(e.target.value));
+                  localStorage.setItem('batchMonitorClientsAtOnce', e.target.value);
+                }}
+                className={`${inputClass} py-1`}
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
             </label>
             <span className="flex items-center gap-2 text-xs text-muted">
               Hours (Macedonia)
@@ -848,27 +886,31 @@ export function BatchMonitorPanel({
             </div>
           </details>
 
-          {running && activity && (
-            <div className="space-y-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="font-semibold text-ink">
-                  {activity.carrier} · batch #{activity.batchNo}
-                </span>
-                <span className="tabular-nums text-muted">
-                  {activity.phase}: {activity.done} of {activity.total} invoices
-                </span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded bg-border">
-                <div className="h-full bg-accent transition-all" style={{ width: `${activity.total ? (activity.done / activity.total) * 100 : 0}%` }} />
-              </div>
-              {Object.entries(activity.active).map(([no, what]) => (
-                <div key={no} className="truncate text-ink">
-                  <span className="mr-2 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />#{no} · {what}
+          {running && activities.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+              {activities.map((activity) => (
+                <div key={`${activity.carrier}:${activity.batchNo}`} className="space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="font-semibold text-ink">
+                      {activity.carrier} · batch #{activity.batchNo}
+                    </span>
+                    <span className="tabular-nums text-muted">
+                      {activity.phase}: {activity.done} of {activity.total} invoices
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded bg-border">
+                    <div className="h-full bg-accent transition-all" style={{ width: `${activity.total ? (activity.done / activity.total) * 100 : 0}%` }} />
+                  </div>
+                  {Object.entries(activity.active).slice(0, 4).map(([no, what]) => (
+                    <div key={no} className="truncate text-ink">
+                      <span className="mr-2 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />#{no} · {what}
+                    </div>
+                  ))}
                 </div>
               ))}
-              {activity.log.length > 0 && (
+              {recentLog.length > 0 && (
                 <div className="border-t border-border pt-1 text-muted">
-                  {activity.log.map((line, i) => (
+                  {recentLog.map((line, i) => (
                     <div key={`${i}:${line}`} className="truncate">
                       ✓ {line}
                     </div>

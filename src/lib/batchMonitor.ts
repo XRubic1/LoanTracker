@@ -260,6 +260,8 @@ export interface MonitorOptions {
   checked: Set<string>;
   recheck: boolean;
   stopped: () => boolean;
+  /** Carriers checked at the same time. One by default. */
+  concurrency?: number;
   onAccount?: (account: MonitorAccount, index: number, total: number) => void;
   onReading?: (account: MonitorAccount, batch: DayBatch) => void;
   onWaiting?: (account: MonitorAccount, batch: DayBatch) => void;
@@ -292,8 +294,8 @@ const reason = (err: unknown) => (err instanceof Error && err.message ? err.mess
 /** Go through every carrier's batches for the day, one carrier after another, and check the processed ones. */
 export async function runDay(accounts: MonitorAccount[], day: string, steps: MonitorSteps, options: MonitorOptions): Promise<MonitorSummary> {
   const summary: MonitorSummary = { carriers: accounts.length, checked: 0, waiting: 0, alreadyChecked: 0, failed: 0 };
-  for (const [index, account] of accounts.entries()) {
-    if (options.stopped()) break;
+  /** One carrier: list its batches, then check the processed ones. */
+  const doAccount = async (account: MonitorAccount, index: number) => {
     options.onAccount?.(account, index, accounts.length);
     let batches: DayBatch[];
     try {
@@ -303,7 +305,7 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
     } catch (err) {
       summary.failed += 1;
       options.onFailure?.(account, reason(err));
-      continue;
+      return;
     }
     for (const batch of batches) {
       if (options.stopped()) break;
@@ -344,6 +346,17 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
         options.onFailure?.(account, reason(err), batch.batch_no);
       }
     }
-  }
+  };
+  // Several carriers at a time: mostly they wait on the portal and the AI, so they overlap well.
+  let cursor = 0;
+  const worker = async () => {
+    while (!options.stopped()) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= accounts.length) break;
+      await doAccount(accounts[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency ?? 1, accounts.length)) }, worker));
   return summary;
 }
