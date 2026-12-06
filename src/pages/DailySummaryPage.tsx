@@ -151,16 +151,28 @@ function InvoiceNotes({ accountId, invoiceKey }: { accountId: number; invoiceKey
   if (!state.notes) return <p className="px-4 py-2 text-xs text-muted">Loading…</p>;
   if (state.notes.length === 0) return <p className="px-4 py-2 text-xs text-muted">No notes.</p>;
   return (
-    <ul className="space-y-2 px-4 py-2.5">
-      {state.notes.map((n, i) => (
-        <li key={i} className="grid grid-cols-[3rem_1fr] gap-3 text-sm">
-          <span className="text-xs tabular-nums text-muted">{short(n.date)}</span>
-          <span className="min-w-0 text-ink">
-            {n.note}
-            {n.response ? <span className="mt-0.5 block text-xs text-muted">↳ {n.response}</span> : null}
-          </span>
-        </li>
-      ))}
+    <ul className="space-y-2 px-4 py-3">
+      {state.notes.map((n, i) => {
+        // "@/Name <email>" at the end is who it was sent to: shown smaller, apart from what was said.
+        const at = n.note.search(/\s@\S/);
+        const said = at > 0 ? n.note.slice(0, at).trim() : n.note;
+        const to = at > 0 ? n.note.slice(at).trim() : '';
+        return (
+          <li key={i} className="grid grid-cols-[3.25rem_1fr] gap-3 border border-divider bg-surface/60 px-3 py-2.5">
+            <span className="pt-0.5 text-xs font-medium tabular-nums text-muted">{short(n.date)}</span>
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-sm leading-relaxed text-ink">{said}</p>
+              {to && <p className="break-words text-xs text-muted">{to}</p>}
+              {n.response && (
+                <p className="border-l-2 border-accent pl-2.5 text-sm leading-relaxed text-ink">
+                  <span className="mr-1.5 text-xs font-medium text-accent">Reply</span>
+                  {n.response}
+                </p>
+              )}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
