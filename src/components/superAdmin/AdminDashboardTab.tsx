@@ -198,8 +198,6 @@ export function AdminDashboardTab() {
 
   const growth = dash.payments.previous30 > 0 ? (dash.payments.last30 - dash.payments.previous30) / dash.payments.previous30 : null;
   const totalProviders = Math.max(1, dash.payments.byProvider.reduce((s, p) => s + p.outstanding, 0));
-  const m = dash.payments.byMethod;
-  const mTotal = Math.max(1, m.wire + m.ach + m.none);
   const exposureMax = Math.max(1, ...dash.companies.map((c) => c.exposure));
 
   return (
@@ -270,7 +268,6 @@ export function AdminDashboardTab() {
                       <th className="hidden sm:table-cell text-left font-medium px-2 py-2 w-20">Risk</th>
                       <th className="text-right font-medium px-2 py-2">A/R</th>
                       <th className="text-right font-medium px-2 py-2">Reserves</th>
-                      <th className="text-right font-medium px-2 py-2">Sales</th>
                       <th className="text-right font-medium px-2 py-2">Owed</th>
                       <th className="text-left font-medium px-2 py-2">Pays</th>
                       <th className="px-2 py-2" />
@@ -300,7 +297,6 @@ export function AdminDashboardTab() {
                         <td className={`px-2 text-right tabular-nums ${c.ar && c.ar.cashReserves + c.ar.escrowReserves < 0 ? 'text-red font-medium' : 'text-ink'}`} title={c.ar ? `Cash ${money(c.ar.cashReserves)} · Escrow ${money(c.ar.escrowReserves)}` : undefined}>
                           {c.ar ? short(c.ar.cashReserves + c.ar.escrowReserves) : '—'}
                         </td>
-                        <td className="px-2 text-right tabular-nums text-ink">{c.ar && (c.ar.salesThisMonth ?? c.ar.salesLastMonth) != null ? short((c.ar.salesThisMonth ?? c.ar.salesLastMonth)!) : '—'}</td>
                         <td className="px-2 text-right tabular-nums text-ink">{short(c.loanOutstanding + c.reserveRemaining + c.fuelOwed)}</td>
                         <td className="px-2 text-muted">{c.registry?.expenses ?? '—'}</td>
                         <td className="px-2 text-muted"><AdminIcon name="chevron" className="w-3.5 h-3.5" /></td>
@@ -314,20 +310,13 @@ export function AdminDashboardTab() {
         </div>
 
         {/* Sales and how clients pay */}
-        <div className="lg:col-span-2 flex flex-col gap-4 [&>section:last-child]:flex-1">
+        <div className="lg:col-span-2 flex flex-col gap-4">
           <Panel icon="trend" title="Sales">
             {dash.ar.salesByMonth.length === 0 ? (
               <div className="text-sm text-muted py-8 text-center">No portal data yet</div>
             ) : (
               <SalesChart months={dash.ar.salesByMonth} currentMonth={todayLocal().slice(0, 7)} />
             )}
-          </Panel>
-          <Panel icon="bank" title="How clients pay">
-            <div className="space-y-3">
-              <Meter label="ACH" value={String(m.ach)} sub={pct(m.ach / mTotal)} share={m.ach / mTotal} />
-              <Meter label="Wire" value={String(m.wire)} sub={pct(m.wire / mTotal)} share={m.wire / mTotal} />
-              <Meter label="Not set" value={String(m.none)} sub={pct(m.none / mTotal)} share={m.none / mTotal} />
-            </div>
           </Panel>
         </div>
       </div>
