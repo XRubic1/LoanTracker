@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listAnalysisAccounts } from '@/lib/clientAnalysisApi';
 import { loadDailySummary, loadInvoiceNotes, runDailySummary, type DailySummaryData, type DayRow, type FindingRow, type PortalNote } from '@/lib/clientDailyApi';
 import { BUCKETS, groupFindings, KIND_LABEL, type FindingGroup, type FindingKind, type Severity } from '@/lib/clientDaily';
+import { formatCost } from '@/lib/aiCost';
 import { SummaryIcon, type SummaryIconName } from '@/components/dailySummary/SummaryIcon';
 
 const KIND_ICON: Record<FindingKind, SummaryIconName> = {
@@ -344,9 +345,10 @@ function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; 
           <SummaryIcon name="chevron" className="h-3.5 w-3.5 rotate-180" /> All
         </button>
         <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-ink">{day.account_label}</h2>
-        <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted" title={`${day.ai_model ?? 'AI'}: invoices read, notes checked, tokens in and out`}>
+        <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted" title={`${day.ai_model ?? 'AI'} · ${day.ai_calls} calls · ${day.ai_read} invoices read · ${day.notes_read} notes checked · ${day.ai_input} tokens in, ${day.ai_output} out · estimated at list price`}>
           <SummaryIcon name="spark" className="h-3.5 w-3.5 text-accent" />
-          {day.ai_read} · {day.notes_read} · {k(day.ai_input)}/{k(day.ai_output)}
+          {day.ai_calls} · {k(day.ai_input)}/{k(day.ai_output)}
+          {day.ai_cost != null && <span className="font-medium text-ink">{formatCost(day.ai_cost)}</span>}
         </span>
         <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${s.tone}`}>
           <SummaryIcon name={s.icon} className="h-4 w-4" /> {s.label}
@@ -515,8 +517,6 @@ export function DailySummaryView({ data, opened = null, startFocus = null }: { d
       risk,
       paperwork: figuresOf(all, 'paperwork'),
       negative: data.latest.filter((d) => d.negative_risk).length,
-      aiRead: data.latest.reduce((s, d) => s + d.ai_read, 0),
-      tokens: data.latest.reduce((s, d) => s + d.ai_input + d.ai_output, 0),
     };
   }, [data]);
 
@@ -552,7 +552,13 @@ export function DailySummaryView({ data, opened = null, startFocus = null }: { d
         <Tile icon="chargeback" value={money(totals.risk.open)} sub={`${totals.risk.invoices} invoices`} label="May close" tone="text-red" active={focus === 'risk'} onClick={() => toggle('risk')} />
         <Tile icon="paper" value={String(totals.paperwork.invoices)} sub="invoices" label="Paperwork" tone="text-muted2" active={focus === 'paperwork'} onClick={() => toggle('paperwork')} />
         <Tile icon="down" value={String(totals.negative)} sub="clients" label="Negative reserve" tone={totals.negative > 0 ? 'text-red' : 'text-green'} active={focus === 'negative'} onClick={() => toggle('negative')} />
-        <Tile icon="spark" value={String(totals.aiRead)} sub={`invoices read · ${k(totals.tokens)} tokens`} label="AI today" tone="text-accent" />
+        <Tile
+          icon="spark"
+          value={formatCost(data.aiToday.cost)}
+          sub={`${data.aiToday.calls} calls · ${k(data.aiToday.input + data.aiToday.output)} tokens · month ${formatCost(data.aiMonth.cost)}`}
+          label="AI cost today"
+          tone="text-accent"
+        />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

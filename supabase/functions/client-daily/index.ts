@@ -10,6 +10,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { ask } from '../_shared/ai.ts';
+import { costOf } from '../../../src/lib/aiCost.ts';
 import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
 import { getInvoiceNotes, listOpenInvoices, normalizePortalUrl, portalLogin, type PortalSession } from '../_shared/truPortal.ts';
 import {
@@ -75,6 +76,8 @@ interface Usage {
   model: string;
   input: number;
   output: number;
+  /** AI calls made in this run. */
+  calls: number;
 }
 
 interface ToRead {
@@ -96,6 +99,7 @@ async function readChunk(items: ToRead[], usage: Usage): Promise<Map<string, Rea
     })
     .join('\n\n');
   const answer = await ask(PROMPT, user, 500 + items.length * 450);
+  usage.calls += 1;
   usage.model = answer.model;
   usage.input += answer.input;
   usage.output += answer.output;
@@ -209,6 +213,7 @@ async function writeNote(day: DaySummary, findings: Finding[], usage: Usage): Pr
   const facts = summaryFacts(day, findings);
   try {
     const answer = await ask(NOTE_PROMPT, `FACTS\n${facts}`, 500);
+    usage.calls += 1;
     usage.model = answer.model;
     usage.input += answer.input;
     usage.output += answer.output;
@@ -298,7 +303,7 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     toRead.push({ id: String(i.invoiceKey), invoiceNo: i.invoiceNo, broker: i.broker, notes });
   });
 
-  const usage: Usage = { model: '', input: 0, output: 0 };
+  const usage: Usage = { model: '', input: 0, output: 0, calls: 0 };
   let aiRead = 0;
   let aiProblem: string | null = null;
   const chunks: ToRead[][] = [];
@@ -445,6 +450,7 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
 
   const note = await writeNote(day, openFindings.filter((f) => f.kind !== 'paperwork' || f.severity !== 'low'), usage);
 
+  const cost = usage.model ? costOf(usage) : 0;
   const b = day.buckets;
   await upsertAll(
     admin,
@@ -481,11 +487,27 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
         ai_input: usage.input,
         ai_output: usage.output,
         ai_summary: note,
+        ai_calls: usage.calls,
+        ai_cost: cost,
         ran_at: new Date().toISOString(),
       },
     ],
     'account_id,day'
   );
+  // One row per run, so a second run the same day adds to the cost instead of replacing it.
+  const { error: runError } = await admin.from('client_summary_runs').insert({
+    account_id: account.id,
+    day: today,
+    status: 'ok',
+    model: usage.model || null,
+    calls: usage.calls,
+    notes_read: chosen.filter((_, n) => fetched[n] != null).length,
+    ai_read: aiRead,
+    input_tokens: usage.input,
+    output_tokens: usage.output,
+    cost,
+  });
+  if (runError) console.log('client-daily: run row not saved:', runError.message);
   return { open: open.length, findings: openFindings.length, aiRead, problem: aiProblem };
 }
 

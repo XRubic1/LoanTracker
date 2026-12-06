@@ -1,4 +1,5 @@
 import { getSupabase } from '@/lib/supabase';
+import { totalUsage, type UsageRow, type UsageTotal } from '@/lib/aiCost';
 import type { DailyNote, Flag, FindingKind, Severity } from '@/lib/clientDaily';
 
 /** A client's figures for one day (a row of client_summary_days). */
@@ -32,6 +33,8 @@ export interface DayRow {
   ai_input: number;
   ai_output: number;
   ai_summary: DailyNote | null;
+  ai_calls: number;
+  ai_cost: number | null;
   ran_at: string;
 }
 
@@ -83,6 +86,9 @@ export interface DailySummaryData {
   previous: DayRow[];
   /** Every ok day loaded (about the last 10), newest first: for the trend. */
   history: DayRow[];
+  /** AI used this month (every run) and today. */
+  aiMonth: UsageTotal;
+  aiToday: UsageTotal;
   findings: FindingRow[];
   brokers: BrokerFactRow[];
 }
@@ -91,13 +97,14 @@ const num = (v: unknown) => (v == null ? 0 : Number(v));
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
 
 const DAY_COLUMNS =
-  'account_id, day, account_label, status, error, open_invoices, open_amount, n_0_30, amt_0_30, n_31_60, amt_31_60, n_61_79, amt_61_79, n_80_plus, amt_80_plus, findings_open, findings_high, claims_amount, risk_amount, exposure, reserve, projected_reserve, negative_risk, notes_read, ai_read, ai_model, ai_input, ai_output, ai_summary, ran_at';
+  'account_id, day, account_label, status, error, open_invoices, open_amount, n_0_30, amt_0_30, n_31_60, amt_31_60, n_61_79, amt_61_79, n_80_plus, amt_80_plus, findings_open, findings_high, claims_amount, risk_amount, exposure, reserve, projected_reserve, negative_risk, notes_read, ai_read, ai_model, ai_input, ai_output, ai_summary, ai_calls, ai_cost, ran_at';
 
 function cleanDay(r: Record<string, unknown>): DayRow {
   const out = { ...r } as Record<string, unknown>;
   for (const key of Object.keys(out)) {
-    if (/^(n_|amt_)|_amount$|^(open_invoices|findings_)|exposure|^(notes_read|ai_read|ai_input|ai_output)$/.test(key)) out[key] = num(out[key]);
+    if (/^(n_|amt_)|_amount$|^(open_invoices|findings_)|exposure|^(notes_read|ai_read|ai_input|ai_output|ai_calls)$/.test(key)) out[key] = num(out[key]);
   }
+  out.ai_cost = numOrNull(r.ai_cost);
   out.reserve = numOrNull(r.reserve);
   out.projected_reserve = numOrNull(r.projected_reserve);
   return out as unknown as DayRow;
@@ -124,7 +131,8 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
   const since = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const [clients, days, findings, brokers] = await Promise.all([
+  const monthStart = `${new Date().toISOString().slice(0, 8)}01`;
+  const [clients, days, findings, brokers, runs] = await Promise.all([
     all<Record<string, unknown>>((from, to) =>
       supabase.from('client_summary_clients').select('account_id, account_label, last_day, last_status, last_error, flags').order('account_id').range(from, to)
     ),
@@ -147,7 +155,12 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
         .order('broker_key')
         .range(from, to)
     ),
+    all<Record<string, unknown>>((from, to) =>
+      supabase.from('client_summary_runs').select('day, model, calls, input_tokens, output_tokens, cost').gte('day', monthStart).order('id').range(from, to)
+    ),
   ]);
+  const usageRows = runs.map((r) => ({ day: String(r.day), row: { model: (r.model as string | null) ?? null, calls: num(r.calls), input: num(r.input_tokens), output: num(r.output_tokens), cost: numOrNull(r.cost) } as UsageRow }));
+  const newestDay = usageRows.reduce((m, r) => (r.day > m ? r.day : m), '');
   // Newest ok day of each client, and the ok day before it.
   const latest = new Map<number, DayRow>();
   const previous = new Map<number, DayRow>();
@@ -164,6 +177,8 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
     latest: [...latest.values()],
     previous: [...previous.values()],
     history,
+    aiMonth: totalUsage(usageRows.map((r) => r.row)),
+    aiToday: totalUsage(usageRows.filter((r) => r.day === newestDay).map((r) => r.row)),
     findings: findings.map((f) => ({
       ...(f as unknown as FindingRow),
       est_amount: numOrNull(f.est_amount),
