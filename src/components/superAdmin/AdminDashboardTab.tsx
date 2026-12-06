@@ -30,17 +30,35 @@ function RiskDot({ level }: { level: RiskLevel }) {
   );
 }
 
-function Panel({ icon, title, right, children }: { icon: AdminIconName; title: string; right?: React.ReactNode; children: React.ReactNode }) {
+function Panel({
+  icon,
+  title,
+  right,
+  children,
+  fill,
+  flush,
+  className = '',
+}: {
+  icon: AdminIconName;
+  title: string;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+  /** Stretch to the height the grid gives it; the body scrolls. */
+  fill?: boolean;
+  /** No padding around the body (tables). */
+  flush?: boolean;
+  className?: string;
+}) {
   return (
-    <section className="panel-surface min-w-0">
-      <div className="flex items-center justify-between gap-2 px-4 py-[11px] border-b border-border">
+    <section className={`panel-surface min-w-0 ${fill ? 'flex flex-col min-h-0 h-full' : ''} ${className}`}>
+      <div className="flex items-center justify-between gap-2 px-4 py-[11px] border-b border-border shrink-0">
         <span className="flex items-center gap-2 text-[11px] font-medium text-ink uppercase tracking-[0.04em]">
           <AdminIcon name={icon} className="w-4 h-4 text-muted" />
           {title}
         </span>
         {right}
       </div>
-      <div className="p-3.5">{children}</div>
+      <div className={`${flush ? '' : 'p-3.5'} ${fill ? 'flex-1 min-h-0 overflow-auto admin-table-scroll' : ''}`}>{children}</div>
     </section>
   );
 }
@@ -129,7 +147,7 @@ function SalesChart({ months, currentMonth }: { months: { month: string; sales: 
                 <span className="tabular-nums text-ink">{short(m.sales)}</span>
               </div>
               <div className="mt-1 h-2 bg-[var(--color-border-subtle)]">
-                <div className={`h-full ${partial ? 'bg-ink/45' : 'bg-ink'}`} style={{ width: `${Math.max(1, (m.sales / max) * 100)}%` }} />
+                <div className="h-full bg-ink" style={{ width: `${Math.max(1, (m.sales / max) * 100)}%`, opacity: partial ? 0.45 : 1 }} />
               </div>
             </div>
           );
@@ -143,22 +161,22 @@ function AgingBlock({ aging, onOpen }: { aging: NonNullable<ReturnType<typeof bu
   const total = Math.max(1, aging.current + aging.over45);
   const mid = Math.max(0, aging.over45 - aging.over60);
   const parts = [
-    { label: '0–45 days', amount: aging.current, shade: 'bg-ink/25' },
-    { label: '46–60', amount: mid, shade: 'bg-ink/55' },
-    { label: '60+', amount: aging.over60, shade: 'bg-ink' },
+    { label: '0–45 days', amount: aging.current, opacity: 0.25 },
+    { label: '46–60', amount: mid, opacity: 0.55 },
+    { label: '60+', amount: aging.over60, opacity: 1 },
   ];
   return (
     <div>
       <div className="flex h-3 w-full">
         {parts.map((p) => (
-          <div key={p.label} className={p.shade} style={{ width: `${(p.amount / total) * 100}%` }} title={`${p.label}: ${money(p.amount)}`} />
+          <div key={p.label} className="bg-ink" style={{ width: `${(p.amount / total) * 100}%`, opacity: p.opacity }} title={`${p.label}: ${money(p.amount)}`} />
         ))}
       </div>
       <div className="grid grid-cols-3 gap-3 mt-3">
         {parts.map((p) => (
           <div key={p.label}>
             <div className="flex items-center gap-1.5 text-[10px] text-label uppercase tracking-[0.05em]">
-              <span className={`w-2 h-2 ${p.shade}`} />
+              <span className="w-2 h-2 bg-ink" style={{ opacity: p.opacity }} />
               {p.label}
             </div>
             <div className="text-lg font-medium text-ink tabular-nums leading-tight">{short(p.amount)}</div>
@@ -293,20 +311,22 @@ export function AdminDashboardTab() {
       {error && <div className="text-xs text-red">{error}</div>}
 
       {/* Key figures */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <Kpi icon="alert" label="At risk" value={String(dash.totals.atRisk)} sub={`${dash.totals.mediumRisk} watch · ${dash.totals.clients} clients`} onClick={() => { setShowAll(false); setQuery(''); document.getElementById('admin-risk')?.scrollIntoView({ behavior: 'smooth' }); }} />
         <Kpi icon="bank" label="A/R" value={dash.ar.clients ? short(dash.ar.balance) : '—'} sub={dash.ar.clients ? `${short(dash.ar.salesThisMonth)} sales this month` : 'No portal data'} />
         <Kpi icon="coins" label="Loans" value={short(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.overdue.count} late`} />
         <Kpi icon="wallet" label="Reserves" value={short(dash.reserves.remaining)} sub={`${dash.ar.negativeReserves.length} negative · ${dash.reserves.overdue.count} late`} />
         <Kpi icon="fuel" label="Fuel owed" value={short(dash.fuel.owed)} sub={`${dash.fuel.pastDue.count} past due`} />
         <Kpi icon="trend" label="In, 30 days" value={short(dash.payments.last30)} sub={growth == null ? undefined : `${growth >= 0 ? '+' : ''}${Math.round(growth * 100)}% vs before`} />
-        <Kpi icon="check" label="On time" value={pct(dash.payments.onTimeLoanRate)} sub="open loans" />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-5">
+      {/* Clients (wide) next to Sales and top A/R, one fixed height */}
+      <div className="grid gap-4 lg:grid-cols-12 lg:h-[500px]">
         {/* Clients: risk and details in one table */}
-        <div id="admin-risk" className="lg:col-span-3">
+        <div id="admin-risk" className="lg:col-span-8 min-h-0">
           <Panel
+            fill
+            flush
             icon="users"
             title="Clients"
             right={
@@ -323,11 +343,11 @@ export function AdminDashboardTab() {
             }
           >
             {list.length === 0 ? (
-              <div className="flex items-center gap-2 text-sm text-muted py-6 justify-center">
+              <div className="flex items-center gap-2 text-sm text-muted py-10 justify-center">
                 <AdminIcon name="check" /> Nothing to show
               </div>
             ) : (
-              <div className="overflow-auto max-h-[460px] -mx-3.5 -my-3.5">
+              <div>
                 <table className="w-full text-sm">
                   <thead className="sticky top-0 bg-surface text-[10px] uppercase tracking-[0.05em] text-label">
                     <tr>
@@ -376,83 +396,67 @@ export function AdminDashboardTab() {
           </Panel>
         </div>
 
-        {/* Sales and how clients pay */}
-        <div className="lg:col-span-2 flex flex-col gap-4">
+        <div className="lg:col-span-4 flex flex-col gap-4 min-h-0">
           <Panel icon="trend" title="Sales">
             {dash.ar.salesByMonth.length === 0 ? (
-              <div className="text-sm text-muted py-8 text-center">No portal data yet</div>
+              <div className="text-sm text-muted py-6 text-center">No portal data yet</div>
             ) : (
               <SalesChart months={dash.ar.salesByMonth} currentMonth={todayLocal().slice(0, 7)} />
             )}
           </Panel>
-          <Panel icon="clock" title="A/R aging">
-            {dash.ar.aging == null ? (
-              <div className="text-sm text-muted py-4 text-center">Fills in after the next daily check</div>
-            ) : (
-              <AgingBlock aging={dash.ar.aging} onOpen={setOpen} />
-            )}
-          </Panel>
+          <div className="flex-1 min-h-0">
+            <Panel fill icon="bank" title="Biggest A/R">
+              {dash.ar.top.length === 0 ? (
+                <div className="text-sm text-muted py-4 text-center">No portal data yet</div>
+              ) : (
+                <div className="space-y-2.5">
+                  {dash.ar.top.map((t) => (
+                    <button key={t.key} type="button" onClick={() => setOpen(t.key)} className="block w-full text-left">
+                      <Meter label={t.name} value={short(t.balance)} share={t.balance / Math.max(1, dash.ar.top[0].balance)} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Panel>
+          </div>
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-1">
-        <Panel icon="bank" title="A/R & sales">
-          {dash.ar.clients === 0 ? (
-            <div className="text-sm text-muted py-4 text-center">No portal data yet</div>
+      {/* Money panels: all the same size */}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <Panel icon="clock" title="A/R aging">
+          {dash.ar.aging == null ? (
+            <div className="text-sm text-muted py-6 text-center">Fills in after the next daily check</div>
           ) : (
-            <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-                <Stat label="A/R" value={money(dash.ar.balance)} sub={dash.ar.change30 == null ? undefined : `${dash.ar.change30 >= 0 ? '+' : '-'}${short(Math.abs(dash.ar.change30))} / 30d`} />
-                <Stat label="Sales, this month" value={money(dash.ar.salesThisMonth)} />
-                <Stat label="Sales, last month" value={money(dash.ar.salesLastMonth)} />
-                <Stat label="Limit alerts" value={String(dash.ar.nearLimit + dash.ar.overLimit)} sub={dash.ar.salesDrops ? `${dash.ar.salesDrops} sales drops` : undefined} />
-              </div>
-              <div className="space-y-2">
-                {dash.ar.top.map((t) => (
-                  <button key={t.key} type="button" onClick={() => setOpen(t.key)} className="block w-full text-left">
-                    <Meter label={t.name} value={short(t.balance)} sub={t.sales != null ? `${short(t.sales)} sales` : undefined} share={t.balance / Math.max(1, dash.ar.top[0].balance)} />
-                  </button>
-                ))}
-              </div>
-            </>
+            <AgingBlock aging={dash.ar.aging} onOpen={setOpen} />
           )}
         </Panel>
-      </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Panel icon="wallet" title="Reserves">
           <div className="grid grid-cols-2 gap-3">
-            <Stat label="Left to deduct" value={money(dash.reserves.remaining)} sub={`${dash.reserves.open} open`} />
-            <Stat label="Late" value={String(dash.reserves.overdue.count)} sub={dash.reserves.overdue.count ? money(dash.reserves.overdue.amount) : undefined} />
+            <Stat label="Left to deduct" value={money(dash.reserves.remaining)} sub={`${dash.reserves.open} open · ${dash.reserves.overdue.count} late`} />
+            <Stat label="Negative" value={String(dash.ar.negativeReserves.length)} sub={dash.ar.negativeReserves.length ? `-${money(Math.abs(dash.ar.negativeReserves.reduce((t, n) => t + n.amount, 0)))}` : undefined} />
           </div>
-          <div className="mt-3 pt-3 border-t border-border">
-            <div className="flex items-baseline justify-between text-[10px] text-label uppercase tracking-[0.05em] mb-1.5">
-              <span>Negative</span>
-              <span className="tabular-nums text-ink">{dash.ar.negativeReserves.length}</span>
-            </div>
-            {dash.ar.negativeReserves.length === 0 ? (
-              <div className="text-xs text-muted">None</div>
-            ) : (
-              <ul className="space-y-1 max-h-40 overflow-auto">
-                {dash.ar.negativeReserves.map((n) => (
-                  <li key={n.key}>
-                    <button type="button" onClick={() => setOpen(n.key)} className="w-full flex items-center justify-between gap-2 text-sm hover:bg-[var(--color-row-hover)] px-1">
-                      <span className="truncate text-ink">{n.name}</span>
-                      <span className="tabular-nums text-ink shrink-0">-{money(Math.abs(n.amount))}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          {dash.ar.negativeReserves.length > 0 && (
+            <ul className="mt-3 pt-3 border-t border-border space-y-1 max-h-32 overflow-auto admin-table-scroll">
+              {dash.ar.negativeReserves.map((n) => (
+                <li key={n.key}>
+                  <button type="button" onClick={() => setOpen(n.key)} className="w-full flex items-center justify-between gap-2 text-sm hover:bg-[var(--color-row-hover)] px-1">
+                    <span className="truncate text-ink">{n.name}</span>
+                    <span className="tabular-nums text-ink shrink-0">-{money(Math.abs(n.amount))}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </Panel>
 
         <Panel icon="coins" title="Loans">
-          <div className="grid grid-cols-2 gap-3 mb-3">
+          <div className="grid grid-cols-2 gap-3">
             <Stat label="Owed" value={money(dash.loans.outstanding)} sub={`${dash.loans.open} open · ${dash.loans.closed} closed`} />
             <Stat label="Late" value={String(dash.loans.overdue.count)} sub={dash.loans.overdue.count ? `${money(dash.loans.overdue.amount)} · up to ${dash.loans.worstLoanWeeks}w` : undefined} />
           </div>
-          <div className="space-y-2">
+          <div className="mt-3 pt-3 border-t border-border space-y-2">
             {dash.payments.byProvider.slice(0, 4).map((p) => (
               <Meter key={p.name} label={p.name} value={short(p.outstanding)} sub={String(p.count)} share={p.outstanding / totalProviders} />
             ))}
@@ -466,9 +470,6 @@ export function AdminDashboardTab() {
             <Stat label="Paid, 30 days" value={money(dash.fuel.collected30)} />
             <Stat label="Not received" value={String(dash.fuel.notReceived.count)} sub={dash.fuel.notReceived.count ? money(dash.fuel.notReceived.amount) : undefined} />
           </div>
-          {data.dues.length === 0 && data.payments.length === 0 && (
-            <div className="mt-3 text-[10px] text-muted">No fuel rows visible yet.</div>
-          )}
         </Panel>
 
         <Panel icon="shield" title="Insurance">
@@ -479,17 +480,15 @@ export function AdminDashboardTab() {
             <Stat label="New clients" value={String(dash.totals.newClients)} />
           </div>
         </Panel>
-      </div>
 
-      {dash.companies.length > 1 && (
         <Panel icon="building" title="Teams">
-          <div className="grid gap-x-8 gap-y-3 md:grid-cols-2">
-            {dash.companies.slice(0, 10).map((c) => (
+          <div className="space-y-2.5">
+            {dash.companies.slice(0, 5).map((c) => (
               <Meter key={c.id ?? 'x'} label={c.name} value={short(c.exposure)} sub={c.atRisk ? `${c.atRisk} at risk` : `${c.clients}`} share={c.exposure / exposureMax} />
             ))}
           </div>
         </Panel>
-      )}
+      </div>
 
       {opened && (
         <AdminClientProfile
