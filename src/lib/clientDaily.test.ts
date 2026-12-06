@@ -406,3 +406,29 @@ describe('the daily summary lines', () => {
     expect(plainBullets(day).map((b) => b.text)).toEqual(['1 invoice past 80 days, $1,000', 'Reserve could go negative: -$400']);
   });
 });
+
+describe('a later will-pay note settles an earlier claim', () => {
+  const notes: NoteRow[] = [
+    { date: '2026-11-06', note: 'Tipped pallets so the shipment will need to be cleared of a claim before we can release payment', response: '' },
+    { date: '2026-11-30', note: 'TriumphPay: debtor will pay 12/04/2026', response: 'Default | W/P 12/04/2026' },
+  ];
+  const raw = (payDate: string) => ({
+    issues: [{ kind: 'claim', amount: null, text: 'Claim on hold', quote: 'cleared of a claim before we can release payment' }],
+    payment: { info: true, payDate, quote: 'debtor will pay 12/04/2026' },
+  });
+  it('drops the claim when the will-pay note is newer, and says no payment info is missing', () => {
+    const r = groundReading(raw('2026-12-04'), notes);
+    expect(r.issues[0].date).toBe('2026-11-06');
+    expect(r.payment.noteDate).toBe('2026-11-30');
+    expect(evaluateInvoice(inv(67), r, TODAY).map((f) => f.kind)).not.toContain('claim');
+  });
+  it('keeps the claim when it was written after the will-pay note', () => {
+    const later: NoteRow[] = [{ date: '2026-11-01', note: 'TriumphPay: debtor will pay 12/04/2026', response: '' }, { date: '2026-11-20', note: 'Now a claim before we can release payment was raised', response: '' }];
+    const r = groundReading({ issues: [{ kind: 'claim', amount: null, text: 'x', quote: 'a claim before we can release payment' }], payment: { info: true, payDate: '2026-12-04', quote: 'debtor will pay 12/04/2026' } }, later);
+    expect(evaluateInvoice(inv(67), r, TODAY).map((f) => f.kind)).toContain('claim');
+  });
+  it('never settles a chargeback that already happened', () => {
+    const r = groundReading({ issues: [{ kind: 'chargeback', amount: null, text: 'x', quote: 'cleared of a claim before we can release payment' }], payment: { info: true, payDate: '2026-12-04', quote: 'debtor will pay 12/04/2026' } }, notes);
+    expect(evaluateInvoice(inv(67), r, TODAY).map((f) => f.kind)).toContain('chargeback');
+  });
+});

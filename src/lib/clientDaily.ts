@@ -117,10 +117,14 @@ export interface ReadIssue {
   amount: number | null;
   text: string;
   quote: string;
+  /** Date of the note the quote is from (set when reading; older saved readings have none). */
+  date?: string | null;
 }
 
 /** What the AI took from one invoice's notes, after groundReading() has checked it. */
 export interface Reading {
+  /** Which version of the reading rules made this: an older one is read again. */
+  v?: number;
   /** The invoice has no notes at all. */
   noNotes: boolean;
   issues: ReadIssue[];
@@ -129,11 +133,15 @@ export interface Reading {
   responses: string[];
   contactQuote: string;
   /** The notes give payment information (a pay date, a remittance, a payment promised or sent). */
-  payment: { info: boolean; date: string | null; quote: string };
+  payment: { info: boolean; date: string | null; quote: string; /** Date of the note that says it. */ noteDate?: string | null };
   summary: string;
 }
 
+/** Bump when the reading rules change so saved readings are made again. */
+export const READING_VERSION = 2;
+
 export const emptyReading = (noNotes: boolean): Reading => ({
+  v: READING_VERSION,
   noNotes,
   issues: [],
   contacts: [],
@@ -152,6 +160,13 @@ export const normalizeText = (text: string): string =>
     .replace(/[^a-z0-9$.,% ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+/** The date of the newest note that contains the quote (null when none is dated). */
+export function dateOfQuote(quote: string, notes: NoteRow[]): string | null {
+  const q = normalizeText(quote);
+  const dates = notes.filter((n) => n.date && normalizeText(`${n.note} ${n.response}`).includes(q)).map((n) => n.date as string);
+  return dates.length ? dates.sort()[dates.length - 1] : null;
+}
 
 /** All the words of an invoice's notes as one string to check quotes against. */
 export const notesText = (notes: NoteRow[]): string => normalizeText(notes.map((n) => `${n.note} ${n.response}`).join(' '));
@@ -200,7 +215,7 @@ export function groundReading(raw: unknown, notes: NoteRow[]): Reading {
     if (kind === 'chargeback_risk' && !RISK_WORDS.test(quote)) continue;
     const said = row.amount == null || row.amount === '' ? null : Number(row.amount);
     const backed = said != null && Number.isFinite(said) && said > 0 && moneyIn(quote).some((n) => Math.abs(n - said) < 0.005);
-    const issue: ReadIssue = { kind, amount: backed ? cents(said as number) : null, text: short(row.text, 240), quote };
+    const issue: ReadIssue = { kind, amount: backed ? cents(said as number) : null, text: short(row.text, 240), quote, date: dateOfQuote(quote, notes) };
     // One issue per kind: keep the one with an amount, then the first.
     const at = out.issues.findIndex((i) => i.kind === kind);
     if (at === -1) out.issues.push(issue);
@@ -218,7 +233,7 @@ export function groundReading(raw: unknown, notes: NoteRow[]): Reading {
   const pay = asRecord(data.payment);
   const payQuote = short(pay.quote, 300);
   if (pay.info === true && quoteIsInNotes(payQuote, text)) {
-    out.payment = { info: true, date: isIsoDay(pay.payDate) ? pay.payDate : null, quote: payQuote };
+    out.payment = { info: true, date: isIsoDay(pay.payDate) ? pay.payDate : null, quote: payQuote, noteDate: dateOfQuote(payQuote, notes) };
   }
   out.summary = short(data.summary, 300);
   return out;
@@ -257,7 +272,10 @@ export function evaluateInvoice(inv: OpenInvoiceRow, reading: Reading | null, to
   const base = { invoiceKey: inv.invoiceKey, invoiceNo: inv.invoiceNo, broker: inv.broker, balance: inv.balance, days: inv.days };
   const out: Finding[] = [];
 
+  // A later note that says the debtor will pay (W/P, a pay date, a payment sent) settles an earlier claim, dispute or paperwork note.
+  const settledOn = reading?.payment.info ? reading.payment.noteDate : null;
   for (const issue of reading?.issues ?? []) {
+    if (settledOn && issue.date && settledOn >= issue.date && ['claim', 'chargeback_risk', 'paperwork'].includes(issue.kind)) continue;
     const money = issue.kind === 'claim' || issue.kind === 'chargeback' || issue.kind === 'chargeback_risk';
     const amount = money ? (issue.amount ?? inv.balance) : null;
     const severity: Severity =

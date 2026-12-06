@@ -28,6 +28,7 @@ import {
   MAX_READ,
   MIN_READ_DAYS,
   notesFingerprint,
+  READING_VERSION,
   rollupBrokers,
   rollupClient,
   summarizeDay,
@@ -64,6 +65,7 @@ For each invoice answer {"id": "<id given>", "issues": [...], "contacts": [...],
 - contacts: the dates (YYYY-MM-DD, the date of the note) of notes that say the factoring company tried to reach the CARRIER (a call, email, text, voicemail, message to the carrier or driver). Not the broker.
 - responses: the dates of notes that say the CARRIER answered or replied.
 - contactQuote: exact words from a note that show the carrier contact, or "".
+- Short forms in the notes: PS = payment status, W/P = will pay, TP = third party, PPW = paperwork, POD = proof of delivery, BOL = bill of lading, A/E = account executive.
 - payment: info is true only when the notes give payment information: a pay date, a payment sent, a remittance or check number, or the broker's promise to pay on a date. payDate is that date as YYYY-MM-DD or null; quote is the exact words. Otherwise info false.
 - summary: one short sentence of where the invoice stands now.
 Never guess and never invent a date, amount or quote. If a notes list gives none of this, answer empty lists.
@@ -288,7 +290,7 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     }
     const hash = notesFingerprint(notes);
     hashes.set(i.invoiceKey, hash);
-    if (oldReading && old?.notes_hash === hash) {
+    if (oldReading && oldReading.v === READING_VERSION && old?.notes_hash === hash) {
       checked.add(i.invoiceKey); // same notes as last time: the earlier reading still holds
       return;
     }
