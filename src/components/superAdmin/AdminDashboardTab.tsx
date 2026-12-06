@@ -140,14 +140,22 @@ function SalesChart({ months, currentMonth }: { months: { month: string; sales: 
 }
 
 /** The client profile for another team's client: portal calls are made on that team's behalf while it is open. */
-function AdminClientProfile({ ownerId, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
-  // Set while rendering so it is in place before the profile starts loading.
+function AdminClientProfile({ ownerId, onClose, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
+  // Set while rendering so it is in place before the profile starts loading. It is cleared when the profile is
+  // closed (not in an effect cleanup, which React runs early in development and would drop it mid-load).
   useState(() => {
     setAnalysisOwner(ownerId);
     return null;
   });
-  useEffect(() => () => setAnalysisOwner(null), []);
-  return <ClientProfile {...props} />;
+  return (
+    <ClientProfile
+      {...props}
+      onClose={() => {
+        setAnalysisOwner(null);
+        onClose();
+      }}
+    />
+  );
 }
 
 /**
@@ -177,6 +185,8 @@ export function AdminDashboardTab() {
 
   useEffect(() => {
     void load();
+    // Never leave another team selected for Client Analysis when leaving this page.
+    return () => setAnalysisOwner(null);
   }, [load]);
 
   const dash = useMemo(() => {
