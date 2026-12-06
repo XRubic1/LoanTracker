@@ -26,7 +26,29 @@ const KIND_COLOR: Record<FindingKind, string> = {
 };
 const LEVEL_COLOR: Record<Severity, string> = { high: 'text-red', medium: 'text-amber', low: 'text-muted' };
 
-const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
+
+/** $1.64M, $212k, $9,800: short enough for a card. */
+const compact = (n: number) => {
+  const a = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(2)}M`;
+  if (a >= 1e5) return `${sign}$${Math.round(a / 1e3)}k`;
+  return money(n);
+};
+
+/** Ways to look at the findings from a tile: claims, what may close, paperwork, calls to make. */
+type Focus = 'claims' | 'risk' | 'paperwork' | 'ae';
+const FOCUS: Record<Focus, { label: string; icon: SummaryIconName; tone: string; test: (f: FindingRow) => boolean }> = {
+  claims: { label: 'Claims', icon: 'claim', tone: 'text-red', test: (f) => f.kind === 'claim' || f.kind === 'chargeback' },
+  risk: { label: 'May close', icon: 'chargeback', tone: 'text-red', test: (f) => f.kind === 'chargeback_risk' || f.kind === 'broker_risk' || (f.kind === 'no_payment' && f.days >= 80) },
+  paperwork: { label: 'Paperwork', icon: 'paper', tone: 'text-muted2', test: (f) => f.kind === 'paperwork' },
+  ae: { label: 'A/E', icon: 'phone', tone: 'text-accent', test: (f) => f.kind === 'ae_assist' },
+};
+
+/** True when the search words are in the client, broker, invoice number or the notes. */
+const matches = (q: string, client: string, f?: FindingRow) =>
+  !q || client.toLowerCase().includes(q) || (!!f && `${f.broker} ${f.invoice_no} ${f.text} ${f.quote}`.toLowerCase().includes(q));
 const short = (iso: string | null) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}` : '—');
 
 /** Black-and-white priority mark: filled = high, half = medium, empty = low. */
@@ -40,23 +62,36 @@ function Dot({ level }: { level: Severity }) {
   );
 }
 
-function Tile({ icon, value, label, tone }: { icon: SummaryIconName; value: string; label: string; tone: string }) {
-  return (
-    <div className="panel-surface flex items-center gap-3 px-4 py-3" title={label}>
-      <SummaryIcon name={icon} className={`h-6 w-6 ${tone}`} />
-      <div className={`text-2xl font-semibold tabular-nums ${tone}`}>{value}</div>
-    </div>
+function Tile({ icon, value, sub, label, tone, active, onClick }: { icon: SummaryIconName; value: string; sub?: string; label: string; tone: string; active?: boolean; onClick?: () => void }) {
+  const body = (
+    <>
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium uppercase tracking-wide text-muted">{label}</span>
+        <SummaryIcon name={icon} className={`h-4 w-4 ${tone}`} />
+      </div>
+      <div className="mt-2 text-2xl font-semibold tabular-nums text-ink">{value}</div>
+      <div className="mt-0.5 h-4 truncate text-xs text-muted">{sub ?? ''}</div>
+    </>
+  );
+  const cls = `panel-surface block w-full px-4 py-3 text-left ${active ? 'ring-1 ring-ink' : ''}`;
+  return onClick ? (
+    <button type="button" onClick={onClick} className={`${cls} hover:bg-surface`}>
+      {body}
+    </button>
+  ) : (
+    <div className={cls}>{body}</div>
   );
 }
 
-const SEGMENT = ['bg-green/70', 'bg-accent/70', 'bg-amber', 'bg-red'];
+// Solid colours: the theme colours cannot take a transparency suffix, which made the first two segments invisible.
+const SEGMENT = ['bg-green opacity-60', 'bg-accent opacity-70', 'bg-amber', 'bg-red'];
 
 function AgingBar({ day, tall }: { day: DayRow; tall?: boolean }) {
   const parts = [day.amt_0_30, day.amt_31_60, day.amt_61_79, day.amt_80_plus];
   const total = parts.reduce((s, n) => s + n, 0);
   const title = BUCKETS.map((b, i) => `${b.label}: ${money(parts[i])}`).join('   ');
   return (
-    <div className={`flex w-full overflow-hidden bg-ink/5 ${tall ? 'h-5' : 'h-3'}`} title={title} aria-hidden="true">
+    <div className={`flex w-full overflow-hidden bg-ink/5 ${tall ? 'h-3' : 'h-1.5'}`} title={title} aria-hidden="true">
       {total > 0 && parts.map((n, i) => <div key={i} className={SEGMENT[i]} style={{ width: `${(n / total) * 100}%` }} />)}
     </div>
   );
@@ -65,8 +100,8 @@ function AgingBar({ day, tall }: { day: DayRow; tall?: boolean }) {
 /** Icon + count, e.g. a document and 3. */
 function Chip({ kind, count }: { kind: FindingKind; count: number }) {
   return (
-    <span className={`inline-flex items-center gap-1 text-sm font-medium tabular-nums ${KIND_COLOR[kind]}`} title={KIND_LABEL[kind]}>
-      <SummaryIcon name={KIND_ICON[kind]} className="h-4 w-4" />
+    <span className="inline-flex items-center gap-1 text-xs tabular-nums text-ink" title={KIND_LABEL[kind]}>
+      <SummaryIcon name={KIND_ICON[kind]} className="h-3.5 w-3.5 text-muted2" />
       {count}
     </span>
   );
@@ -76,17 +111,18 @@ const CHIP_ORDER: FindingKind[] = ['claim', 'chargeback', 'chargeback_risk', 'br
 const MONEY_KINDS: FindingKind[] = ['claim', 'chargeback', 'chargeback_risk', 'broker_risk'];
 
 type Status = 'red' | 'amber' | 'green';
-const STATUS_EDGE: Record<Status, string> = { red: 'border-l-red', amber: 'border-l-amber', green: 'border-l-green' };
 const STATUS_ICON: Record<Status, { icon: SummaryIconName; tone: string; label: string }> = {
-  red: { icon: 'alert', tone: 'text-red', label: 'Needs action' },
-  amber: { icon: 'clock', tone: 'text-amber', label: 'Watch' },
+  red: { icon: 'alert', tone: 'text-red', label: 'At risk' },
+  amber: { icon: 'clock', tone: 'text-amber', label: 'Follow up' },
   green: { icon: 'check', tone: 'text-green', label: 'Clear' },
 };
 
-/** Red: something urgent or the reserve could go negative. Amber: something to follow up. Green: nothing open. */
+/** Red: money is at risk. Amber: something to follow up. Green: nothing open. */
 function statusOf(day: DayRow, findings: FindingRow[]): Status {
-  if (day.negative_risk || findings.some((f) => f.severity === 'high')) return 'red';
-  return findings.some((f) => f.severity === 'medium' || f.kind === 'ae_assist') ? 'amber' : 'green';
+  // Red is for money that is lost or about to be: a claim, a chargeback, a broker that may not pay, 80+ days, a negative reserve.
+  const lost = findings.some((f) => ['claim', 'chargeback', 'broker_risk'].includes(f.kind) || (f.kind === 'no_payment' && f.days >= 80));
+  if (day.negative_risk || lost) return 'red';
+  return findings.length > 0 ? 'amber' : 'green';
 }
 
 const countKinds = (findings: FindingRow[]) => {
@@ -102,7 +138,9 @@ const stakeOf = (findings: FindingRow[]) =>
 /** One kind at one broker: icon, broker, how many invoices, dollars, age, and what the notes say. */
 function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
   const numbers = g.items.map((i) => i.invoice_no).filter(Boolean);
-  const said = [...new Map(g.items.filter((i) => i.quote || i.text).map((i) => [(i.quote || i.text).toLowerCase(), i])).values()].slice(0, 2);
+  // Only notes that tell you something: what a claim or problem is. Overdue and age lines are already shown as numbers.
+  const showQuote = ['claim', 'chargeback', 'chargeback_risk', 'broker_risk', 'paperwork'].includes(g.kind);
+  const said = showQuote || g.kind === 'ae_assist' ? [...new Map(g.items.filter((i) => i.quote || i.text).map((i) => [(i.quote || i.text).toLowerCase(), i])).values()].slice(0, 2) : [];
   return (
     <li className="flex items-start gap-3 px-4 py-2">
       <span className="mt-0.5">
@@ -121,40 +159,70 @@ function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
         {said.map((i) => (
           <p key={i.invoice_key} className="mt-0.5 text-xs leading-snug text-muted">
             {i.text}
-            {i.quote ? <span className="italic"> “{i.quote}”</span> : null}
+            {showQuote && i.quote ? <span className="italic"> “{i.quote}”</span> : null}
           </p>
         ))}
       </div>
-      {g.amount != null && <span className={`shrink-0 text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(g.amount)}</span>}
+      {g.amount != null && (
+        <span className="shrink-0 text-right">
+          <span className={`block text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(g.amount)}</span>
+          {(g.kind === 'claim' || g.kind === 'chargeback') && (
+            <span className="block text-xs tabular-nums text-muted" title="What is still unpaid on these invoices">
+              of {money(g.items.reduce((s, i) => s + i.balance, 0))} open
+            </span>
+          )}
+        </span>
+      )}
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{g.days}d</span>
     </li>
   );
 }
 
 /** A client in the grid: status edge, aging bar, icon counts and the money. */
+function StatusDot() {
+  return (
+    <svg viewBox="0 0 8 8" className="h-2 w-2 shrink-0" aria-hidden="true">
+      <circle cx="4" cy="4" r="4" fill="currentColor" />
+    </svg>
+  );
+}
+
 function ClientCard({ day, findings, onOpen }: { day: DayRow; findings: FindingRow[]; onOpen: () => void }) {
   const status = statusOf(day, findings);
   const counts = countKinds(findings);
   const stake = stakeOf(findings);
   const s = STATUS_ICON[status];
   return (
-    <button type="button" onClick={onOpen} className={`panel-surface flex flex-col gap-3 border-l-4 px-4 py-3 text-left transition-colors hover:bg-surface ${STATUS_EDGE[status]}`}>
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{day.account_label}</span>
-        {day.negative_risk && <SummaryIcon name="down" className="h-4 w-4 text-red" />}
-        <SummaryIcon name={s.icon} className={`h-4 w-4 ${s.tone}`} />
+    <button type="button" onClick={onOpen} className="panel-surface flex flex-col gap-4 p-4 text-left transition-colors hover:bg-surface">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold text-ink">{day.account_label}</div>
+          <div className="mt-0.5 text-xs text-muted">{day.open_invoices} open</div>
+        </div>
+        <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${s.tone}`} title={s.label}>
+          <StatusDot />
+          {s.label}
+        </span>
+      </div>
+      <div className="flex items-end justify-between gap-3">
+        <div className="text-xl font-semibold tabular-nums text-ink">{compact(day.open_amount)}</div>
+        {stake > 0 && (
+          <div className="text-right">
+            <div className="text-sm font-semibold tabular-nums text-red">{compact(stake)}</div>
+            <div className="text-xs text-muted">at risk</div>
+          </div>
+        )}
       </div>
       <AgingBar day={day} />
-      <div className="flex min-h-[1.25rem] flex-wrap items-center gap-x-3 gap-y-1">
-        {CHIP_ORDER.filter((k) => counts[k]).map((k) => (
-          <Chip key={k} kind={k} count={counts[k] as number} />
+      <div className="flex min-h-[1rem] flex-wrap items-center gap-x-4 gap-y-1">
+        {CHIP_ORDER.filter((x) => counts[x]).map((x) => (
+          <Chip key={x} kind={x} count={counts[x] as number} />
         ))}
-      </div>
-      <div className="flex items-end justify-between">
-        <span className="text-sm tabular-nums text-muted" title="Open">
-          {money(day.open_amount)}
-        </span>
-        {stake > 0 && <span className="text-sm font-semibold tabular-nums text-red">{money(stake)}</span>}
+        {day.negative_risk && (
+          <span className="inline-flex items-center gap-1 text-xs text-red" title="Reserve could go negative">
+            <SummaryIcon name="down" className="h-3.5 w-3.5" />
+          </span>
+        )}
       </div>
     </button>
   );
@@ -162,8 +230,17 @@ function ClientCard({ day, findings, onOpen }: { day: DayRow; findings: FindingR
 
 const k = (n: number) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-/** Everything about one client: the AI's lines, the numbers, aging, a trend, the AI used, and every finding with its notes. */
+/** Claims, what may close, paperwork and calls: how many invoices, the dollars, and what is still unpaid on those invoices. */
+function figuresOf(findings: FindingRow[], focus: Focus) {
+  const rows = findings.filter(FOCUS[focus].test);
+  const invoices = new Map(rows.map((r) => [r.invoice_key, r.balance]));
+  const amount = groupFindings(rows).reduce((s, g) => s + (g.amount ?? 0), 0);
+  return { invoices: invoices.size, amount, open: [...invoices.values()].reduce((s, n) => s + n, 0) };
+}
+
+/** Everything about one client: the AI's lines, the numbers, aging, a trend, and every finding with its notes. */
 function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; findings: FindingRow[]; history: DayRow[]; facts: { who: string; text: string }[]; onBack: () => void }) {
+  const [only, setOnly] = useState<Focus | null>(null);
   const status = statusOf(day, findings);
   const s = STATUS_ICON[status];
   const bullets = day.ai_summary?.bullets ?? [];
@@ -175,14 +252,31 @@ function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; 
     { label: BUCKETS[2].label, n: day.n_61_79, amount: day.amt_61_79 },
     { label: BUCKETS[3].label, n: day.n_80_plus, amount: day.amt_80_plus },
   ];
-  const groups = groupFindings(findings);
+  const shownFindings = only ? findings.filter(FOCUS[only].test) : findings;
+  const groups = groupFindings(shownFindings);
+  const claims = figuresOf(findings, 'claims');
+  const risk = figuresOf(findings, 'risk');
+  const paper = figuresOf(findings, 'paperwork');
+  const calls = figuresOf(findings, 'ae');
+  const cells: { icon: SummaryIconName; tone: string; value: string; label: string; focus?: Focus }[] = [
+    { icon: 'wallet', tone: 'text-ink', value: money(day.open_amount), label: `${day.open_invoices} open invoices` },
+    { icon: 'claim', tone: 'text-red', value: money(claims.amount), label: `Claims · ${claims.invoices} open · of ${money(claims.open)}`, focus: 'claims' },
+    { icon: 'chargeback', tone: 'text-red', value: money(risk.open), label: `May close · ${risk.invoices}`, focus: 'risk' },
+    { icon: 'paper', tone: paper.invoices ? 'text-muted2' : 'text-green', value: String(paper.invoices), label: 'Paperwork issues', focus: 'paperwork' },
+    { icon: 'phone', tone: calls.invoices ? 'text-accent' : 'text-green', value: String(calls.invoices), label: 'A/E needed', focus: 'ae' },
+    { icon: 'down', tone: day.negative_risk ? 'text-red' : 'text-green', value: day.reserve == null ? '—' : money(day.projected_reserve ?? day.reserve), label: day.reserve == null ? 'Reserve' : `Reserve ${money(day.reserve)}` },
+  ];
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={onBack} className="flex items-center gap-1.5 border border-border px-2.5 py-1.5 text-sm text-ink hover:bg-surface">
           <SummaryIcon name="chevron" className="h-3.5 w-3.5 rotate-180" /> All
         </button>
         <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-ink">{day.account_label}</h2>
+        <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-muted" title={`${day.ai_model ?? 'AI'}: invoices read, notes checked, tokens in and out`}>
+          <SummaryIcon name="spark" className="h-3.5 w-3.5 text-accent" />
+          {day.ai_read} · {day.notes_read} · {k(day.ai_input)}/{k(day.ai_output)}
+        </span>
         <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${s.tone}`}>
           <SummaryIcon name={s.icon} className="h-4 w-4" /> {s.label}
         </span>
@@ -209,80 +303,58 @@ function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; 
         </section>
 
         <section className="panel-surface grid grid-cols-2 divide-x divide-y divide-divider">
-          {[
-            { icon: 'wallet' as const, tone: 'text-ink', value: money(day.open_amount), label: `${day.open_invoices} open` },
-            { icon: 'claim' as const, tone: 'text-red', value: money(day.claims_amount), label: 'Claims' },
-            { icon: 'chargeback' as const, tone: 'text-red', value: money(day.risk_amount), label: 'May close' },
-            { icon: 'down' as const, tone: day.negative_risk ? 'text-red' : 'text-green', value: day.reserve == null ? '—' : money(day.projected_reserve ?? day.reserve), label: day.reserve == null ? 'Reserve' : `Reserve ${money(day.reserve)}` },
-          ].map((t) => (
-            <div key={t.label} className="flex items-center gap-2.5 px-4 py-3">
-              <SummaryIcon name={t.icon} className={`h-5 w-5 ${t.tone}`} />
-              <div className="min-w-0">
-                <div className={`text-base font-semibold tabular-nums ${t.tone}`}>{t.value}</div>
-                <div className="truncate text-xs text-muted">{t.label}</div>
+          {cells.map((t) => {
+            const body = (
+              <>
+                <SummaryIcon name={t.icon} className={`h-5 w-5 ${t.tone === 'text-red' ? 'text-red' : 'text-muted2'}`} />
+                <div className="min-w-0">
+                  <div className={`text-base font-semibold tabular-nums ${t.tone === 'text-red' ? 'text-red' : 'text-ink'}`}>{t.value}</div>
+                  <div className="truncate text-xs text-muted">{t.label}</div>
+                </div>
+              </>
+            );
+            const cls = `flex items-center gap-2.5 px-4 py-3 text-left ${t.focus && only === t.focus ? 'bg-surface' : ''}`;
+            return t.focus ? (
+              <button key={t.label} type="button" onClick={() => setOnly(only === t.focus ? null : (t.focus as Focus))} className={`${cls} hover:bg-surface`} title="Show only these invoices">
+                {body}
+              </button>
+            ) : (
+              <div key={t.label} className={cls}>
+                {body}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </section>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <section className="panel-surface lg:col-span-2">
-          <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
-            <SummaryIcon name="clock" className="h-4 w-4" /> Aging
+      <section className="panel-surface">
+        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
+          <SummaryIcon name="clock" className="h-4 w-4" /> Aging
+        </div>
+        <div className="space-y-3 px-4 py-3">
+          <AgingBar day={day} tall />
+          <div className="grid grid-cols-4 gap-2">
+            {parts.map((p, i) => (
+              <div key={p.label}>
+                <div className="flex items-center gap-1.5 text-xs text-muted">
+                  <span className={`inline-block h-2.5 w-2.5 ${SEGMENT[i]}`} /> {p.label}
+                </div>
+                <div className="text-sm font-semibold tabular-nums text-ink">{money(p.amount)}</div>
+                <div className="text-xs tabular-nums text-muted">{p.n}</div>
+              </div>
+            ))}
           </div>
-          <div className="space-y-3 px-4 py-3">
-            <AgingBar day={day} tall />
-            <div className="grid grid-cols-4 gap-2">
-              {parts.map((p, i) => (
-                <div key={p.label}>
-                  <div className="flex items-center gap-1.5 text-xs text-muted">
-                    <span className={`inline-block h-2.5 w-2.5 ${SEGMENT[i]}`} /> {p.label}
-                  </div>
-                  <div className="text-sm font-semibold tabular-nums text-ink">{money(p.amount)}</div>
-                  <div className="text-xs tabular-nums text-muted">{p.n}</div>
+          {trend.length > 1 && (
+            <div className="flex h-16 items-end gap-1.5 border-t border-divider pt-3" title="Open balance by day; red is 80+ days">
+              {trend.map((h) => (
+                <div key={h.day} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${short(h.day)}  ${money(h.open_amount)}  80+: ${money(h.amt_80_plus)}`}>
+                  <div className="relative w-full bg-accent opacity-40" style={{ height: `${Math.max(4, (h.open_amount / top) * 100)}%` }} />
                 </div>
               ))}
             </div>
-            {trend.length > 1 && (
-              <div className="flex h-16 items-end gap-1.5 border-t border-divider pt-3" title="Open balance by day; red is 80+ days">
-                {trend.map((h) => (
-                  <div key={h.day} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${short(h.day)}  ${money(h.open_amount)}  80+: ${money(h.amt_80_plus)}`}>
-                    <div className="relative w-full bg-accent/40" style={{ height: `${Math.max(4, (h.open_amount / top) * 100)}%` }}>
-                      <div className="absolute bottom-0 w-full bg-red" style={{ height: `${h.open_amount > 0 ? (h.amt_80_plus / h.open_amount) * 100 : 0}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        <section className="panel-surface">
-          <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
-            <SummaryIcon name="spark" className="h-4 w-4 text-accent" /> AI used
-          </div>
-          <div className="grid grid-cols-2 gap-3 px-4 py-3">
-            <div>
-              <div className="text-base font-semibold tabular-nums text-ink">{day.ai_read}</div>
-              <div className="text-xs text-muted">Invoices read</div>
-            </div>
-            <div>
-              <div className="text-base font-semibold tabular-nums text-ink">{day.notes_read}</div>
-              <div className="text-xs text-muted">Notes checked</div>
-            </div>
-            <div>
-              <div className="text-base font-semibold tabular-nums text-ink">{k(day.ai_input)}</div>
-              <div className="text-xs text-muted">Tokens in</div>
-            </div>
-            <div>
-              <div className="text-base font-semibold tabular-nums text-ink">{k(day.ai_output)}</div>
-              <div className="text-xs text-muted">Tokens out</div>
-            </div>
-          </div>
-          {day.ai_model && <p className="border-t border-divider px-4 py-2 text-xs text-muted">{day.ai_model} · {short(day.day)}</p>}
-        </section>
-      </div>
+          )}
+        </div>
+      </section>
 
       {facts.length > 0 && (
         <section className="panel-surface">
@@ -306,6 +378,11 @@ function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; 
       <section className="panel-surface">
         <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
           <SummaryIcon name="alert" className="h-4 w-4 text-amber" /> Invoices
+          {only && (
+            <button type="button" onClick={() => setOnly(null)} className={`ml-2 inline-flex items-center gap-1.5 border border-border px-2 py-0.5 text-xs font-medium ${FOCUS[only].tone}`}>
+              <SummaryIcon name={FOCUS[only].icon} className="h-3.5 w-3.5" /> {FOCUS[only].label} ✕
+            </button>
+          )}
         </div>
         {groups.length === 0 ? (
           <p className="flex items-center gap-2 px-4 py-3 text-sm text-muted">
@@ -324,17 +401,20 @@ function ClientDetail({ day, findings, history, facts, onBack }: { day: DayRow; 
 }
 
 type Filter = 'all' | Status;
-const FILTERS: { id: Filter; icon: SummaryIconName; tone: string }[] = [
-  { id: 'all', icon: 'user', tone: 'text-ink' },
-  { id: 'red', icon: 'alert', tone: 'text-red' },
-  { id: 'amber', icon: 'clock', tone: 'text-amber' },
-  { id: 'green', icon: 'check', tone: 'text-green' },
+const FILTERS: { id: Filter; label: string; tone: string }[] = [
+  { id: 'all', label: 'All', tone: 'text-ink' },
+  { id: 'red', label: 'At risk', tone: 'text-red' },
+  { id: 'amber', label: 'Follow up', tone: 'text-amber' },
+  { id: 'green', label: 'Clear', tone: 'text-green' },
 ];
 
 /** The page's body for already-loaded data (split out so it can be rendered in tests). */
-export function DailySummaryView({ data, opened = null }: { data: DailySummaryData; opened?: number | null }) {
+export function DailySummaryView({ data, opened = null, startFocus = null }: { data: DailySummaryData; opened?: number | null; startFocus?: Focus | 'negative' | null }) {
   const [selected, setSelected] = useState<number | null>(opened);
   const [filter, setFilter] = useState<Filter>('all');
+  const [focus, setFocus] = useState<Focus | 'negative' | null>(startFocus);
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
 
   const byClient = useMemo(() => {
     const map = new Map<number, FindingRow[]>();
@@ -356,10 +436,13 @@ export function DailySummaryView({ data, opened = null }: { data: DailySummaryDa
   for (const c of cards) counts[c.status] += 1;
 
   const totals = useMemo(() => {
-    const claims = groupFindings(data.findings.filter((f) => f.kind === 'claim' || f.kind === 'chargeback'));
+    const all = data.findings;
+    const claims = figuresOf(all, 'claims');
+    const risk = figuresOf(all, 'risk');
     return {
-      claims: claims.reduce((s, g) => s + (g.amount ?? 0), 0),
-      risk: data.latest.reduce((s, d) => s + d.risk_amount, 0),
+      claims,
+      risk,
+      paperwork: figuresOf(all, 'paperwork'),
       negative: data.latest.filter((d) => d.negative_risk).length,
       aiRead: data.latest.reduce((s, d) => s + d.ai_read, 0),
       tokens: data.latest.reduce((s, d) => s + d.ai_input + d.ai_output, 0),
@@ -376,37 +459,96 @@ export function DailySummaryView({ data, opened = null }: { data: DailySummaryDa
 
   if (cards.length === 0) return <p className="panel-surface px-4 py-6 text-sm text-muted">Nothing yet. Press Run now.</p>;
 
+  const toggle = (f: Focus | 'negative') => setFocus(focus === f ? null : f);
+  const flat = focus && focus !== 'negative';
+
+  // A tile was clicked: every matching invoice of every client, grouped under its client, narrowed by the search.
+  const lists = flat
+    ? cards
+        .map((c) => ({ ...c, rows: c.findings.filter((f) => FOCUS[focus].test(f) && matches(q, c.day.account_label, f)) }))
+        .filter((c) => c.rows.length > 0)
+        .sort((a, b) => stakeOf(b.rows) - stakeOf(a.rows) || b.rows.length - a.rows.length)
+    : [];
+
+  const shownCards = cards.filter(
+    (c) => (filter === 'all' || c.status === filter) && (focus !== 'negative' || c.day.negative_risk) && (!q || matches(q, c.day.account_label) || c.findings.some((f) => matches(q, c.day.account_label, f)))
+  );
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile icon="claim" value={money(totals.claims)} label="Claims" tone="text-red" />
-        <Tile icon="chargeback" value={money(totals.risk)} label="May close or charge back" tone="text-red" />
-        <Tile icon="down" value={String(totals.negative)} label="Could go negative" tone={totals.negative > 0 ? 'text-red' : 'text-green'} />
-        <Tile icon="spark" value={`${totals.aiRead} · ${k(totals.tokens)}`} label="AI today: invoices read · tokens" tone="text-accent" />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <Tile icon="claim" value={money(totals.claims.amount)} sub={`${totals.claims.invoices} open · of ${money(totals.claims.open)}`} label="Claims" tone="text-red" active={focus === 'claims'} onClick={() => toggle('claims')} />
+        <Tile icon="chargeback" value={money(totals.risk.open)} sub={`${totals.risk.invoices} invoices`} label="May close" tone="text-red" active={focus === 'risk'} onClick={() => toggle('risk')} />
+        <Tile icon="paper" value={String(totals.paperwork.invoices)} sub="invoices" label="Paperwork" tone="text-muted2" active={focus === 'paperwork'} onClick={() => toggle('paperwork')} />
+        <Tile icon="down" value={String(totals.negative)} sub="clients" label="Negative reserve" tone={totals.negative > 0 ? 'text-red' : 'text-green'} active={focus === 'negative'} onClick={() => toggle('negative')} />
+        <Tile icon="spark" value={String(totals.aiRead)} sub={`invoices read · ${k(totals.tokens)} tokens`} label="AI today" tone="text-accent" />
       </div>
 
-      <div className="flex items-center gap-2">
-        {FILTERS.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilter(f.id)}
-            className={`inline-flex items-center gap-1.5 border px-3 py-1.5 text-sm font-medium tabular-nums ${f.tone} ${filter === f.id ? 'border-ink bg-surface' : 'border-border hover:bg-surface'}`}
-            title={f.id === 'all' ? 'All clients' : STATUS_ICON[f.id].label}
-          >
-            <SummaryIcon name={f.icon} className="h-4 w-4" />
-            {counts[f.id]}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex border border-border">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilter(f.id)}
+              className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm tabular-nums ${filter === f.id ? 'bg-surface font-semibold text-ink' : 'text-muted hover:text-ink'}`}
+            >
+              {f.id !== 'all' && (
+                <span className={f.tone}>
+                  <StatusDot />
+                </span>
+              )}
+              {f.label}
+              <span className="text-muted">{counts[f.id]}</span>
+            </button>
+          ))}
+        </div>
+        {focus && (
+          <button type="button" onClick={() => setFocus(null)} className="inline-flex items-center gap-1.5 border border-ink px-3 py-1.5 text-sm font-medium text-ink">
+            <SummaryIcon name={focus === 'negative' ? 'down' : FOCUS[focus].icon} className="h-4 w-4" /> {focus === 'negative' ? 'Negative' : FOCUS[focus].label} ✕
           </button>
-        ))}
+        )}
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search client, broker, invoice, note"
+          className="ml-auto w-full min-w-0 border border-border bg-transparent px-3 py-1.5 text-sm text-ink placeholder:text-muted sm:w-72"
+        />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {cards
-          .filter((c) => filter === 'all' || c.status === filter)
-          .map((c) => (
+      {flat ? (
+        lists.length === 0 ? (
+          <p className="panel-surface px-4 py-4 text-sm text-muted">Nothing found.</p>
+        ) : (
+          <div className="space-y-3">
+            {lists.map((c) => {
+              const g = groupFindings(c.rows);
+              return (
+                <section key={c.day.account_id} className="panel-surface">
+                  <button type="button" onClick={() => setSelected(c.day.account_id)} className="flex w-full items-center gap-3 border-b border-border px-4 py-2.5 text-left hover:bg-surface">
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{c.day.account_label}</span>
+                    <SummaryIcon name={FOCUS[focus].icon} className={`h-4 w-4 ${FOCUS[focus].tone}`} />
+                    <span className="text-sm tabular-nums text-ink">{c.rows.length}</span>
+                    <SummaryIcon name="chevron" className="h-3.5 w-3.5 text-muted" />
+                  </button>
+                  <ul className="divide-y divide-divider">
+                    {g.map((x) => (
+                      <GroupLine key={`${x.kind}|${x.broker}`} g={x} />
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {shownCards.map((c) => (
             <ClientCard key={c.day.account_id} day={c.day} findings={c.findings} onOpen={() => setSelected(c.day.account_id)} />
           ))}
-      </div>
+          {shownCards.length === 0 && <p className="panel-surface px-4 py-4 text-sm text-muted sm:col-span-2 xl:col-span-3">Nothing found.</p>}
+        </div>
+      )}
     </div>
   );
 }

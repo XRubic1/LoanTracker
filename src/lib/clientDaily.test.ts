@@ -104,6 +104,12 @@ describe('grounding the AI', () => {
     expect(r.contactQuote).toBe('called carrier, left voicemail');
     expect(r.payment.info).toBe(false);
   });
+  it('does not call slow payment a chargeback risk', () => {
+    const slow: NoteRow[] = [{ date: '2026-11-01', note: 'Payment is overdue, ps over 40 days', response: '' }];
+    expect(groundReading({ issues: [{ kind: 'chargeback_risk', amount: null, text: 'x', quote: 'ps over 40 days' }] }, slow).issues).toHaveLength(0);
+    const real: NoteRow[] = [{ date: '2026-11-01', note: 'Broker disputes the delivery time', response: '' }];
+    expect(groundReading({ issues: [{ kind: 'chargeback_risk', amount: null, text: 'x', quote: 'disputes the delivery time' }] }, real).issues).toHaveLength(1);
+  });
   it('reads dollar figures with commas', () => {
     expect(moneyIn('short paid $1,250.50 and $75')).toEqual([1250.5, 75]);
   });

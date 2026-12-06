@@ -172,6 +172,8 @@ export function moneyIn(text: string): number[] {
   return found;
 }
 
+const RISK_WORDS = /dispute|deduct|short ?pay|charge ?back|claim|damag|refus|reject|den(y|ied)|contest|withh|offset|backcharge/i;
+
 const short = (text: unknown, max: number): string => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' ? (value as Record<string, unknown>) : {});
@@ -194,6 +196,8 @@ export function groundReading(raw: unknown, notes: NoteRow[]): Reading {
     const kind = row.kind as IssueKind;
     const quote = short(row.quote, 300);
     if (!ISSUE_KINDS.includes(kind) || !quoteIsInNotes(quote, text)) continue;
+    // Slow payment is not a chargeback risk: that needs the notes to say dispute, deduction, refusal or the like.
+    if (kind === 'chargeback_risk' && !RISK_WORDS.test(quote)) continue;
     const said = row.amount == null || row.amount === '' ? null : Number(row.amount);
     const backed = said != null && Number.isFinite(said) && said > 0 && moneyIn(quote).some((n) => Math.abs(n - said) < 0.005);
     const issue: ReadIssue = { kind, amount: backed ? cents(said as number) : null, text: short(row.text, 240), quote };

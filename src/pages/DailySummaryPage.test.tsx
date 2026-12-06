@@ -61,14 +61,14 @@ describe('DailySummaryPage', () => {
     expect(html).toContain('Acme Trucking');
     expect(html).toContain('title="Claim"');
     expect(html).toContain('title="No payment info"');
-    expect(html).toContain('border-l-red');
+    expect(html).toContain('At risk');
     expect(html).toContain('AI today');
   });
 
-  it('opens a client with the AI lines, aging, AI used and the notes', () => {
+  it('opens a client with the AI lines, aging, AI used (small) and the notes', () => {
     const html = renderToStaticMarkup(<DailySummaryView data={fixture} opened={1} />);
     expect(html).toContain('Call 3 carriers about the claim');
-    expect(html).toContain('AI used');
+    expect(html).toContain('Paperwork issues');
     expect(html).toContain('claude-haiku-5-5');
     expect(html).toContain('deducted $450.00 for shortage');
     expect(html).toContain('Paperwork problems on 3 invoices');
