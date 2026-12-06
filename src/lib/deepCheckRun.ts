@@ -190,7 +190,7 @@ const windowWords = (days: number) => (days > 100 ? 'last 6 months' : 'last 2 mo
 export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
   const { account, row, outcome, system } = ctx;
   const steps: AuditStep[] = [];
-  const evidence: Evidence = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none', systemEmpty: system.length === 0, otherName: Boolean(outcome.otherName) };
+  const evidence: Evidence = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none', systemEmpty: system.length === 0, otherName: Boolean(outcome.otherName), nameMatches: Boolean(outcome.nameMatches) };
 
   steps.push({
     title: '1. Domain on the rate con against the system',
@@ -230,7 +230,10 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     const domains = await paidDomainsOf(ctx, paid);
     const mine = outcome.found ?? [];
     const seen = [...domains.count.keys()];
-    if (domains.read >= 2 && seen.length > 0) {
+    if (mine.length === 0) {
+      // A rate con with no email address says nothing about its layout.
+      steps.push({ title: '4. Layout: the domains on the broker’s paid rate cons', status: 'skipped', detail: `This rate con shows no email domain to compare. The broker's paid rate cons (${domains.source}) show ${list(seen)}.` });
+    } else if (domains.read >= 2 && seen.length > 0) {
       const shared = mine.filter((d) => domains.count.has(d));
       evidence.paidDomains = shared.length > 0 ? 'same' : 'different';
       steps.push({

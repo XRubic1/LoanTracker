@@ -107,6 +107,8 @@ export interface Evidence {
   markedWrong?: number;
   /** A similar broker whose approved domain is on this rate con. */
   similarOnRc?: boolean;
+  /** The AI read the billed broker's own name on the rate con (the rate con has no email address to compare). */
+  nameMatches?: boolean;
 }
 
 export interface Relationship {
@@ -161,7 +163,14 @@ export function decide(e: Evidence): Verdict {
     ((e.markedWrong ?? 0) >= 2 ? 1 : 0) + // this broker has been the wrong one before
     (e.similarOnRc ? 1 : 0); // a similar broker's own domain is on this rate con
   // The same domains on this broker's own paid rate cons is the strongest sign: that is what its rate cons look like.
-  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0) + (e.relationship === 'established' ? 1 : 0);
+  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0) + (e.relationship === 'established' ? 1 : 0) + (e.nameMatches ? 2 : 0);
+  // The broker's own name is on the rate con and nothing contradicts it: several checks agree, so it is settled.
+  if (e.nameMatches && support >= 4 && against <= 1) {
+    return { level: 'ok', label: 'Matches (name, load, history)', against, support, summary: 'The rate con names this broker, and its load number, paid history and logo agree.' };
+  }
+  if (e.nameMatches && against >= support) {
+    return { level: 'warning', label: 'Name matches, not confirmed', against, support, summary: 'The rate con names this broker, but the other checks do not settle it: look at it.' };
+  }
   if (support >= 2 && against <= support + 1) {
     return { level: 'warning', label: 'Probably fine', against, support, summary: `The domain did not match the system, but the other checks agree with the billed broker (its paid rate cons look the same, or its load and logo fit).` };
   }

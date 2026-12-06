@@ -97,6 +97,8 @@ export interface InvoiceOutcome {
   compared: boolean;
   /** Every check made on a suspected wrong broker, and what each found. */
   audit?: { title: string; status: 'pass' | 'fail' | 'info' | 'skipped'; detail: string }[];
+  /** The AI read the billed broker's own name on the rate con, but no email address to compare: worth the deeper look. */
+  nameMatches?: boolean;
   /** The AI read a different company as the broker, one the system does not know: worth the deeper look. */
   otherName?: string;
   /** A person confirmed this invoice really was billed to the wrong broker. */

@@ -97,3 +97,15 @@ describe('the wider record', () => {
     expect(decide({ ...base, aiFoundNone: false, relationship: 'established', paidDomains: 'same' }).level).toBe('warning');
   });
 });
+
+describe('the broker\'s own name on a rate con with no email', () => {
+  const base = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none', nameMatches: true } as const;
+  it('is settled when the load, history and logo agree', () => {
+    expect(decide({ ...base, sequence: 'fits', relationship: 'established', logo: 'found' }).level).toBe('ok');
+  });
+  it('stays amber, never red, when the other checks cannot settle it', () => {
+    const v = decide({ ...base, relationship: 'new', sequence: 'unlike', logo: 'absent' });
+    expect(v.level).toBe('warning');
+    expect(v.label).toContain('not confirmed');
+  });
+});
