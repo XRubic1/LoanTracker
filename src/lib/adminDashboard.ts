@@ -144,6 +144,8 @@ export interface AdminDashboard {
     nearLimit: number;
     overLimit: number;
     salesDrops: number;
+    /** Sales of all clients per month, oldest first (the portal keeps sales by month, not by day). */
+    salesByMonth: { month: string; sales: number; invoices: number }[];
     /** Clients whose portal cash or escrow reserve is below zero, most negative first. */
     negativeReserves: { key: string; name: string; cash: number; escrow: number; amount: number }[];
     /** Biggest A/R balances first. */
@@ -570,6 +572,19 @@ export function buildAdminDashboard(input: DashboardInput, today: string): Admin
       nearLimit: ar.near,
       overLimit: ar.over,
       salesDrops: ar.drops,
+      salesByMonth: [...(input.ar ?? []).filter((r) => r.day != null).reduce((m, r) => {
+        for (const x of r.months) {
+          const key = x.month.slice(0, 7);
+          const cur = m.get(key) ?? { month: key, sales: 0, invoices: 0 };
+          cur.sales += x.sales ?? 0;
+          cur.invoices += x.invoiceCount ?? 0;
+          m.set(key, cur);
+        }
+        return m;
+      }, new Map<string, { month: string; sales: number; invoices: number }>()).values()]
+        .sort((a, b) => a.month.localeCompare(b.month))
+        .slice(-4)
+        .map((x) => ({ ...x, sales: cents(x.sales) })),
       negativeReserves: clients
         .filter((c) => c.ar && (c.ar.cashReserves < 0 || c.ar.escrowReserves < 0))
         .map((c) => ({

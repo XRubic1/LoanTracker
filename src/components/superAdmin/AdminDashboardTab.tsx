@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
-import { buildAdminDashboard, type ClientRisk, type RiskLevel, type DayMoney } from '@/lib/adminDashboard';
+import { buildAdminDashboard, type ClientRisk, type RiskLevel } from '@/lib/adminDashboard';
 import { Badge } from '@/components/Badge';
 import { Modal } from '@/components/Modal';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
@@ -95,41 +95,20 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
   );
 }
 
-const WEEK_SHADES = { loans: 'bg-ink', reserves: 'bg-ink/55', fuel: 'bg-ink/25' } as const;
 
-const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-function DaysChart({ weeks }: { weeks: DayMoney[] }) {
-  const max = Math.max(1, ...weeks.map((w) => w.total));
+function SalesChart({ months }: { months: { month: string; sales: number; invoices: number }[] }) {
+  const max = Math.max(1, ...months.map((m) => m.sales));
   return (
-    <div>
-      <div className="flex items-end gap-1.5 h-28">
-        {weeks.map((w) => (
-          <div key={w.day} className="flex-1 h-full flex flex-col justify-end" title={`${fmtDate(w.day)} · ${money(w.total)}`}>
-            <div className="flex flex-col-reverse" style={{ height: `${(w.total / max) * 100}%` }}>
-              {(['loans', 'reserves', 'fuel'] as const).map((k) => (
-                <div key={k} className={WEEK_SHADES[k]} style={{ height: w.total ? `${(w[k] / w.total) * 100}%` : 0 }} />
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="flex gap-1.5 mt-1">
-        {weeks.map((w) => (
-          <div key={w.day} className="flex-1 text-center text-[9px] text-muted leading-tight">
-            {DOW[new Date(w.day + 'T12:00:00').getDay()]}
-            <div>{w.day.slice(8)}</div>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center gap-3 mt-2 text-[10px] text-muted">
-        {(['loans', 'reserves', 'fuel'] as const).map((k) => (
-          <span key={k} className="flex items-center gap-1 capitalize">
-            <span className={`w-2 h-2 ${WEEK_SHADES[k]}`} />
-            {k}
-          </span>
-        ))}
-      </div>
+    <div className="flex items-end gap-4 h-36">
+      {months.map((m) => (
+        <div key={m.month} className="flex-1 h-full flex flex-col justify-end items-center gap-1" title={`${m.invoices} invoices`}>
+          <span className="text-[11px] tabular-nums text-ink">{short(m.sales)}</span>
+          <div className="w-full bg-ink" style={{ height: `${Math.max(2, (m.sales / max) * 78)}%` }} />
+          <span className="text-[10px] text-muted">{MONTHS[Number(m.month.slice(5, 7)) - 1]}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -415,8 +394,8 @@ export function AdminDashboardTab() {
 
         {/* Payments */}
         <div className="lg:col-span-2">
-          <Panel icon="trend" title="Money in · Mon–Fri">
-            <DaysChart weeks={dash.payments.days} />
+          <Panel icon="trend" title="Sales">
+            {dash.ar.salesByMonth.length === 0 ? <div className="text-sm text-muted py-8 text-center">No portal data yet</div> : <SalesChart months={dash.ar.salesByMonth} />}
             <div className="grid grid-cols-3 gap-3 mt-4 pt-3 border-t border-border">
               <Stat label="Wire" value={String(m.wire)} sub={pct(m.wire / mTotal)} />
               <Stat label="ACH" value={String(m.ach)} sub={pct(m.ach / mTotal)} />

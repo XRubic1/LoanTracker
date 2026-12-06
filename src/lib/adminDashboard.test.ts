@@ -348,4 +348,13 @@ describe('A/R and sales', () => {
     expect(d.ar.negativeReserves.map((n) => [n.name, n.amount])).toEqual([['Other', -1000], ['Acme Trucking', -500]]);
     expect(d.clients.find((c) => c.name === 'Other')!.signals.map((s) => s.label)).toContain('Negative reserve');
   });
+
+  it('adds up sales of all clients by month, oldest first', () => {
+    const d = buildAdminDashboard({ ...empty(), ar: [arRow(), arRow({ accountId: 2, clientId: 2, label: 'B' })] }, TODAY);
+    expect(d.ar.salesByMonth).toEqual([
+      { month: '2026-10', sales: 180000, invoices: 80 },
+      { month: '2026-11', sales: 60000, invoices: 40 },
+      { month: '2026-12', sales: 40000, invoices: 20 },
+    ]);
+  });
 });
