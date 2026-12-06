@@ -36,10 +36,17 @@ async function errorMessage(error: unknown): Promise<string | null> {
   }
 }
 
+/** Super admins viewing another team's client: every Client Analysis call is made on that team's behalf. */
+let viewingOwner: string | null = null;
+export const setAnalysisOwner = (ownerId: string | null) => {
+  viewingOwner = ownerId;
+};
+export const getAnalysisOwner = () => viewingOwner;
+
 async function call<T>(body: Record<string, unknown>): Promise<T> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('client-analysis', { body });
+  const { data, error } = await supabase.functions.invoke('client-analysis', { body: viewingOwner ? { ...body, asOwner: viewingOwner } : body });
   const payload = data as (T & { error?: string }) | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? UNREACHABLE);

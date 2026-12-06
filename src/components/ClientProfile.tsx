@@ -7,6 +7,7 @@ import { brokerOpen, buildAging } from '@/lib/arAging';
 import { costOf } from '@/lib/rateConAi';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
+  getAnalysisOwner,
   listAnalysisAccounts,
   loadAnalysis,
   loadBatches,
@@ -43,11 +44,19 @@ const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const WEEKDAY_COLUMNS = WEEKDAYS.slice(0, 5);
 
 /** The portal logins are the same for everyone opening a profile, so they are read once. */
-let accountsCache: Promise<AnalysisAccount[]> | null = null;
-const loadAccounts = () => (accountsCache ??= listAnalysisAccounts().then((r) => r.accounts).catch((err) => {
-  accountsCache = null;
-  throw err;
-}));
+const accountsCache = new Map<string, Promise<AnalysisAccount[]>>();
+const loadAccounts = () => {
+  const key = getAnalysisOwner() ?? '';
+  let hit = accountsCache.get(key);
+  if (!hit) {
+    hit = listAnalysisAccounts().then((r) => r.accounts).catch((err) => {
+      accountsCache.delete(key);
+      throw err;
+    });
+    accountsCache.set(key, hit);
+  }
+  return hit;
+};
 
 function Card({ title, right, children, className = '' }: { title: string; right?: ReactNode; children: ReactNode; className?: string }) {
   return (

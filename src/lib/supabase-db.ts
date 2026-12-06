@@ -998,7 +998,7 @@ export interface AdminDashboardData {
   payments: AdminAaaPaymentRow[];
   /** Empty until the admin_ar_sales migration is applied. */
   ar: AdminArRow[];
-  companies: { id: number; name: string }[];
+  companies: { id: number; name: string; ownerId: string | null }[];
 }
 
 /** Days of AAA payment history the dashboard reads. */
@@ -1063,7 +1063,7 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
             invoiceCount: m.invoice_count == null ? null : Number(m.invoice_count),
           })),
         })),
-    companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name })),
+    companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name, ownerId: (c.owner_id as string | null) ?? null })),
   };
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
 import { buildAdminDashboard, type RiskLevel } from '@/lib/adminDashboard';
 import { ClientProfile } from '@/components/ClientProfile';
+import { setAnalysisOwner } from '@/lib/clientAnalysisApi';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
 
 const todayLocal = () => {
@@ -136,6 +137,17 @@ function SalesChart({ months, currentMonth }: { months: { month: string; sales: 
       </div>
     </div>
   );
+}
+
+/** The client profile for another team's client: portal calls are made on that team's behalf while it is open. */
+function AdminClientProfile({ ownerId, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
+  // Set while rendering so it is in place before the profile starts loading.
+  useState(() => {
+    setAnalysisOwner(ownerId);
+    return null;
+  });
+  useEffect(() => () => setAnalysisOwner(null), []);
+  return <ClientProfile {...props} />;
 }
 
 /**
@@ -418,7 +430,9 @@ export function AdminDashboardTab() {
       )}
 
       {opened && (
-        <ClientProfile
+        <AdminClientProfile
+          key={opened.key}
+          ownerId={data.companies.find((c) => c.id === opened.companyId)?.ownerId ?? null}
           name={opened.name}
           clients={data.clients.filter((r) => r.companyId === opened.companyId).map((r) => r.client)}
           loans={data.loans.filter((r) => r.companyId === opened.companyId).map((r) => r.loan)}

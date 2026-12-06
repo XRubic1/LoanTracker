@@ -307,8 +307,17 @@ Deno.serve(async (req) => {
 
     if (body.trigger === 'cron' && !signedIn) return await runScheduled(admin, body);
 
-    const caller = await resolveCaller(req, admin);
+    let caller = await resolveCaller(req, admin);
     if (!caller) return json({ error: 'Sign in to use Client Analysis.' }, 401);
+    // Platform admins may look at another team's clients: { asOwner: <team owner id> }. Anyone else is ignored.
+    if (typeof body.asOwner === 'string' && body.asOwner) {
+      const { data: platformAdmin } = await admin
+        .from('platform_admins')
+        .select('email')
+        .eq('email', caller.email.trim().toLowerCase())
+        .maybeSingle();
+      if (platformAdmin) caller = { ...caller, ownerId: body.asOwner };
+    }
     const action = String(body.action ?? '');
 
     if (action === 'list' && body.accountId == null) {
