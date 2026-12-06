@@ -20,6 +20,22 @@ export type InvoiceRead = (
 };
 
 const isPdf = (file: { file_name: string }) => /\.pdf$/i.test(file.file_name);
+export const isTiff = (file: { file_name: string }) => /\.tiff?$/i.test(file.file_name);
+/** What can be read: PDFs, and TIFFs (scanned rate cons are often sent as these), which are turned into a scanned PDF first. */
+export const isReadable = (file: { file_name: string }) => isPdf(file) || isTiff(file);
+
+/** Longest a TIFF may take to turn into pages, so one huge scan cannot hold up the whole run. */
+const TIFF_TIME_LIMIT_MS = 60_000;
+
+/** A TIFF as a PDF of its pages (pictures, no text), which the rest of the reading then treats as any scan. */
+async function tiffAsPdf(file: { file_name: string; blob: Blob | null }): Promise<{ file_name: string; blob: Blob | null }> {
+  if (!file.blob) return file;
+  const { mergeIntoOnePdf } = await import('@/lib/mergeInvoicePdf');
+  const limit = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The TIFF took too long to open')), TIFF_TIME_LIMIT_MS));
+  const merged = await Promise.race([mergeIntoOnePdf([{ fileName: file.file_name, blob: file.blob }]), limit]);
+  if (merged.pages === 0) throw new Error('The TIFF has no pages that could be opened');
+  return { file_name: `${file.file_name}.pdf`, blob: merged.blob };
+}
 
 export const bytesOf = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
 
@@ -75,10 +91,25 @@ async function readFiles(
   ocrPages = MAX_OCR_PAGES,
   imageCount = 0
 ): Promise<InvoiceRead> {
+  const turned: { file_name: string; blob: Blob | null }[] = [];
+  const notTurned: string[] = [];
+  for (const file of files) {
+    if (!isTiff(file)) {
+      turned.push(file);
+      continue;
+    }
+    try {
+      turned.push(await tiffAsPdf(file));
+    } catch (err) {
+      notTurned.push(`${file.file_name} (${err instanceof Error ? err.message : 'could not be opened'})`);
+    }
+  }
+  files = turned;
   const pdfs = files.filter(isPdf);
-  if (pdfs.length === 0) return { kind: 'skipped', reason: 'No PDF on this invoice' };
+  if (pdfs.length === 0) return notTurned.length ? { kind: 'failed', reason: `A TIFF could not be read: ${notTurned.join('; ')}` } : { kind: 'skipped', reason: 'No PDF on this invoice' };
   /** Files that gave no pages: not PDFs, or PDFs that would not open. */
   const left = files.filter((f) => !pdfs.includes(f)).map((f) => `${f.file_name} (not a PDF)`);
+  left.push(...notTurned);
   let unreadable = 0;
   const budget = { left: ocrPages };
   const parts: { name: string; blob: Blob; read: Awaited<ReturnType<typeof pdfPageText>> }[] = [];
@@ -139,7 +170,7 @@ export async function drawLogoPages(
   invoice: { invoiceKey: number; invoiceNo: string },
   pages: ReadPage[]
 ): Promise<GrayPage[]> {
-  const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse: true });
+  const files = await fetchInvoiceDocuments({ accountId, invoice, want: isReadable, reuse: true });
   return drawForLogos(pages, files);
 }
 
@@ -153,7 +184,7 @@ export async function readInvoiceFiles(
   const times: ReadTimes = { files: 0, text: 0, scans: 0 };
   try {
     const fetching = performance.now();
-    const files = await fetchInvoiceDocuments({ accountId, invoice, want: isPdf, reuse });
+    const files = await fetchInvoiceDocuments({ accountId, invoice, want: isReadable, reuse });
     times.files = performance.now() - fetching;
     viaSupabase = files.length > 0 && !files.some((f) => f.url);
     const result = await readFiles(files, logos, keepScans, ocr, times, ocrPages, images);

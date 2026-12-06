@@ -65,3 +65,13 @@ describe('decodeTiffLzw', () => {
     expect(out).toEqual(noisy);
   });
 });
+
+import { isReadable, isTiff } from '@/lib/readInvoiceDocs';
+describe('which documents can be read', () => {
+  it('takes PDFs and TIFFs, in either spelling, and nothing else', () => {
+    expect(isTiff({ file_name: 'RateCon.TIF' })).toBe(true);
+    expect(isReadable({ file_name: 'scan.tiff' })).toBe(true);
+    expect(isReadable({ file_name: 'invoice.PDF' })).toBe(true);
+    expect(isReadable({ file_name: 'photo.jpg' })).toBe(false);
+  });
+});
