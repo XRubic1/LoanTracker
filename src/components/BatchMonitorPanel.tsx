@@ -360,6 +360,7 @@ export function BatchMonitorPanel({
                     loadNo: read?.rateCon.load ?? '',
                     logos: latest.current.logos,
                     invoicePages,
+                    facts: latest.current.facts,
                     accounts: accounts.map((a) => ({ id: a.id, label: a.label })),
                     history: paidCache.current,
                   });

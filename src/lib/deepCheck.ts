@@ -2,7 +2,8 @@
  * The deeper look at an invoice the Daily check thinks was billed to the wrong broker: several independent checks, each
  * written down with why it passed or failed, and a verdict from all of them. The IO lives in deepCheckRun.ts.
  */
-import { isFreeMail, isIgnoredDomain, registrableDomain } from '@/lib/brokerDomains';
+import { editDistance, isFreeMail, isIgnoredDomain, registrableDomain, skeleton } from '@/lib/brokerDomains';
+import { nameWords } from '@/lib/brokerAi';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
 import { loadShapes, prefixShape } from '@/lib/loadNumbers';
 
@@ -100,6 +101,48 @@ export interface Evidence {
   systemEmpty?: boolean;
   /** The AI read a different company as the broker. */
   otherName?: boolean;
+  /** This client's own history with the broker: dealt with before and paid, only a few invoices, or never before. */
+  relationship?: 'established' | 'thin' | 'new' | 'unknown';
+  /** How many times invoices billed to this broker were confirmed to be the wrong broker, at any client. */
+  markedWrong?: number;
+  /** A similar broker whose approved domain is on this rate con. */
+  similarOnRc?: boolean;
+}
+
+export interface Relationship {
+  status: 'established' | 'thin' | 'new';
+  detail: string;
+}
+
+/** What this client's other invoices to the broker say: a broker billed again and again and paid is probably the right one. */
+export function relationship(counts: { paid: number; open: number; older: number }, broker: string): Relationship {
+  const paid = counts.paid + counts.older;
+  const total = paid + counts.open;
+  if (total === 0) return { status: 'new', detail: `This client has no other invoice to ${broker} in the last year: the first time it bills this broker, so it may be a mistake.` };
+  if (paid >= 3) return { status: 'established', detail: `This client has billed ${broker} before: ${paid} other invoices were paid${counts.open ? `, ${counts.open} are still open` : ''}.` };
+  if (paid === 0) return { status: 'new', detail: `This client has ${total} other invoice${total === 1 ? '' : 's'} to ${broker} in the last year, but none has been paid yet.` };
+  return { status: 'thin', detail: `Only ${total} other invoice${total === 1 ? '' : 's'} to ${broker} in the last year (${paid} paid): too few to be sure this client really works with this broker.` };
+}
+
+/** Brokers whose names are alike: sharing a word that names the company, or the same letters give or take two. */
+export function similarBrokers(known: { key: string; name: string }[], targets: string[], excludeKeys: string[]): { key: string; name: string }[] {
+  const out: { key: string; name: string }[] = [];
+  for (const k of known) {
+    if (excludeKeys.includes(k.key) || out.some((o) => o.key === k.key)) continue;
+    const mine = nameWords(k.name);
+    const alike = targets.some((t) => {
+      const theirs = nameWords(t);
+      if (mine.length === 0 || theirs.length === 0) return false;
+      const shared = mine.filter((w) => theirs.includes(w)).length;
+      if (shared >= 1 && shared / Math.max(mine.length, theirs.length) >= 0.5) return true;
+      const a = skeleton(mine.join(''));
+      const b = skeleton(theirs.join(''));
+      return Math.min(a.length, b.length) >= 5 && editDistance(a, b) <= 2;
+    });
+    if (alike) out.push(k);
+    if (out.length >= 4) break;
+  }
+  return out;
 }
 
 /** The verdict from every check. A rate con the reader missed a domain on is cleared; wrong needs several checks to agree. */
@@ -107,9 +150,18 @@ export function decide(e: Evidence): Verdict {
   if (e.aiFoundSystemDomain) {
     return { level: 'ok', label: 'Matches (AI found the domain)', against: 0, support: 1, summary: 'The first reading missed the broker’s domain; the AI found it on the rate con.' };
   }
-  const against = (e.aiFoundNone ? 1 : 0) + (e.sequence === 'unlike' ? 1 : 0) + (e.paidDomains === 'different' ? 1 : 0) + (e.logo === 'absent' ? 1 : 0) + (e.systemEmpty ? 0 : 1) + (e.otherName ? 1 : 0); // the first reading, and the AI's different name
+  const against =
+    (e.aiFoundNone ? 1 : 0) +
+    (e.sequence === 'unlike' ? 1 : 0) +
+    (e.paidDomains === 'different' ? 1 : 0) +
+    (e.logo === 'absent' ? 1 : 0) +
+    (e.systemEmpty ? 0 : 1) + // the first reading
+    (e.otherName ? 1 : 0) + // the AI's different name
+    (e.relationship === 'new' || e.relationship === 'thin' ? 1 : 0) + // never, or hardly ever, billed to this broker before
+    ((e.markedWrong ?? 0) >= 2 ? 1 : 0) + // this broker has been the wrong one before
+    (e.similarOnRc ? 1 : 0); // a similar broker's own domain is on this rate con
   // The same domains on this broker's own paid rate cons is the strongest sign: that is what its rate cons look like.
-  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0);
+  const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0) + (e.relationship === 'established' ? 1 : 0);
   if (support >= 2 && against <= support + 1) {
     return { level: 'warning', label: 'Probably fine', against, support, summary: `The domain did not match the system, but the other checks agree with the billed broker (its paid rate cons look the same, or its load and logo fit).` };
   }

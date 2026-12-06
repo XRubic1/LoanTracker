@@ -9,7 +9,9 @@ import type { ReadPage } from '@/lib/batchReading';
 import { findPageDomains } from '@/lib/brokerDomains';
 import { isCarriersDomain } from '@/lib/brokerKnowledge';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
-import { checkInventory, decide, FEWEST_PAID, sequenceFit, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
+import { checkInventory, decide, FEWEST_PAID, relationship, sequenceFit, similarBrokers, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
+import { wrongRecord } from '@/lib/batchMonitorDb';
+import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { splitInvoices } from '@/lib/history';
 import { candidateLoads } from '@/lib/loadNumbers';
 import { markInvoicePages } from '@/lib/invoiceLength';
@@ -45,6 +47,8 @@ export interface PaidHistory {
   from: string;
   /** Every other client's learned paid invoices of this broker, with the domains on their rate cons. */
   ledger: { domains: PaidDomains; clients: string[] };
+  /** This client's other invoices to the broker in the last year. */
+  counts: { paid: number; open: number; older: number };
 }
 
 export interface PaidDomains {
@@ -76,6 +80,8 @@ export interface DeepContext {
   loadNo: string;
   logos: BrokerLogo[];
   invoicePages: number;
+  /** What is known about brokers (their names and approved domains), to find a similar one. */
+  facts: BrokerFact[];
   /** Every client, to name the ones the learned history came from. */
   accounts: { id: number; label: string }[];
   history: HistoryCache;
@@ -108,7 +114,10 @@ async function gatherPaid(ctx: Pick<DeepContext, 'account' | 'row' | 'accounts' 
   if (known) return known;
   const work = (async (): Promise<PaidHistory> => {
     const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
-    const own: PaidItem[] = splitInvoices(invoices, row.customer).paid.map((invoice) => ({ accountId: account.id, label: account.label, invoice }));
+    const split = splitInvoices(invoices, row.customer);
+    // This very invoice is open: it is not its own history.
+    const counts = { paid: split.paid.length, open: split.open.filter((i) => i.invoiceKey !== row.invoice_key).length, older: split.older };
+    const own: PaidItem[] = split.paid.map((invoice) => ({ accountId: account.id, label: account.label, invoice }));
     const within = (days: number) => own.filter((i) => !i.invoice.invoiceDate || i.invoice.invoiceDate >= since(days));
     let days = RECENT_DAYS;
     let items = within(RECENT_DAYS);
@@ -143,7 +152,7 @@ async function gatherPaid(ctx: Pick<DeepContext, 'account' | 'row' | 'accounts' 
         from = `${items.length ? 'this client and ' : ''}${perClient.size} other client${perClient.size === 1 ? '' : 's'}`;
       }
     }
-    return { items, loads, days, from, ledger: { domains, clients } };
+    return { items, loads, days, from, ledger: { domains, clients }, counts };
   })();
   history.byBroker.set(cacheKey, work);
   work.catch(() => history.byBroker.delete(cacheKey));
@@ -256,6 +265,46 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     } catch {
       steps.push({ title: '5. Broker’s logo on the rate con', status: 'skipped', detail: 'The pages could not be drawn.' });
     }
+  }
+
+  // 6. This client and this broker: billed before, and paid? A broker with 1 or 2 invoices may well be a mistake.
+  try {
+    const paid = await gatherPaid(ctx);
+    const rel = relationship(paid.counts, row.customer.trim());
+    evidence.relationship = rel.status;
+    steps.push({ title: '6. Has this client worked with this broker before?', status: rel.status === 'established' ? 'pass' : 'fail', detail: rel.detail });
+  } catch {
+    steps.push({ title: '6. Has this client worked with this broker before?', status: 'skipped', detail: 'The portal could not be searched.' });
+  }
+
+  // 7. How often invoices billed to this broker were confirmed to be the wrong broker, here and at other clients.
+  try {
+    const rec = await wrongRecord(key, account.id, brokerKey);
+    evidence.markedWrong = rec.wrongHere + rec.wrongElsewhere;
+    steps.push({
+      title: '7. Times this broker was confirmed wrong',
+      status: evidence.markedWrong >= 2 ? 'fail' : 'info',
+      detail: evidence.markedWrong === 0 && rec.falseAlarms === 0 ? 'Nobody has decided about an invoice to this broker yet.' : `Confirmed wrong ${rec.wrongHere} time${rec.wrongHere === 1 ? '' : 's'} at this client and ${rec.wrongElsewhere} time${rec.wrongElsewhere === 1 ? '' : 's'} at ${rec.clientsElsewhere} other client${rec.clientsElsewhere === 1 ? '' : 's'}; flagged and then marked fine ${rec.falseAlarms} time${rec.falseAlarms === 1 ? '' : 's'}.`,
+    });
+  } catch {
+    steps.push({ title: '7. Times this broker was confirmed wrong', status: 'skipped', detail: 'The record could not be read.' });
+  }
+
+  // 8. A similar broker: the invoice may belong to one with a name like this.
+  const names = new Map(ctx.facts.map((f) => [f.brokerKey, f.brokerName]));
+  const known = [...names].map(([k, name]) => ({ key: k, name }));
+  const similar = similarBrokers(known, [row.customer, ...(outcome.otherName ? [outcome.otherName] : [])], [key]);
+  if (similar.length === 0) {
+    steps.push({ title: '8. Similar brokers', status: 'skipped', detail: 'No broker with a similar name is known to the system.' });
+  } else {
+    const onRc = new Set(outcome.found ?? []);
+    const lines = similar.map((s) => {
+      const domains = ctx.facts.filter((f) => f.kind === 'domain' && f.status === 'confirmed' && f.brokerKey === s.key).map((f) => f.value);
+      const hit = domains.filter((d) => onRc.has(d));
+      if (hit.length) evidence.similarOnRc = true;
+      return `${s.name}${domains.length ? ` (domain ${domains.join(', ')}${hit.length ? ` — ${hit.join(', ')} is on this rate con` : ''})` : ''}`;
+    });
+    steps.push({ title: '8. Similar brokers', status: evidence.similarOnRc ? 'fail' : 'info', detail: `Brokers with a similar name: ${lines.join('; ')}.${evidence.similarOnRc ? ' This invoice may belong to that broker.' : ''}` });
   }
 
   return withDeepCheck(outcome, steps, decide(evidence));

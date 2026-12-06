@@ -58,3 +58,42 @@ describe('basicAudit', () => {
     expect(basicAudit({ invoiceNo: '1', broker: 'A', level: 'error', message: '', compared: true, audit })).toBe(audit);
   });
 });
+
+import { relationship, similarBrokers } from '@/lib/deepCheck';
+describe('the client and the broker', () => {
+  it('is established with several paid invoices, thin with one or two, new with none', () => {
+    expect(relationship({ paid: 5, open: 1, older: 0 }, 'AFN').status).toBe('established');
+    expect(relationship({ paid: 2, open: 0, older: 0 }, 'AFN').status).toBe('thin');
+    expect(relationship({ paid: 0, open: 3, older: 0 }, 'AFN').status).toBe('new');
+    expect(relationship({ paid: 0, open: 0, older: 0 }, 'AFN').detail).toContain('first time');
+  });
+  it('counts older paid invoices as history', () => {
+    expect(relationship({ paid: 1, open: 0, older: 4 }, 'AFN').status).toBe('established');
+  });
+});
+
+describe('similar brokers', () => {
+  const known = [
+    { key: 'arrive', name: 'ARRIVE LOGISTICS' },
+    { key: 'arrive2', name: 'Arrive Logistics, Inc.' },
+    { key: 'echo', name: 'ECHO GLOBAL LOGISTICS INC' },
+    { key: 'zip', name: 'ZIPLINE LOGISTICS, LLC' },
+  ];
+  it('finds a broker that shares the company word or the same letters', () => {
+    expect(similarBrokers(known, ['ARRIVE LOGISTICS'], ['arrive']).map((k) => k.key)).toEqual(['arrive2']);
+    expect(similarBrokers(known, ['ZIP LINE LOGISTICS'], []).map((k) => k.key)).toContain('zip');
+  });
+  it('ignores brokers that only share a generic word', () => {
+    expect(similarBrokers(known, ['TMC LOGISTICS'], [])).toEqual([]);
+  });
+});
+
+describe('the wider record', () => {
+  const base = { aiFoundSystemDomain: false, aiFoundNone: true, sequence: 'unknown', paidDomains: 'unknown', logo: 'none' } as const;
+  it('a first-time broker and earlier wrong ones add up against', () => {
+    expect(decide({ ...base, relationship: 'new', markedWrong: 3 }).against).toBe(4);
+  });
+  it('an established broker supports it', () => {
+    expect(decide({ ...base, aiFoundNone: false, relationship: 'established', paidDomains: 'same' }).level).toBe('warning');
+  });
+});

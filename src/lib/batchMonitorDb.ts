@@ -181,6 +181,35 @@ export async function loadVerdicts(since: string): Promise<VerdictRow[]> {
   return ((data ?? []) as VerdictDb[]).map(toRow);
 }
 
+export interface WrongRecord {
+  /** Invoices billed to this broker that a person confirmed were the wrong broker, at this client and at others. */
+  wrongHere: number;
+  wrongElsewhere: number;
+  /** How many other clients that happened at. */
+  clientsElsewhere: number;
+  /** The check flagged them and a person said they were fine. */
+  falseAlarms: number;
+}
+
+/** What people decided about this broker so far. Empty before the decisions table exists. */
+export async function wrongRecord(brokerKey: string, accountId: number, keyOf: (name: string) => string): Promise<WrongRecord> {
+  const out: WrongRecord = { wrongHere: 0, wrongElsewhere: 0, clientsElsewhere: 0, falseAlarms: 0 };
+  const { data, error } = await client().from('batch_monitor_verdicts').select('account_id, broker, verdict').not('verdict', 'is', null).limit(5000);
+  if (error) return out;
+  const others = new Set<number>();
+  for (const r of (data ?? []) as { account_id: number; broker: string; verdict: Verdict }[]) {
+    if (keyOf(r.broker) !== brokerKey) continue;
+    if (r.verdict === 'ok') out.falseAlarms += 1;
+    else if (Number(r.account_id) === accountId) out.wrongHere += 1;
+    else {
+      out.wrongElsewhere += 1;
+      others.add(Number(r.account_id));
+    }
+  }
+  out.clientsElsewhere = others.size;
+  return out;
+}
+
 /** Put a passed invoice up for a spot check. One already decided is left as it is. */
 export async function proposeSample(row: Omit<VerdictRow, 'verdict' | 'source'>): Promise<void> {
   const { error } = await client()
