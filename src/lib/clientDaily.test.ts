@@ -448,3 +448,20 @@ describe('a note that is only a date', () => {
     expect(groundReading({}, [{ date: '2026-11-03', note: 'called on 12/15/2026 and left a message', response: '' }]).payment.info).toBe(false);
   });
 });
+
+describe('a pay date with a short word', () => {
+  it('reads "12/23 via TPay" as the pay date, with the year of the note', () => {
+    const notes: NoteRow[] = [
+      { date: '2026-11-17', note: 'called, no answer, ps requested', response: '' },
+      { date: '2026-11-30', note: '12/23 via TPay', response: '' },
+    ];
+    const r = groundReading({}, notes);
+    expect(r.payment).toMatchObject({ info: true, date: '2026-12-23', noteDate: '2026-11-30' });
+  });
+  it('rolls a date without a year into next year when it is long before the note', () => {
+    expect(groundReading({}, [{ date: '2026-12-20', note: '1/5', response: '' }]).payment.date).toBe('2027-01-05');
+  });
+  it('does not take sentences that start with a date', () => {
+    expect(groundReading({}, [{ date: '2026-11-30', note: '10/21 broker says invoice is a duplicate', response: '' }]).payment.info).toBe(false);
+  });
+});

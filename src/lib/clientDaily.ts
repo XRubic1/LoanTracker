@@ -138,7 +138,7 @@ export interface Reading {
 }
 
 /** Bump when the reading rules change so saved readings are made again. */
-export const READING_VERSION = 3;
+export const READING_VERSION = 4;
 
 export const emptyReading = (noNotes: boolean): Reading => ({
   v: READING_VERSION,
@@ -161,14 +161,25 @@ export const normalizeText = (text: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-/** A note that is only a date ("12/15/2026") is how the portal records the date the debtor will pay. The newest such note, or null. */
+/** Words that may follow a pay date in a note ("12/23 via TPay"). */
+const PAY_DATE_WORDS = new Set(['via', 'by', 'on', 'tpay', 't-pay', 'triumph', 'triumphpay', 'ach', 'check', 'chk', 'wire', 'eft', 'pay', 'paid', 'payment', 'w/p', 'wp', 'will', 'scheduled', 'sched', 'card', 'ucard', 'direct', 'deposit', 'dd', 'quickpay', 'quick']);
+
+/**
+ * A note that is a date, alone or with a word like "via TPay" ("12/15/2026", "12/23 via TPay"), is how the portal
+ * records the date the debtor will pay. The newest such note, or null. A date without a year takes the year of the note.
+ */
 export function bareDatePayment(notes: NoteRow[]): { date: string; quote: string; noteDate: string | null } | null {
   let found: { date: string; quote: string; noteDate: string | null } | null = null;
   for (const n of notes) {
-    const m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\s*$/.exec(`${n.note}`);
-    if (!m) continue;
-    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
-    const iso = `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+    const m = /^\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?\s*(.*)$/.exec(n.note);
+    if (!m || m[4].length > 30) continue;
+    const rest = m[4].toLowerCase().split(/[^a-z/-]+/).filter(Boolean);
+    if (!rest.every((w) => PAY_DATE_WORDS.has(w))) continue;
+    const noteYear = Number((n.date ?? '').slice(0, 4)) || new Date().getUTCFullYear();
+    let year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : noteYear;
+    let iso = `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+    // No year and the date is long before the note: it means next year.
+    if (!m[3] && n.date && isIsoDay(iso) && daysBetween(iso, n.date) > 60) iso = `${year + 1}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
     if (!isIsoDay(iso)) continue;
     if (!found || (n.date ?? '') >= (found.noteDate ?? '')) found = { date: iso, quote: n.note.trim(), noteDate: n.date };
   }
