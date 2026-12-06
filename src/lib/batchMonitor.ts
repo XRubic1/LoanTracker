@@ -124,6 +124,8 @@ export function judgeInvoice(input: {
   const outcome = judgeDomains(input);
   const load = input.load;
   // A load number that fits another broker's format and not this one's: billed to the wrong broker or division.
+  // The load number the broker was billed is written on the documents: the reader just took another reference (a BOL's, a PO).
+  if (load?.status === 'other' && load.billedOnDocs) return outcome;
   if (load?.status === 'other' && outcome.kind !== 'wrong_broker') {
     // Plain digits fit many brokers: red only for a format with its own look, or a broker whose name is related.
     const mine = new Set(nameWords(outcome.broker));
@@ -136,7 +138,7 @@ export function judgeInvoice(input: {
       level: distinctive || related ? 'error' : 'warning',
       kind: 'wrong_load',
       label: 'Load of another broker',
-      message: `Load ${load.number} looks like ${load.others.join(' / ')}, not ${outcome.broker}. ${outcome.broker}'s loads look like ${load.expected.join(', ')}.${outcome.message ? ` ${outcome.message}` : ''}`,
+      message: `Load ${load.number} looks like ${load.others.join(' / ')}, not ${outcome.broker}. ${outcome.broker}'s loads look like ${load.expected.join(', ')}.${load.billed ? ` The billed load ${load.billed} is not written on any page of the documents.` : ''}${outcome.message ? ` ${outcome.message}` : ''}`,
     };
   }
   return outcome;

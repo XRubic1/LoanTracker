@@ -110,6 +110,14 @@ export function loadApprovals(facts: BrokerFact[], brokerKeys: Set<string>): { b
   return out;
 }
 
+/** The first page (after the carrier's own invoice) that has this load number written on it, whichever reference the reader took. */
+export function findLoadOnPages(load: string, pages: { file: string; page: number; lines: string[] }[]): { file: string; page: number } | null {
+  const wanted = load.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (wanted.length < 5) return null;
+  for (const p of pages) if (p.lines.join(' ').toLowerCase().replace(/[^a-z0-9]/g, '').includes(wanted)) return { file: p.file, page: p.page };
+  return null;
+}
+
 /** Every number-like word on these lines: what the load number could be, whichever the reader took. */
 export function candidateLoads(lines: string[]): string[] {
   const found = new Set<string>();
@@ -128,6 +136,11 @@ export interface LoadJudgement {
   expected: string[];
   /** The brokers whose shapes the number fits, when it is not this broker's. */
   others: string[];
+  /** The load number the broker was billed (the portal's), when it was looked up because the rate con's did not fit. */
+  billed?: string;
+  /** Whether the billed number is written on one of the documents' pages (the carrier's own invoice left out), and where. */
+  billedOnDocs?: boolean;
+  billedAt?: string;
   /** The format that settled it has its own look: fixed leading digits or letters, not just a count of digits. */
   specific: boolean;
 }

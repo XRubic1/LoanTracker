@@ -30,7 +30,8 @@ import { loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
 import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/verdicts';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
-import { candidateLoads, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
+import { searchPortalInvoices } from '@/lib/portalUpload';
+import { candidateLoads, findLoadOnPages, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
 import { deepCheck, setupLook, type PaidCache } from '@/lib/deepCheckRun';
 import { basicAudit } from '@/lib/deepCheck';
 import type { BrokerLogo } from '@/lib/logoMatch';
@@ -297,8 +298,23 @@ export function BatchMonitorPanel({
               });
               const loadNo = read?.rateCon.load ?? '';
               rateLoad[index] = loadNo;
-              const load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts, candidateLoads(rateConPages(pages).flatMap((p) => p.lines))) : undefined;
+              let load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts, candidateLoads(rateConPages(pages).flatMap((p) => p.lines))) : undefined;
+              // The reader may have taken a BOL's or a PO's reference: look for the number the broker was billed on the documents.
+              if (load?.status === 'other') {
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · looking for the billed load number in the documents`));
+                try {
+                  const { invoices } = await searchPortalInvoices({ accountId: account.id, invoice: row.invoice_no });
+                  const billed = invoices.find((i) => i.invoiceKey === row.invoice_key)?.poId?.trim() ?? '';
+                  if (billed) {
+                    const where = findLoadOnPages(billed, rateConPages(pages));
+                    load = { ...load, billed, billedOnDocs: Boolean(where), billedAt: where ? `page ${where.page} of ${where.file}` : undefined };
+                  }
+                } catch {
+                  // Without the portal's number the reader's pick stands.
+                }
+              }
               outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
+              if (load?.billedOnDocs && load.billed) rateLoad[index] = load.billed;
               const kind = outcomes[index].kind;
               // Everything the plain comparison could not settle goes to the AI, which reads who the broker is without being told.
               const unsettled = outcomes[index].level !== 'ok' && (kind === 'not_on_rc' || kind === 'not_set_up' || kind === 'lookalike' || kind === 'wrong_broker');

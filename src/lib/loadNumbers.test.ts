@@ -62,3 +62,19 @@ describe('refined formats with fixed leading digits', () => {
     expect(judgeLoad('12345678', 'arrive', facts).status).toBe('misfit');
   });
 });
+
+import { findLoadOnPages } from '@/lib/loadNumbers';
+describe('the billed load number on the documents', () => {
+  const pages = [
+    { file: 'a.pdf', page: 2, lines: ['Rate Confirmation Order 929775420'] },
+    { file: 'a.pdf', page: 4, lines: ['BOL', 'Ref: 4-1102-9987', 'PRO 5535124'] },
+  ];
+  it('finds a number wherever it is written, however it is punctuated', () => {
+    expect(findLoadOnPages('4-1102-9987', pages)).toEqual({ file: 'a.pdf', page: 4 });
+    expect(findLoadOnPages('41102 9987', pages)).toEqual({ file: 'a.pdf', page: 4 });
+  });
+  it('finds nothing for a number that is not there or is too short to mean anything', () => {
+    expect(findLoadOnPages('9999999', pages)).toBeNull();
+    expect(findLoadOnPages('123', pages)).toBeNull();
+  });
+});

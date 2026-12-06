@@ -292,3 +292,16 @@ describe('judgeBatch with invoices marked OK', () => {
     expect(judgeBatch([{ ...bad, markedOk: true }])).toBe('ok');
   });
 });
+
+describe('judgeInvoice when the billed load is on the documents', () => {
+  const check = { brokerKey: 'echo', status: 'missing', domains: [], trusted: ['echo.com'], problems: [], wrongBroker: [], load: { status: 'none' } } as unknown as Parameters<typeof judgeInvoice>[0]['check'];
+  const load = { status: 'other' as const, number: '929775420', expected: ['#########'], others: ['FLS'], specific: true };
+  it('does not call the load another broker\'s', () => {
+    expect(judgeInvoice({ invoiceNo: '1', brokerName: 'ECHO', documents: 'read', check, load: { ...load, billed: '5535124', billedOnDocs: true } }).kind).not.toBe('wrong_load');
+  });
+  it('says the billed load is not on the documents when it is not', () => {
+    const out = judgeInvoice({ invoiceNo: '1', brokerName: 'ECHO', documents: 'read', check, load: { ...load, billed: '5535124', billedOnDocs: false } });
+    expect(out.kind).toBe('wrong_load');
+    expect(out.message).toContain('5535124 is not written');
+  });
+});
