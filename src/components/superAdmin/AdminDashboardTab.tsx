@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
 import { buildAdminDashboard, type RiskLevel } from '@/lib/adminDashboard';
 import { AdminDetailView, type DetailKind } from '@/components/superAdmin/AdminDetailView';
 import { ClientProfile } from '@/components/ClientProfile';
-import { setAnalysisOwner } from '@/lib/clientAnalysisApi';
+import { setAnalysisOwner, snapshotAnalysis } from '@/lib/clientAnalysisApi';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
 
 const todayLocal = () => {
@@ -243,6 +243,9 @@ export function AdminDashboardTab() {
   const [open, setOpen] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(true);
   const [view, setView] = useState<DetailKind | null>(null);
+  /** Progress of "Populate" (A/R aging), null when not running. */
+  const [fill, setFill] = useState<{ done: number; total: number; failed: number } | null>(null);
+  const stopFill = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -278,6 +281,32 @@ export function AdminDashboardTab() {
       todayLocal()
     );
   }, [data, company]);
+
+  /** Temporary: reads today's portal figures (with A/R aging) for every client that has none yet, a few at a time. */
+  const populateAging = async () => {
+    if (!data || fill) return;
+    const todo = data.ar.filter((r) => !r.aging).map((r) => ({ id: r.accountId, owner: data.companies.find((c) => c.id === r.companyId)?.ownerId ?? null }));
+    if (todo.length === 0) return;
+    stopFill.current = false;
+    const progress = { done: 0, total: todo.length, failed: 0 };
+    setFill({ ...progress });
+    let next = 0;
+    const worker = async () => {
+      while (!stopFill.current && next < todo.length) {
+        const job = todo[next++];
+        try {
+          await snapshotAnalysis(job.id, job.owner);
+        } catch {
+          progress.failed += 1;
+        }
+        progress.done += 1;
+        setFill({ ...progress });
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    setFill(null);
+    await load();
+  };
 
   const q = query.trim().toLowerCase();
   const list = useMemo(() => {
@@ -434,7 +463,31 @@ export function AdminDashboardTab() {
 
       {/* Money panels: all the same size */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <Panel icon="clock" title="A/R aging">
+        <Panel
+          icon="clock"
+          title="A/R aging"
+          right={
+            fill ? (
+              <span className="flex items-center gap-2 text-[11px] text-muted tabular-nums">
+                {fill.done}/{fill.total}
+                {fill.failed > 0 && ` · ${fill.failed} failed`}
+                <button type="button" onClick={() => (stopFill.current = true)} className="underline hover:text-ink">
+                  Stop
+                </button>
+              </span>
+            ) : data.ar.some((r) => !r.aging) ? (
+              <button
+                type="button"
+                onClick={() => void populateAging()}
+                className="flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-ink hover:bg-[var(--color-row-hover)]"
+                title="Read today's A/R aging from the portal for every client that has none"
+              >
+                <AdminIcon name="refresh" className="w-3 h-3" />
+                Populate ({data.ar.filter((r) => !r.aging).length})
+              </button>
+            ) : undefined
+          }
+        >
           {dash.ar.aging == null ? (
             <div className="text-sm text-muted py-6 text-center">Fills in after the next daily check</div>
           ) : (
