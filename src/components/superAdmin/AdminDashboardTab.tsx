@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAdminDashboardData, type AdminDashboardData } from '@/lib/supabase-db';
-import { buildAdminDashboard, type ClientRisk, type RiskLevel } from '@/lib/adminDashboard';
-import { Badge } from '@/components/Badge';
-import { Modal } from '@/components/Modal';
+import { buildAdminDashboard, type RiskLevel } from '@/lib/adminDashboard';
+import { ClientProfile } from '@/components/ClientProfile';
 import { AdminIcon, type AdminIconName } from '@/components/superAdmin/AdminIcon';
-import { getClientInsuranceStatusLabel } from '@/lib/clientInsuranceUtils';
-import { fmtDate } from '@/lib/utils';
 
 const todayLocal = () => {
   const t = new Date();
@@ -109,137 +106,6 @@ function SalesChart({ months }: { months: { month: string; sales: number; invoic
           <span className="text-[10px] text-muted">{MONTHS[Number(m.month.slice(5, 7)) - 1]}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-function ClientDetail({ c, onClose }: { c: ClientRisk; onClose: () => void }) {
-  const reg = c.registry;
-  return (
-    <Modal open onClose={onClose} title={c.name} panelClassName="panel-surface rounded-xl p-5 w-[640px] max-w-[95vw] max-h-[88vh] overflow-auto">
-      <div className="flex items-center justify-between gap-3 -mt-1 mb-3 text-xs text-muted">
-        <span className="flex items-center gap-1.5">
-          <AdminIcon name="building" className="w-3.5 h-3.5" />
-          {c.companyName ?? 'No team'}
-        </span>
-        <span className="flex items-center gap-1.5 text-ink">
-          <RiskDot level={c.level} />
-          <span className="tabular-nums">{c.score}</span>
-        </span>
-      </div>
-
-      {c.signals.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5 mb-4">
-          {c.signals.map((s) => (
-            <span key={s.label} className="inline-flex items-center gap-1 border border-border px-2 py-0.5 text-[11px] text-ink">
-              <AdminIcon name="alert" className="w-3 h-3" />
-              {s.label}
-            </span>
-          ))}
-        </div>
-      ) : (
-        <div className="flex items-center gap-1.5 mb-4 text-xs text-muted">
-          <AdminIcon name="check" className="w-3.5 h-3.5" /> No warnings
-        </div>
-      )}
-
-      <div className="grid grid-cols-3 gap-3 mb-4">
-        <Stat label="Loans owed" value={money(c.loanOutstanding)} />
-        <Stat label="Reserve left" value={money(c.reserveRemaining)} />
-        <Stat label="Fuel owed" value={money(c.fuelOwed)} />
-      </div>
-
-      {c.ar && (
-        <DetailList icon="bank" title="A/R & sales">
-          <DetailRow left="A/R" right={c.ar.change30 != null ? <span className="text-[11px] text-muted tabular-nums">{c.ar.change30 >= 0 ? '+' : '-'}{short(Math.abs(c.ar.change30))} / 30d</span> : null} value={money(c.ar.balance)} />
-          {c.ar.creditLimit > 0 && <DetailRow left="Credit limit" right={<span className="text-[11px] text-muted tabular-nums">{Math.round(c.ar.usedPercent)}% used</span>} value={money(c.ar.creditLimit)} />}
-          <DetailRow left="Reserves (cash / escrow)" right={null} value={`${money(c.ar.cashReserves)} / ${money(c.ar.escrowReserves)}`} />
-          {c.ar.months.map((m) => (
-            <DetailRow key={m.month} left={`Sales ${m.month.slice(0, 7)}`} right={m.invoiceCount != null ? <span className="text-[11px] text-muted">{m.invoiceCount} inv</span> : null} value={m.sales != null ? money(m.sales) : '—'} />
-          ))}
-        </DetailList>
-      )}
-      {c.loans.length > 0 && (
-        <DetailList icon="coins" title="Loans">
-          {c.loans.map(({ loan, remaining, overdueWeeks }) => (
-            <DetailRow
-              key={loan.id}
-              left={`${loan.ref || `#${loan.id}`} · ${loan.paidCount}/${loan.totalInstallments}`}
-              right={loan.paidCount >= loan.totalInstallments ? <Badge variant="closed">Closed</Badge> : overdueWeeks > 0 ? <Badge variant="overdue">{overdueWeeks}w late</Badge> : <Badge variant="ok">On track</Badge>}
-              value={money(remaining)}
-            />
-          ))}
-        </DetailList>
-      )}
-      {c.reserves.length > 0 && (
-        <DetailList icon="wallet" title="Reserves">
-          {c.reserves.map(({ reserve, remaining, overdue }) => (
-            <DetailRow
-              key={reserve.id}
-              left={`${reserve.paidCount}/${reserve.installments} deducted`}
-              right={reserve.paidCount >= reserve.installments ? <Badge variant="closed">Done</Badge> : overdue ? <Badge variant="overdue">Late</Badge> : <Badge variant="ok">On track</Badge>}
-              value={money(remaining)}
-            />
-          ))}
-        </DetailList>
-      )}
-      {c.dues.length > 0 && (
-        <DetailList icon="fuel" title="Fuel">
-          {c.dues.map(({ due, remaining, status }) => (
-            <DetailRow
-              key={due.id}
-              left={`${due.payee} · week ${fmtDate(due.weekStart)}`}
-              right={status === 'past_due' ? <Badge variant="overdue">Past due</Badge> : <Badge variant="due">Open</Badge>}
-              value={money(remaining)}
-            />
-          ))}
-        </DetailList>
-      )}
-      {c.insurance && (
-        <DetailList icon="shield" title="Insurance">
-          <DetailRow left={`MC ${c.insurance.mc || '—'} · DOT ${c.insurance.dot || '—'}`} right={null} value={getClientInsuranceStatusLabel(c.insurance)} />
-        </DetailList>
-      )}
-      {reg && (
-        <DetailList icon="users" title="Client">
-          <DetailRow left="Pays by" right={null} value={reg.expenses ?? '—'} />
-          {reg.email && (
-            <DetailRow left={<span className="flex items-center gap-1.5"><AdminIcon name="mail" className="w-3.5 h-3.5" />Email</span>} right={null} value={reg.email.split(';')[0]} />
-          )}
-          {reg.started_date && <DetailRow left="Started" right={null} value={fmtDate(reg.started_date)} />}
-          {reg.warning_note?.trim() && <DetailRow left="Note" right={null} value={reg.warning_note} />}
-        </DetailList>
-      )}
-
-      <div className="flex justify-end mt-4">
-        <button type="button" onClick={onClose} className="rounded border border-border bg-surface px-3 py-1 text-[12px] text-ink hover:bg-[var(--color-row-hover)]">
-          Close
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function DetailList({ icon, title, children }: { icon: AdminIconName; title: string; children: React.ReactNode }) {
-  return (
-    <div className="mb-3">
-      <div className="flex items-center gap-1.5 text-[10px] text-label uppercase tracking-[0.05em] mb-1">
-        <AdminIcon name={icon} className="w-3.5 h-3.5" />
-        {title}
-      </div>
-      <div className="border border-border divide-y divide-[var(--color-border-subtle)]">{children}</div>
-    </div>
-  );
-}
-
-function DetailRow({ left, right, value }: { left: React.ReactNode; right: React.ReactNode; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm">
-      <span className="min-w-0 truncate text-muted">{left}</span>
-      <span className="flex items-center gap-2 shrink-0">
-        {right}
-        <span className="tabular-nums text-ink max-w-[220px] truncate">{value}</span>
-      </span>
     </div>
   );
 }
@@ -528,7 +394,17 @@ export function AdminDashboardTab() {
         </Panel>
       )}
 
-      {opened && <ClientDetail c={opened} onClose={() => setOpen(null)} />}
+      {opened && (
+        <ClientProfile
+          name={opened.name}
+          clients={data.clients.filter((r) => r.companyId === opened.companyId).map((r) => r.client)}
+          loans={data.loans.filter((r) => r.companyId === opened.companyId).map((r) => r.loan)}
+          reserves={data.reserves.filter((r) => r.companyId === opened.companyId).map((r) => r.reserve)}
+          aaaDues={data.dues.filter((r) => r.companyId === opened.companyId).map((r) => r.due)}
+          clientInsurance={data.insurance.filter((r) => r.companyId === opened.companyId).map((r) => r.insurance)}
+          onClose={() => setOpen(null)}
+        />
+      )}
     </div>
   );
 }
