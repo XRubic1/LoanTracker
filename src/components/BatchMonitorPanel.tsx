@@ -33,7 +33,7 @@ import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearR
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { searchPortalInvoices } from '@/lib/portalUpload';
 import { candidateLoads, findLoadOnPages, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
-import { deepCheck, setupLook, type PaidCache } from '@/lib/deepCheckRun';
+import { deepCheck, newHistoryCache, setupLook } from '@/lib/deepCheckRun';
 import { basicAudit } from '@/lib/deepCheck';
 import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
@@ -147,7 +147,7 @@ export function BatchMonitorPanel({
   /** Suspected wrong brokers the deeper look may still be made on in this run. */
   const deepBudget = useRef(40);
   /** What each broker's paid rate cons showed, kept for a run. */
-  const paidCache = useRef<PaidCache>(new Map());
+  const paidCache = useRef(newHistoryCache());
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -337,16 +337,16 @@ export function BatchMonitorPanel({
                 }
               }
               // A broker the system holds no domain for: what its paid rate cons usually show, and a domain to approve.
-              if (latest.current.aiCheck && outcomes[index].kind === 'not_set_up' && outcomes[index].level === 'warning') {
+              if (latest.current.aiCheck && outcomes[index].kind === 'not_set_up' && outcomes[index].level === 'warning' && !outcomes[index].otherName) {
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · looking at the broker's paid rate cons`));
                 try {
-                  outcomes[index] = await setupLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], invoicePages }, paidCache.current);
+                  outcomes[index] = await setupLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], invoicePages, accounts: accounts.map((a) => ({ id: a.id, label: a.label })), history: paidCache.current });
                 } catch {
                   // Extra: without it the row stays as it was.
                 }
               }
               // A suspected wrong broker is looked at again, several ways, each written down (a capped number a run).
-              if (latest.current.aiCheck && outcomes[index].level === 'error' && deepBudget.current > 0) {
+              if (latest.current.aiCheck && (outcomes[index].level === 'error' || outcomes[index].otherName) && deepBudget.current > 0) {
                 deepBudget.current -= 1;
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · checking again, several ways`));
                 try {
@@ -360,6 +360,8 @@ export function BatchMonitorPanel({
                     loadNo: read?.rateCon.load ?? '',
                     logos: latest.current.logos,
                     invoicePages,
+                    accounts: accounts.map((a) => ({ id: a.id, label: a.label })),
+                    history: paidCache.current,
                   });
                 } catch {
                   // The deeper look is extra: without it the first verdict stands.
@@ -401,7 +403,7 @@ export function BatchMonitorPanel({
       stop.current = false;
       imageBudget.current = 60;
       deepBudget.current = 40;
-      paidCache.current = new Map();
+      paidCache.current = newHistoryCache();
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
       const chosen = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       // For testing, the clients can be taken in a random order: the first ones are then a different sample each time.

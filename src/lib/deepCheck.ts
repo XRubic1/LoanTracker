@@ -96,6 +96,10 @@ export interface Evidence {
   paidDomains: 'same' | 'different' | 'unknown';
   /** The saved logo of the billed broker: found on the rate con, absent, or none saved. */
   logo: 'found' | 'absent' | 'none';
+  /** The system holds no domain for the billed broker: the first reading had nothing to compare with, so it is no evidence. */
+  systemEmpty?: boolean;
+  /** The AI read a different company as the broker. */
+  otherName?: boolean;
 }
 
 /** The verdict from every check. A rate con the reader missed a domain on is cleared; wrong needs several checks to agree. */
@@ -103,7 +107,7 @@ export function decide(e: Evidence): Verdict {
   if (e.aiFoundSystemDomain) {
     return { level: 'ok', label: 'Matches (AI found the domain)', against: 0, support: 1, summary: 'The first reading missed the broker’s domain; the AI found it on the rate con.' };
   }
-  const against = (e.aiFoundNone ? 1 : 0) + (e.sequence === 'unlike' ? 1 : 0) + (e.paidDomains === 'different' ? 1 : 0) + (e.logo === 'absent' ? 1 : 0) + 1; // the first reading
+  const against = (e.aiFoundNone ? 1 : 0) + (e.sequence === 'unlike' ? 1 : 0) + (e.paidDomains === 'different' ? 1 : 0) + (e.logo === 'absent' ? 1 : 0) + (e.systemEmpty ? 0 : 1) + (e.otherName ? 1 : 0); // the first reading, and the AI's different name
   // The same domains on this broker's own paid rate cons is the strongest sign: that is what its rate cons look like.
   const support = (e.sequence === 'fits' ? 1 : 0) + (e.paidDomains === 'same' ? 2 : 0) + (e.logo === 'found' ? 1 : 0);
   if (support >= 2 && against <= support + 1) {

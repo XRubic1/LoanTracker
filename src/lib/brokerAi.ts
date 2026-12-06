@@ -113,7 +113,7 @@ export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null
     if (known) {
       return { ...outcome, level: 'error', kind: 'other_company', label: 'Other broker', aiChecked: true, found: identity.domains, message: `The rate con is for ${known}, not ${outcome.broker}. ${evidence}`, aiNote: evidence };
     }
-    return { ...outcome, aiChecked: true, aiNote: `Name on the rate con: ${identity.name} ${evidence}`, message: `${outcome.message} (The AI reads the rate con's broker as ${identity.name}, which is not a broker the system knows: check the picture.)` };
+    return { ...outcome, aiChecked: true, otherName: identity.name, aiNote: `Name on the rate con: ${identity.name} ${evidence}`, message: `${outcome.message} (The AI reads the rate con's broker as ${identity.name}, which is not a broker the system knows: check the picture.)` };
   }
   const seenSystem = identity.domains.find((d) => system.some((s) => s.toLowerCase() === d));
   const misread = identity.domains.map((d) => ({ d, s: system.find((s) => misreadOf(d, s.toLowerCase())) })).find((x) => x.s);

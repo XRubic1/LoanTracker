@@ -1,22 +1,67 @@
 /**
  * Runs the deeper look at one suspected wrong broker: asks the AI for every email on the rate con, compares the load
- * number with the broker's paid invoices of the last two months and the domains on their rate cons, and looks for the
- * broker's saved logo. Every step is written down. A step that cannot run says so and never decides alone.
+ * number with the broker's recent paid invoices and the domains on their rate cons, and looks for the broker's saved
+ * logo. The paid invoices come from this client, and from other clients that billed the same broker when this one has
+ * too few. Every step is written down. A step that cannot run says so and never decides alone.
  */
 import { getSupabase } from '@/lib/supabase';
 import type { ReadPage } from '@/lib/batchReading';
 import { findPageDomains } from '@/lib/brokerDomains';
 import { isCarriersDomain } from '@/lib/brokerKnowledge';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
-import { checkInventory, decide, sequenceFit, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
+import { checkInventory, decide, FEWEST_PAID, sequenceFit, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
 import { splitInvoices } from '@/lib/history';
 import { candidateLoads } from '@/lib/loadNumbers';
 import { markInvoicePages } from '@/lib/invoiceLength';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
-import { searchPortalInvoices } from '@/lib/portalUpload';
+import { brokerLedger } from '@/lib/brokerLedgerDb';
+import { searchPortalInvoices, type PortalInvoice } from '@/lib/portalUpload';
 import { valuePages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
 import { drawLogoPages, readInvoiceFiles } from '@/lib/readInvoiceDocs';
+
+/** Recent means this many days: a broker's load numbers still follow one another over that time. */
+const RECENT_DAYS = 62;
+/** How far back paid invoices are taken when the last two months gave too few. */
+const WIDER_DAYS = 183;
+/** Paid rate cons read for their domains. */
+const READ_PAID = 3;
+
+/** A paid invoice of the broker, and which client billed it. */
+interface PaidItem {
+  accountId: number;
+  label: string;
+  invoice: PortalInvoice;
+}
+
+export interface PaidHistory {
+  /** This client's own recent paid invoices, from the portal. */
+  items: PaidItem[];
+  /** The load numbers to follow: this client's, and when it has too few, those learned from other clients. */
+  loads: string[];
+  /** How far back this client's invoices reach, in days. */
+  days: number;
+  /** Where the history came from, in words. */
+  from: string;
+  /** Every other client's learned paid invoices of this broker, with the domains on their rate cons. */
+  ledger: { domains: PaidDomains; clients: string[] };
+}
+
+export interface PaidDomains {
+  /** Paid rate cons that could be read. */
+  read: number;
+  /** How many of them show each domain. */
+  count: Map<string, number>;
+  /** Where they were read, in words. */
+  source: string;
+}
+
+/** What a run remembers, so a broker with many invoices is looked up once. */
+export interface HistoryCache {
+  byBroker: Map<string, Promise<PaidHistory>>;
+  domains: Map<string, Promise<PaidDomains>>;
+}
+export const newHistoryCache = (): HistoryCache => ({ byBroker: new Map(), domains: new Map() });
 
 export interface DeepContext {
   account: { id: number; label: string };
@@ -31,12 +76,10 @@ export interface DeepContext {
   loadNo: string;
   logos: BrokerLogo[];
   invoicePages: number;
+  /** Every client, to name the ones the learned history came from. */
+  accounts: { id: number; label: string }[];
+  history: HistoryCache;
 }
-
-/** Recent means this many days: a broker's load numbers still follow one another over that time. */
-const RECENT_DAYS = 62;
-/** Paid rate cons read for their domains. */
-const READ_PAID = 3;
 
 async function askInventory(pages: string[]): Promise<Record<string, unknown>> {
   const supabase = getSupabase();
@@ -49,15 +92,100 @@ async function askInventory(pages: string[]): Promise<Record<string, unknown>> {
 }
 
 const list = (items: string[]) => (items.length ? items.join(', ') : 'none');
+const since = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+const newestFirst = (a: PaidItem, b: PaidItem) => (b.invoice.invoiceDate ?? '').localeCompare(a.invoice.invoiceDate ?? '');
+
+/**
+ * The broker's recent paid invoices: this client's from the portal, and what the learning already holds about the
+ * broker at every other client (their paid rate cons' domains, and load numbers), which is one database query and no
+ * portal login.
+ */
+async function gatherPaid(ctx: Pick<DeepContext, 'account' | 'row' | 'accounts' | 'history'>): Promise<PaidHistory> {
+  const { account, row, history } = ctx;
+  const key = brokerKey(row.customer);
+  const cacheKey = `${account.id}:${key}`;
+  const known = history.byBroker.get(cacheKey);
+  if (known) return known;
+  const work = (async (): Promise<PaidHistory> => {
+    const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
+    const own: PaidItem[] = splitInvoices(invoices, row.customer).paid.map((invoice) => ({ accountId: account.id, label: account.label, invoice }));
+    const within = (days: number) => own.filter((i) => !i.invoice.invoiceDate || i.invoice.invoiceDate >= since(days));
+    let days = RECENT_DAYS;
+    let items = within(RECENT_DAYS);
+    if (items.length < FEWEST_PAID) {
+      days = WIDER_DAYS;
+      items = within(WIDER_DAYS);
+    }
+    items.sort(newestFirst);
+
+    // What the learning holds about this broker at every client.
+    const labelOf = new Map(ctx.accounts.map((a) => [a.id, a.label]));
+    const ledger = await brokerLedger(key).catch(() => ({ reads: [], loads: [] }));
+    const others = ledger.reads.filter((r) => r.accountId !== account.id);
+    const count = new Map<string, number>();
+    for (const r of others) for (const d of new Set(r.domains)) count.set(d, (count.get(d) ?? 0) + 1);
+    const clients = [...new Set(others.map((r) => labelOf.get(r.accountId) ?? `client ${r.accountId}`))];
+    const domains: PaidDomains = { read: others.length, count, source: `${clients.length} other client${clients.length === 1 ? '' : 's'} (${clients.slice(0, 4).join(', ')}${clients.length > 4 ? '…' : ''}), from the paid invoices already learned` };
+
+    // Load numbers: this client's when it has enough; else the newest few learned at each other client.
+    let loads = items.map((i) => i.invoice.poId);
+    let from = 'this client';
+    if (items.length < FEWEST_PAID) {
+      const perClient = new Map<number, string[]>();
+      for (const l of ledger.loads) {
+        if (l.accountId === account.id) continue;
+        const have = perClient.get(l.accountId) ?? [];
+        if (have.length < 3) perClient.set(l.accountId, [...have, l.load]);
+      }
+      const learned = [...perClient.values()].flat();
+      if (learned.length > 0) {
+        loads = [...loads, ...learned];
+        from = `${items.length ? 'this client and ' : ''}${perClient.size} other client${perClient.size === 1 ? '' : 's'}`;
+      }
+    }
+    return { items, loads, days, from, ledger: { domains, clients } };
+  })();
+  history.byBroker.set(cacheKey, work);
+  work.catch(() => history.byBroker.delete(cacheKey));
+  return work;
+}
+
+/** The domains on the broker's paid rate cons: this client's last few read now, or else the learned ones from other clients. */
+async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoicePages' | 'history'>, paid: PaidHistory): Promise<PaidDomains> {
+  const key = `${ctx.account.id}:${brokerKey(ctx.row.customer)}`;
+  const known = ctx.history.domains.get(key);
+  if (known) return known;
+  const work = (async (): Promise<PaidDomains> => {
+    const out: PaidDomains = { read: 0, count: new Map(), source: 'this client' };
+    for (const item of paid.items) {
+      if (out.read >= READ_PAID) break;
+      const { result } = await readInvoiceFiles(item.accountId, { invoiceKey: item.invoice.invoiceKey, invoiceNo: item.invoice.invoiceNo }, { keepScans: true });
+      if (result.kind !== 'doc') continue;
+      const rateCon = valuePages(markInvoicePages(result.pages, ctx.invoicePages));
+      if (rateCon.length === 0) continue;
+      out.read += 1;
+      for (const d of new Set(findPageDomains(rateCon).filter((f) => !isCarriersDomain(f.domain, ctx.row.customer, item.label)).map((f) => f.domain))) {
+        out.count.set(d, (out.count.get(d) ?? 0) + 1);
+      }
+    }
+    // Too few read here: the other clients' learned paid invoices say what this broker's rate cons show.
+    return out.read >= 2 || paid.ledger.domains.read < 2 ? out : paid.ledger.domains;
+  })();
+  ctx.history.domains.set(key, work);
+  work.catch(() => ctx.history.domains.delete(key));
+  return work;
+}
+
+const windowWords = (days: number) => (days > 100 ? 'last 6 months' : 'last 2 months');
 
 export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
   const { account, row, outcome, system } = ctx;
   const steps: AuditStep[] = [];
-  const evidence: Evidence = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none' };
+  const evidence: Evidence = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none', systemEmpty: system.length === 0, otherName: Boolean(outcome.otherName) };
 
   steps.push({
     title: '1. Domain on the rate con against the system',
-    status: 'fail',
+    status: system.length === 0 ? 'skipped' : 'fail',
     detail: `The system holds ${(outcome.expected ?? []).length ? list(outcome.expected ?? []) : 'no domain'} for ${row.customer.trim()}; the first reading found ${list(outcome.found ?? [])} on the rate con. ${outcome.message}`.trim(),
   });
 
@@ -72,46 +200,40 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     steps.push({
       title: '2. AI reads the rate con again for every email',
       status: evidence.aiFoundSystemDomain ? 'pass' : 'fail',
-      detail: `The AI lists ${list(domains)} (words checked against the page). ${missed.length ? `The first reading missed: ${missed.join(', ')}. ` : 'It found nothing the first reading had not. '}${evidence.aiFoundSystemDomain ? 'The system’s domain is among them.' : (system.length ? `None is ${list(system)}.` : 'The system holds no domain to look for.')}`,
+      detail: `The AI lists ${list(domains)} (words checked against the page). ${missed.length ? `The first reading missed: ${missed.join(', ')}. ` : 'It found nothing the first reading had not. '}${evidence.aiFoundSystemDomain ? 'The system’s domain is among them.' : system.length ? `None is ${list(system)}.` : 'The system holds no domain to look for.'}`,
     });
   } catch (err) {
     steps.push({ title: '2. AI reads the rate con again for every email', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the AI could not be reached'}.` });
   }
   if (evidence.aiFoundSystemDomain) return withDeepCheck(outcome, steps, decide(evidence));
 
-  // 3. The broker's paid invoices of the last two months: the load number's sequence, and the domains their rate cons show.
+  // 3 and 4. The broker's paid invoices: this client's, or other clients' when it has too few.
   try {
-    const cutoff = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
-    const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
-    const recent = splitInvoices(invoices, row.customer).paid.filter((i) => !i.invoiceDate || i.invoiceDate >= cutoff);
-    const fit = sequenceFit(ctx.loadNo, recent.map((i) => i.poId), candidateLoads(ctx.rateConText));
+    const paid = await gatherPaid(ctx);
+    const fit = sequenceFit(ctx.loadNo, paid.loads, candidateLoads(ctx.rateConText));
     evidence.sequence = fit.status;
-    steps.push({ title: '3. Load number against the broker’s paid invoices (last 2 months)', status: fit.status === 'fits' ? 'pass' : fit.status === 'unlike' ? 'fail' : 'skipped', detail: fit.detail });
+    steps.push({
+      title: `3. Load number against the broker’s paid invoices (${windowWords(paid.days)})`,
+      status: fit.status === 'fits' ? 'pass' : fit.status === 'unlike' ? 'fail' : 'skipped',
+      detail: `${fit.detail} Paid invoices from ${paid.from}.`,
+    });
 
-    const seen = new Set<string>();
-    let readCount = 0;
-    for (const paid of recent.slice(0, READ_PAID)) {
-      const { result } = await readInvoiceFiles(account.id, { invoiceKey: paid.invoiceKey, invoiceNo: paid.invoiceNo }, { keepScans: true });
-      if (result.kind !== 'doc') continue;
-      const rateCon = valuePages(markInvoicePages(result.pages, ctx.invoicePages));
-      if (rateCon.length === 0) continue;
-      readCount += 1;
-      for (const d of findPageDomains(rateCon)) if (!isCarriersDomain(d.domain, row.customer, account.label)) seen.add(d.domain);
-    }
+    const domains = await paidDomainsOf(ctx, paid);
     const mine = outcome.found ?? [];
-    if (readCount >= 2 && seen.size > 0) {
-      const shared = mine.filter((d) => seen.has(d));
+    const seen = [...domains.count.keys()];
+    if (domains.read >= 2 && seen.length > 0) {
+      const shared = mine.filter((d) => domains.count.has(d));
       evidence.paidDomains = shared.length > 0 ? 'same' : 'different';
       steps.push({
         title: '4. Layout: the domains on the broker’s paid rate cons',
         status: shared.length > 0 ? 'pass' : 'fail',
-        detail: `${readCount} paid rate cons show ${list([...seen])}; this one shows ${list(mine)}${shared.length > 0 ? `, which they share (${list(shared)})` : ', none of which they show'}.`,
+        detail: `${domains.read} paid rate cons (${domains.source}) show ${list(seen)}; this one shows ${list(mine)}${shared.length > 0 ? `, which they share (${list(shared)})` : ', none of which they show'}.`,
       });
     } else {
-      steps.push({ title: '4. Layout: the domains on the broker’s paid rate cons', status: 'skipped', detail: readCount < 2 ? `Only ${readCount} paid rate con could be read in the last 2 months.` : 'The paid rate cons showed no domain.' });
+      steps.push({ title: '4. Layout: the domains on the broker’s paid rate cons', status: 'skipped', detail: domains.read < 2 ? `Only ${domains.read} paid rate con could be read (${domains.source}).` : 'The paid rate cons showed no domain.' });
     }
   } catch (err) {
-    steps.push({ title: '3. Load number against the broker’s paid invoices (last 2 months)', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the portal could not be searched'}.` });
+    steps.push({ title: '3. Load number against the broker’s paid invoices', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the portal could not be searched'}.` });
   }
 
   // 5. The broker's saved logo on the rate con.
@@ -141,73 +263,41 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
 
 // ---- a broker with no domain in the system ----
 
-export interface PaidDomains {
-  /** Paid rate cons of the last two months that could be read. */
-  read: number;
-  /** How many of them show each domain. */
-  count: Map<string, number>;
-}
-
-/** Remembers each broker's paid-rate-con domains for a run, so a broker with many invoices is looked up once. */
-export type PaidCache = Map<string, Promise<PaidDomains>>;
-
-async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoicePages'>): Promise<PaidDomains> {
-  const { account, row } = ctx;
-  const cutoff = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
-  const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
-  const recent = splitInvoices(invoices, row.customer).paid.filter((i) => !i.invoiceDate || i.invoiceDate >= cutoff);
-  const out: PaidDomains = { read: 0, count: new Map() };
-  for (const paid of recent.slice(0, READ_PAID)) {
-    const { result } = await readInvoiceFiles(account.id, { invoiceKey: paid.invoiceKey, invoiceNo: paid.invoiceNo }, { keepScans: true });
-    if (result.kind !== 'doc') continue;
-    const rateCon = valuePages(markInvoicePages(result.pages, ctx.invoicePages));
-    if (rateCon.length === 0) continue;
-    out.read += 1;
-    for (const d of new Set(findPageDomains(rateCon).filter((f) => !isCarriersDomain(f.domain, row.customer, account.label)).map((f) => f.domain))) {
-      out.count.set(d, (out.count.get(d) ?? 0) + 1);
-    }
-  }
-  return out;
-}
-
 const squashed = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /**
- * A broker the system holds no domain for: what its paid rate cons of the last two months usually show. A domain on most
- * of them and on this one too, that carries a word of the broker's name, is offered for approval.
+ * A broker the system holds no domain for: what its paid rate cons usually show (at this client, or others when this
+ * one has too few). A domain on most of them and on this one too, that carries a word of the broker's name, is offered
+ * for approval.
  */
-export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'invoicePages'>, cache: PaidCache): Promise<InvoiceOutcome> {
+export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'invoicePages' | 'accounts' | 'history'>): Promise<InvoiceOutcome> {
   const { outcome, row } = ctx;
-  const key = `${ctx.account.id}:${brokerKey(row.customer)}`;
   const steps: AuditStep[] = [
     { title: '1. Domain on the rate con against the system', status: 'skipped', detail: `The system holds no approved domain for ${row.customer.trim()}. The rate con shows: ${list(outcome.found ?? [])}.` },
   ];
-  let paid: PaidDomains;
+  let paid: PaidHistory;
+  let domains: PaidDomains;
   try {
-    if (!cache.has(key)) cache.set(key, paidDomainsOf(ctx));
-    paid = await cache.get(key)!;
+    paid = await gatherPaid(ctx);
+    domains = await paidDomainsOf(ctx, paid);
   } catch (err) {
-    cache.delete(key);
-    steps.push({ title: '2. Domains on the broker’s paid rate cons (last 2 months)', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the portal could not be searched'}.` });
+    steps.push({ title: '2. Domains on the broker’s paid rate cons', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the portal could not be searched'}.` });
     return { ...outcome, audit: steps };
   }
-  if (paid.read === 0) {
-    steps.push({ title: '2. Domains on the broker’s paid rate cons (last 2 months)', status: 'skipped', detail: 'No paid rate con from the last 2 months could be read.' });
+  const title = `2. Domains on the broker’s paid rate cons (${windowWords(paid.days)})`;
+  if (domains.read === 0) {
+    steps.push({ title, status: 'skipped', detail: `No paid rate con could be read here or in what the learning holds from other clients (${paid.items.length} paid invoice${paid.items.length === 1 ? '' : 's'} at this client; ${paid.ledger.clients.length} other client${paid.ledger.clients.length === 1 ? '' : 's'} with learned invoices).` });
     return { ...outcome, audit: steps };
   }
-  const usual = [...paid.count].sort((a, b) => b[1] - a[1]);
-  steps.push({
-    title: '2. Domains on the broker’s paid rate cons (last 2 months)',
-    status: 'info',
-    detail: `${paid.read} paid rate con${paid.read === 1 ? '' : 's'} read: ${usual.map(([d, n]) => `${d} on ${n}`).join(', ') || 'no domain'}.`,
-  });
+  const usual = [...domains.count].sort((a, b) => b[1] - a[1]);
+  steps.push({ title, status: 'info', detail: `${domains.read} paid rate con${domains.read === 1 ? '' : 's'} read (${domains.source}): ${usual.map(([d, n]) => `${d} on ${n}`).join(', ') || 'no domain'}.` });
   const words = row.customer.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['inc', 'llc', 'the', 'dba', 'corp', 'ltd', 'logistics', 'freight', 'transport', 'transportation', 'trucking', 'group', 'services'].includes(w));
   const here = new Set(outcome.found ?? []);
-  const candidates = usual.filter(([d, n]) => n >= 2 && n * 2 >= paid.read && here.has(d) && words.some((w) => squashed(d).includes(w)));
+  const candidates = usual.filter(([d, n]) => n >= 2 && n * 2 >= domains.read && here.has(d) && words.some((w) => squashed(d).includes(w)));
   if (candidates.length === 1) {
     const [domain, n] = candidates[0];
-    steps.push({ title: '3. Suggested domain', status: 'pass', detail: `${domain} is on ${n} of ${paid.read} paid rate cons of ${row.customer.trim()}, is on this one, and carries the broker’s name. Approve it to settle this broker.` });
-    return { ...outcome, level: 'warning', kind: 'new_domain', label: 'New domain?', found: [domain], aiNote: `${domain} is on ${n} of ${paid.read} paid rate cons`, message: `${domain} is on ${n} of ${paid.read} recent paid rate cons of ${row.customer.trim()}: approve it as the broker's domain.`, audit: steps };
+    steps.push({ title: '3. Suggested domain', status: 'pass', detail: `${domain} is on ${n} of ${domains.read} paid rate cons of ${row.customer.trim()}, is on this one, and carries the broker’s name. Approve it to settle this broker.` });
+    return { ...outcome, level: 'warning', kind: 'new_domain', label: 'New domain?', found: [domain], aiNote: `${domain} is on ${n} of ${domains.read} paid rate cons`, message: `${domain} is on ${n} of ${domains.read} recent paid rate cons of ${row.customer.trim()}: approve it as the broker's domain.`, audit: steps };
   }
   steps.push({ title: '3. Suggested domain', status: 'skipped', detail: candidates.length > 1 ? `Several domains qualify (${candidates.map((c) => c[0]).join(', ')}): a person picks.` : 'No domain is both usual on the paid rate cons and on this one with the broker’s name in it.' });
   return { ...outcome, audit: steps };
