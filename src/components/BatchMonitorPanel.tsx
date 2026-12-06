@@ -287,9 +287,27 @@ export function BatchMonitorPanel({
           }
           const base = { invoiceNo: row.invoice_no, brokerName: row.customer };
           const who = { accountId: account.id, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
+          /** Shows the AI the page pictures of a scan text recognition could not read; says why when it does not. */
+          const byPicture = async (images: string[] | undefined, current: InvoiceOutcome): Promise<InvoiceOutcome> => {
+            if (!latest.current.aiImages || !latest.current.aiCheck) return { ...current, aiSkipped: 'the “AI reads scan pictures” setting is off.' };
+            if (!images?.length) return { ...current, aiSkipped: 'no page picture could be drawn from the documents.' };
+            if (imageBudget.current <= 0) return { ...current, aiSkipped: 'the limit of 60 page pictures for this run was reached.' };
+            imageBudget.current -= 1;
+            show((a) => (a.active[row.invoice_no] = `${row.customer} · AI looks at the page picture`));
+            try {
+              const { fields } = await askIdentifyImages(images, account.label);
+              setImagesRead((n) => n + 1);
+              const system = [...(known[who.brokerKey]?.domains ?? []), ...latest.current.facts.filter((f) => f.kind === 'domain' && f.status === 'confirmed' && f.brokerKey === who.brokerKey).map((f) => f.value)];
+              const seen = applyIdentity(current, identityFromImage(fields), system, account.label, latest.current.facts, who.brokerKey);
+              if (seen === current || !seen.aiChecked || seen.message.endsWith('could not tell who the broker is.)')) return { ...current, aiChecked: true, aiNote: 'The AI looked at the page picture and could not tell who the broker is.' };
+              return { ...seen, compared: seen.level === 'ok' ? true : seen.compared, aiNote: `from the page picture: ${seen.aiNote ?? ''}` };
+            } catch {
+              return { ...current, aiSkipped: 'the AI could not be reached.' };
+            }
+          };
           if (result.kind === 'failed') outcomes[index] = judgeInvoice({ ...base, documents: 'failed', check: null, reason: result.reason });
           else if (result.kind === 'skipped') {
-            outcomes[index] = judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' });
+            outcomes[index] = await byPicture(result.images, judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' }));
             learned.push({ invoiceKey: row.invoice_key, sightings: [], extraction: extractionOf(who, null), wording: [] });
           } else {
             const invoicePages = latest.current.invoiceLengths[carrierKey(account.label)] ?? 1;
@@ -309,19 +327,7 @@ export function BatchMonitorPanel({
                 ? judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' })
                 : judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
               // Text recognition could not read it: the AI is shown the page pictures (a capped number a run).
-              if (pictures && result.images?.length && imageBudget.current > 0) {
-                imageBudget.current -= 1;
-                show((a) => (a.active[row.invoice_no] = `${row.customer} · AI looks at the page picture`));
-                try {
-                  const { fields } = await askIdentifyImages(result.images, account.label);
-                  setImagesRead((n) => n + 1);
-                  const system = [...(known[who.brokerKey]?.domains ?? []), ...latest.current.facts.filter((f) => f.kind === 'domain' && f.status === 'confirmed' && f.brokerKey === who.brokerKey).map((f) => f.value)];
-                  const seen = applyIdentity(outcomes[index], identityFromImage(fields), system, account.label, latest.current.facts, who.brokerKey);
-                  outcomes[index] = seen === outcomes[index] || !seen.aiChecked ? outcomes[index] : { ...seen, compared: seen.level === 'ok' ? true : seen.compared, aiNote: `from the page picture: ${seen.aiNote ?? ''}` };
-                } catch {
-                  // The picture could not be read by the AI: the row stays a scan.
-                }
-              }
+              if (pictures) outcomes[index] = await byPicture(result.images, outcomes[index]);
             } else {
               const check = checkBroker({
                 pages,

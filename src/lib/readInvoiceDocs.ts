@@ -10,7 +10,7 @@ import { fetchInvoiceDocuments, searchPortalInvoices, type PortalBatchInvoiceRow
 /** An invoice's text is kept, so newly taught rules apply at once without fetching it again. */
 export type InvoiceRead = (
   | { kind: 'doc'; pages: ReadPage[]; unread: string; left: string[]; /** Pages still without text, drawn for the AI (only when asked for). */ images?: string[] }
-  | { kind: 'skipped'; reason: string }
+  | { kind: 'skipped'; reason: string; /** Pages drawn for the AI (only when asked for). */ images?: string[] }
   | { kind: 'failed'; reason: string }
 ) & {
   /** Read from the portal's merged PDF, because it could not send the separate files. */
@@ -107,14 +107,9 @@ async function readFiles(
   /** Pages that are only a picture: they look like text but hold none. */
   const pictures = pages.filter((p) => p.lines.length === 0).length;
   const looks = logos ? await drawForLogos(pages, pdfs) : undefined;
-  // A scanned packet can be kept so a logo on it can still be marked and matched.
-  if (pictures === pages.length && !(keepScans && pages.length > 1)) {
-    return { kind: 'skipped', reason: 'All pages are pictures, with no text to read' };
-  }
-  const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
-  // Pages still without text after recognition: the AI can be shown the first of them (never the invoice's own first page).
+  // Pages still without a page's worth of text after recognition: the AI can be shown the first of them (never the invoice's own first page).
   let images: string[] | undefined;
-  if (imageCount > 0 && pictures > 0) {
+  if (imageCount > 0 && pages.some((p) => !hasBody(p.lines))) {
     images = [];
     for (const [partIndex, part] of parts.entries()) {
       const numbers = part.read.flatMap((p, i) => (!hasBody(p.lines) && !(partIndex === 0 && i === 0 && part.read.length > 1) ? [i + 1] : [])).slice(0, imageCount - images.length);
@@ -127,6 +122,11 @@ async function readFiles(
       if (images.length >= imageCount) break;
     }
   }
+  // A scanned packet can be kept so a logo on it can still be marked and matched.
+  if (pictures === pages.length && !(keepScans && pages.length > 1)) {
+    return { kind: 'skipped', reason: 'All pages are pictures, with no text to read', ...(images?.length ? { images } : {}) };
+  }
+  const unread = pictures ? `${pictures} of ${pages.length} pages are pictures and were not read` : '';
   return { kind: 'doc', pages, unread, left, looks, ...(images?.length ? { images } : {}) };
 }
 

@@ -126,3 +126,12 @@ describe('matchSummary', () => {
     expect(matchSummary(e, decide(e))).toMatchObject({ status: 'pass', detail: expect.stringContaining('Matched.') });
   });
 });
+
+describe('a scan row says why the AI did not read it', () => {
+  it('names the reason in its steps', () => {
+    const o: InvoiceOutcome = { invoiceNo: '2214', broker: 'TQL', level: 'warning', kind: 'scan', message: 'scan', compared: false, aiSkipped: 'no page picture could be drawn from the documents.' };
+    const last = basicAudit(o).at(-1)!;
+    expect(last).toMatchObject({ status: 'skipped' });
+    expect(last.detail).toContain('no page picture could be drawn');
+  });
+});

@@ -97,6 +97,8 @@ export interface InvoiceOutcome {
   compared: boolean;
   /** Every check made on a suspected wrong broker, and what each found. */
   audit?: { title: string; status: 'pass' | 'fail' | 'info' | 'skipped'; detail: string }[];
+  /** Why the AI did not look at this row (or its page pictures), when it did not. */
+  aiSkipped?: string;
   /** What the first reading of the rate con showed, remembered so a person's decision can teach (see pairs.ts). */
   pairSig?: string;
   /** The AI read the billed broker's own name on the rate con, but no email address to compare: worth the deeper look. */

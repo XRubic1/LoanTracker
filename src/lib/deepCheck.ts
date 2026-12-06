@@ -249,7 +249,7 @@ export function basicAudit(o: InvoiceOutcome): AuditStep[] {
   steps.push(
     o.aiChecked
       ? { title: `${steps.length + 1}. AI second look`, status: 'info', detail: o.aiNote ?? 'The AI looked at the rate con and could not settle it either way.' }
-      : { title: `${steps.length + 1}. AI second look`, status: 'skipped', detail: 'Not made on this row.' }
+      : { title: `${steps.length + 1}. AI second look`, status: 'skipped', detail: o.aiSkipped ? `Not made: ${o.aiSkipped}` : 'Not made on this row.' }
   );
   return steps;
 }
