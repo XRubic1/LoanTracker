@@ -127,3 +127,35 @@ export function withDeepCheck(outcome: InvoiceOutcome, steps: AuditStep[], verdi
     audit: steps,
   };
 }
+
+/**
+ * The steps of an ordinary flagged row, written from what was saved with it, so every row can say why: older rows
+ * and ones that did not go through the deeper look included.
+ */
+export function basicAudit(o: InvoiceOutcome): AuditStep[] {
+  if (o.audit?.length) return o.audit;
+  const steps: AuditStep[] = [];
+  const found = o.found?.length ? o.found.join(', ') : 'none';
+  const expected = o.expected?.length ? o.expected.join(', ') : 'none';
+  switch (o.kind) {
+    case 'scan':
+      steps.push({ title: '1. Reading the rate con', status: 'fail', detail: `${o.message} Nothing could be compared, so this is not a wrong-broker verdict either way.` });
+      break;
+    case 'failed':
+    case 'no_rate_con':
+      steps.push({ title: '1. Getting the rate con', status: 'fail', detail: o.message });
+      break;
+    case 'not_set_up':
+      steps.push({ title: '1. Domain on the rate con against the system', status: 'skipped', detail: `The system holds no approved domain for ${o.broker}, so there is nothing to compare with. The rate con shows: ${found}.` });
+      break;
+    default:
+      steps.push({ title: '1. Domain on the rate con against the system', status: o.level === 'ok' ? 'pass' : 'fail', detail: `The system holds ${expected}; the rate con shows ${found}.${o.message ? ` ${o.message}` : ''}` });
+  }
+  if (o.kind === 'wrong_load') steps.push({ title: '2. Load number against the brokers’ formats', status: 'fail', detail: o.message });
+  steps.push(
+    o.aiChecked
+      ? { title: `${steps.length + 1}. AI second look`, status: 'info', detail: o.aiNote ?? 'The AI looked at the rate con and could not settle it either way.' }
+      : { title: `${steps.length + 1}. AI second look`, status: 'skipped', detail: 'Not made on this row.' }
+  );
+  return steps;
+}

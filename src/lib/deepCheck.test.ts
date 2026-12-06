@@ -43,3 +43,18 @@ describe('what the paid invoices show', () => {
     expect(decide({ ...base, paidDomains: 'same' }).label).toBe('Probably fine');
   });
 });
+
+import { basicAudit } from '@/lib/deepCheck';
+describe('basicAudit', () => {
+  it('says why a broker that is not set up could not be compared', () => {
+    const o: InvoiceOutcome = { invoiceNo: '3799', broker: 'TMC LOGISTICS', level: 'warning', kind: 'not_set_up', message: 'x', compared: true, found: ['tmclogistics.com', 'tmctrans.com'] };
+    const steps = basicAudit(o);
+    expect(steps[0]).toMatchObject({ status: 'skipped' });
+    expect(steps[0].detail).toContain('no approved domain');
+    expect(steps[0].detail).toContain('tmclogistics.com');
+  });
+  it('keeps the steps a deeper look wrote', () => {
+    const audit = [{ title: 'x', status: 'pass' as const, detail: 'y' }];
+    expect(basicAudit({ invoiceNo: '1', broker: 'A', level: 'error', message: '', compared: true, audit })).toBe(audit);
+  });
+});

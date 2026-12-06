@@ -137,3 +137,77 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
 
   return withDeepCheck(outcome, steps, decide(evidence));
 }
+
+// ---- a broker with no domain in the system ----
+
+export interface PaidDomains {
+  /** Paid rate cons of the last two months that could be read. */
+  read: number;
+  /** How many of them show each domain. */
+  count: Map<string, number>;
+}
+
+/** Remembers each broker's paid-rate-con domains for a run, so a broker with many invoices is looked up once. */
+export type PaidCache = Map<string, Promise<PaidDomains>>;
+
+async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoicePages'>): Promise<PaidDomains> {
+  const { account, row } = ctx;
+  const cutoff = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const { invoices } = await searchPortalInvoices({ accountId: account.id, debtorName: row.customer.trim(), lastYear: true });
+  const recent = splitInvoices(invoices, row.customer).paid.filter((i) => !i.invoiceDate || i.invoiceDate >= cutoff);
+  const out: PaidDomains = { read: 0, count: new Map() };
+  for (const paid of recent.slice(0, READ_PAID)) {
+    const { result } = await readInvoiceFiles(account.id, { invoiceKey: paid.invoiceKey, invoiceNo: paid.invoiceNo }, { keepScans: true });
+    if (result.kind !== 'doc') continue;
+    const rateCon = valuePages(markInvoicePages(result.pages, ctx.invoicePages));
+    if (rateCon.length === 0) continue;
+    out.read += 1;
+    for (const d of new Set(findPageDomains(rateCon).filter((f) => !isCarriersDomain(f.domain, row.customer, account.label)).map((f) => f.domain))) {
+      out.count.set(d, (out.count.get(d) ?? 0) + 1);
+    }
+  }
+  return out;
+}
+
+const squashed = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * A broker the system holds no domain for: what its paid rate cons of the last two months usually show. A domain on most
+ * of them and on this one too, that carries a word of the broker's name, is offered for approval.
+ */
+export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'invoicePages'>, cache: PaidCache): Promise<InvoiceOutcome> {
+  const { outcome, row } = ctx;
+  const key = `${ctx.account.id}:${brokerKey(row.customer)}`;
+  const steps: AuditStep[] = [
+    { title: '1. Domain on the rate con against the system', status: 'skipped', detail: `The system holds no approved domain for ${row.customer.trim()}. The rate con shows: ${list(outcome.found ?? [])}.` },
+  ];
+  let paid: PaidDomains;
+  try {
+    if (!cache.has(key)) cache.set(key, paidDomainsOf(ctx));
+    paid = await cache.get(key)!;
+  } catch (err) {
+    cache.delete(key);
+    steps.push({ title: '2. Domains on the broker’s paid rate cons (last 2 months)', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the portal could not be searched'}.` });
+    return { ...outcome, audit: steps };
+  }
+  if (paid.read === 0) {
+    steps.push({ title: '2. Domains on the broker’s paid rate cons (last 2 months)', status: 'skipped', detail: 'No paid rate con from the last 2 months could be read.' });
+    return { ...outcome, audit: steps };
+  }
+  const usual = [...paid.count].sort((a, b) => b[1] - a[1]);
+  steps.push({
+    title: '2. Domains on the broker’s paid rate cons (last 2 months)',
+    status: 'info',
+    detail: `${paid.read} paid rate con${paid.read === 1 ? '' : 's'} read: ${usual.map(([d, n]) => `${d} on ${n}`).join(', ') || 'no domain'}.`,
+  });
+  const words = row.customer.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['inc', 'llc', 'the', 'dba', 'corp', 'ltd', 'logistics', 'freight', 'transport', 'transportation', 'trucking', 'group', 'services'].includes(w));
+  const here = new Set(outcome.found ?? []);
+  const candidates = usual.filter(([d, n]) => n >= 2 && n * 2 >= paid.read && here.has(d) && words.some((w) => squashed(d).includes(w)));
+  if (candidates.length === 1) {
+    const [domain, n] = candidates[0];
+    steps.push({ title: '3. Suggested domain', status: 'pass', detail: `${domain} is on ${n} of ${paid.read} paid rate cons of ${row.customer.trim()}, is on this one, and carries the broker’s name. Approve it to settle this broker.` });
+    return { ...outcome, level: 'warning', kind: 'new_domain', label: 'New domain?', found: [domain], aiNote: `${domain} is on ${n} of ${paid.read} paid rate cons`, message: `${domain} is on ${n} of ${paid.read} recent paid rate cons of ${row.customer.trim()}: approve it as the broker's domain.`, audit: steps };
+  }
+  steps.push({ title: '3. Suggested domain', status: 'skipped', detail: candidates.length > 1 ? `Several domains qualify (${candidates.map((c) => c[0]).join(', ')}): a person picks.` : 'No domain is both usual on the paid rate cons and on this one with the broker’s name in it.' });
+  return { ...outcome, audit: steps };
+}

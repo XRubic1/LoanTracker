@@ -31,7 +31,8 @@ import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/v
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { candidateLoads, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
-import { deepCheck } from '@/lib/deepCheckRun';
+import { deepCheck, setupLook, type PaidCache } from '@/lib/deepCheckRun';
+import { basicAudit } from '@/lib/deepCheck';
 import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
@@ -141,6 +142,8 @@ export function BatchMonitorPanel({
   const imageBudget = useRef(60);
   /** Suspected wrong brokers the deeper look may still be made on in this run. */
   const deepBudget = useRef(40);
+  /** What each broker's paid rate cons showed, kept for a run. */
+  const paidCache = useRef<PaidCache>(new Map());
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -314,6 +317,15 @@ export function BatchMonitorPanel({
                   outcomes[index] = { ...outcomes[index], aiChecked: true, message: `${outcomes[index].message} (The AI could not be reached.)` };
                 }
               }
+              // A broker the system holds no domain for: what its paid rate cons usually show, and a domain to approve.
+              if (latest.current.aiCheck && outcomes[index].kind === 'not_set_up' && outcomes[index].level === 'warning') {
+                show((a) => (a.active[row.invoice_no] = `${row.customer} · looking at the broker's paid rate cons`));
+                try {
+                  outcomes[index] = await setupLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], invoicePages }, paidCache.current);
+                } catch {
+                  // Extra: without it the row stays as it was.
+                }
+              }
               // A suspected wrong broker is looked at again, several ways, each written down (a capped number a run).
               if (latest.current.aiCheck && outcomes[index].level === 'error' && (outcomes[index].expected?.length ?? 0) > 0 && deepBudget.current > 0) {
                 deepBudget.current -= 1;
@@ -370,6 +382,7 @@ export function BatchMonitorPanel({
       stop.current = false;
       imageBudget.current = 60;
       deepBudget.current = 40;
+      paidCache.current = new Map();
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
       const carriers = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       setError(null);
@@ -1015,15 +1028,13 @@ export function BatchMonitorPanel({
                             <button type="button" className="shrink-0 text-accent underline" onClick={() => void markOk(b, [p.invoiceNo], !p.markedOk)}>
                               {p.markedOk ? 'undo' : 'mark OK'}
                             </button>
-                            {p.audit && (
-                              <button type="button" className="shrink-0 text-muted underline" onClick={() => toggle(`audit:${key}:${p.invoiceNo}`)}>
-                                {open.has(`audit:${key}:${p.invoiceNo}`) ? 'hide steps' : `why (${p.audit.filter((a) => a.status !== 'skipped').length} checks)`}
-                              </button>
-                            )}
+                            <button type="button" className="shrink-0 text-muted underline" onClick={() => toggle(`audit:${key}:${p.invoiceNo}`)}>
+                              {open.has(`audit:${key}:${p.invoiceNo}`) ? 'hide steps' : `why (${basicAudit(p).filter((a) => a.status !== 'skipped').length} checks)`}
+                            </button>
                           </div>
-                          {p.audit && open.has(`audit:${key}:${p.invoiceNo}`) && (
+                          {open.has(`audit:${key}:${p.invoiceNo}`) && (
                             <ol className="space-y-1 border-t border-border bg-surface px-6 py-2 text-[11px] leading-5">
-                              {p.audit.map((a) => (
+                              {basicAudit(p).map((a) => (
                                 <li key={a.title} className="flex gap-2">
                                   <span className={`w-4 shrink-0 text-center font-bold ${a.status === 'pass' ? 'text-green' : a.status === 'fail' ? 'text-red' : 'text-muted'}`}>
                                     {a.status === 'pass' ? '✓' : a.status === 'fail' ? '✗' : '–'}
