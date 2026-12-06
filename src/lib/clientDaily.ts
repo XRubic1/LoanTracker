@@ -138,7 +138,7 @@ export interface Reading {
 }
 
 /** Bump when the reading rules change so saved readings are made again. */
-export const READING_VERSION = 2;
+export const READING_VERSION = 3;
 
 export const emptyReading = (noNotes: boolean): Reading => ({
   v: READING_VERSION,
@@ -160,6 +160,20 @@ export const normalizeText = (text: string): string =>
     .replace(/[^a-z0-9$.,% ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+/** A note that is only a date ("12/15/2026") is how the portal records the date the debtor will pay. The newest such note, or null. */
+export function bareDatePayment(notes: NoteRow[]): { date: string; quote: string; noteDate: string | null } | null {
+  let found: { date: string; quote: string; noteDate: string | null } | null = null;
+  for (const n of notes) {
+    const m = /^\s*(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\s*$/.exec(`${n.note}`);
+    if (!m) continue;
+    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+    const iso = `${year}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+    if (!isIsoDay(iso)) continue;
+    if (!found || (n.date ?? '') >= (found.noteDate ?? '')) found = { date: iso, quote: n.note.trim(), noteDate: n.date };
+  }
+  return found;
+}
 
 /** The date of the newest note that contains the quote (null when none is dated). */
 export function dateOfQuote(quote: string, notes: NoteRow[]): string | null {
@@ -235,6 +249,9 @@ export function groundReading(raw: unknown, notes: NoteRow[]): Reading {
   if (pay.info === true && quoteIsInNotes(payQuote, text)) {
     out.payment = { info: true, date: isIsoDay(pay.payDate) ? pay.payDate : null, quote: payQuote, noteDate: dateOfQuote(payQuote, notes) };
   }
+  // A note that is just a date is the pay date, even when the AI did not pick it up.
+  const bare = bareDatePayment(notes);
+  if (bare && (!out.payment.info || (out.payment.noteDate ?? '') < (bare.noteDate ?? ''))) out.payment = { info: true, date: bare.date, quote: bare.quote, noteDate: bare.noteDate };
   out.summary = short(data.summary, 300);
   return out;
 }

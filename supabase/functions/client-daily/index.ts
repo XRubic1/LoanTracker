@@ -66,7 +66,7 @@ For each invoice answer {"id": "<id given>", "issues": [...], "contacts": [...],
 - responses: the dates of notes that say the CARRIER answered or replied.
 - contactQuote: exact words from a note that show the carrier contact, or "".
 - Short forms in the notes: PS = payment status, W/P = will pay, TP = third party, PPW = paperwork, POD = proof of delivery, BOL = bill of lading, A/E = account executive.
-- payment: info is true only when the notes give payment information: a pay date, a payment sent, a remittance or check number, or the broker's promise to pay on a date. payDate is that date as YYYY-MM-DD or null; quote is the exact words. Otherwise info false.
+- payment: info is true only when the notes give payment information: a pay date, a payment sent, a remittance or check number, or the broker's promise to pay on a date. payDate is that date as YYYY-MM-DD or null; quote is the exact words. A note that contains only a date (for example 12/15/2026) is the date the debtor will pay. Otherwise info false.
 - summary: one short sentence of where the invoice stands now.
 Never guess and never invent a date, amount or quote. If a notes list gives none of this, answer empty lists.
 Answer as {"invoices":[...]}.`;

@@ -432,3 +432,19 @@ describe('a later will-pay note settles an earlier claim', () => {
     expect(evaluateInvoice(inv(67), r, TODAY).map((f) => f.kind)).toContain('chargeback');
   });
 });
+
+describe('a note that is only a date', () => {
+  const notes: NoteRow[] = [
+    { date: '2026-11-03', note: 'we are still missing the Pratt Scale ticket for the load', response: '' },
+    { date: '2026-11-23', note: '12/15/2026', response: '' },
+  ];
+  it('is the pay date, and settles the paperwork problem written before it', () => {
+    const r = groundReading({ issues: [{ kind: 'paperwork', amount: null, text: 'Scale ticket missing', quote: 'still missing the Pratt Scale ticket' }] }, notes);
+    expect(r.payment).toMatchObject({ info: true, date: '2026-12-15', noteDate: '2026-11-23' });
+    expect(evaluateInvoice(inv(58), r, TODAY).map((f) => f.kind)).not.toContain('paperwork');
+    expect(evaluateInvoice(inv(75), r, TODAY).map((f) => f.kind)).not.toContain('no_payment');
+  });
+  it('ignores notes that merely contain a date', () => {
+    expect(groundReading({}, [{ date: '2026-11-03', note: 'called on 12/15/2026 and left a message', response: '' }]).payment.info).toBe(false);
+  });
+});
