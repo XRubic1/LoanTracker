@@ -67,16 +67,30 @@ const MONEY_KINDS: FindingKind[] = ['claim', 'chargeback', 'chargeback_risk', 'b
 /** One kind at one broker: icon, broker, how many invoices, dollars, age. The invoice numbers and the notes' words are on hover. */
 function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
   const numbers = g.items.map((i) => i.invoice_no).filter(Boolean);
-  const quote = g.items.find((i) => i.quote)?.quote;
+  // What the notes say: the distinct sentences and quotes of the invoices in this line, a couple of them.
+  const said = [...new Map(g.items.filter((i) => i.quote || i.text).map((i) => [(i.quote || i.text).toLowerCase(), i])).values()].slice(0, 2);
   return (
-    <li className="flex items-center gap-3 px-4 py-2" title={`${KIND_LABEL[g.kind]}\n${g.items[0]?.text ?? ''}${quote ? `\n“${quote}”` : ''}\nINV ${numbers.join(', ')}`}>
-      <Dot level={g.severity} />
-      <SummaryIcon name={KIND_ICON[g.kind]} className="h-4 w-4 text-ink" />
-      <span className="min-w-0 flex-1 truncate text-sm text-ink">
-        {g.broker || '—'}
-        {g.items.length > 1 && <span className="ml-1.5 text-muted">×{g.items.length}</span>}
-        <span className="ml-2 text-xs text-muted">{numbers.slice(0, 3).join(' · ')}{numbers.length > 3 ? ` +${numbers.length - 3}` : ''}</span>
+    <li className="flex items-start gap-3 px-4 py-2">
+      <span className="mt-0.5">
+        <Dot level={g.severity} />
       </span>
+      <SummaryIcon name={KIND_ICON[g.kind]} className="mt-0.5 h-4 w-4 text-ink" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm text-ink">
+          {g.broker || '—'}
+          {g.items.length > 1 && <span className="ml-1.5 text-muted">×{g.items.length}</span>}
+          <span className="ml-2 text-xs text-muted">
+            {numbers.slice(0, 4).join(' · ')}
+            {numbers.length > 4 ? ` +${numbers.length - 4}` : ''}
+          </span>
+        </div>
+        {said.map((i) => (
+          <p key={i.invoice_key} className="mt-0.5 text-xs leading-snug text-muted">
+            {i.text}
+            {i.quote ? <span className="italic"> “{i.quote}”</span> : null}
+          </p>
+        ))}
+      </div>
       {g.amount != null && <span className="shrink-0 text-sm font-semibold tabular-nums text-ink">{money(g.amount)}</span>}
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{g.days}d</span>
     </li>
