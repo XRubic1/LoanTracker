@@ -29,6 +29,7 @@ import { AddClientModal } from '@/components/modals/AddClientModal';
 import { EditClientModal } from '@/components/modals/EditClientModal';
 import { ClientDetailModal } from '@/components/modals/ClientDetailModal';
 import { ClientProfile } from '@/components/ClientProfile';
+import { ClientDetailWindow } from '@/components/ClientDetailWindow';
 import { WorksheetEntryModal } from '@/components/modals/WorksheetEntryModal';
 import { ImportClientsModal } from '@/components/modals/ImportClientsModal';
 import { normalizeClientName } from '@/lib/importClients';
@@ -90,6 +91,8 @@ export default function App() {
   const [clientDetailId, setClientDetailId] = useState<number | null>(null);
   /** The client whose full profile is open (its name, as written where it was clicked). */
   const [profileName, setProfileName] = useState<string | null>(null);
+  /** Client whose detail window is open (Overview). */
+  const [detailName, setDetailName] = useState<string | null>(null);
   const [editClientId, setEditClientId] = useState<number | null>(null);
   const [worksheetEntryId, setWorksheetEntryId] = useState<number | null>(null);
   const [importClientsOpen, setImportClientsOpen] = useState(false);
@@ -645,7 +648,7 @@ export default function App() {
             onUpdateClientInsurance={updateClientInsuranceById}
             onOpenCloseInstallment={setOverviewCloseInstallmentLoanId}
             onOpenCloseDeduction={setOverviewCloseDeductionReserveId}
-            onOpenClient={setProfileName}
+            onOpenClient={setDetailName}
           />
         )}
         {page === 'loans' &&
@@ -890,6 +893,17 @@ export default function App() {
         onClose={() => setAddClientOpen(false)}
         onAdd={addClient}
       />
+      {detailName != null && (
+        <ClientDetailWindow
+          name={detailName}
+          clients={clients}
+          loans={loans}
+          reserves={reserves}
+          aaaDues={aaaDues}
+          clientInsurance={clientInsurance}
+          onClose={() => setDetailName(null)}
+        />
+      )}
       {profileName != null && (
         <ClientProfile
           name={profileName}

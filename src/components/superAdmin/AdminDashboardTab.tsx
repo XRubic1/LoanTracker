@@ -113,7 +113,7 @@ function SalesChart({ months }: { months: { month: string; sales: number; invoic
   );
 }
 
-function ClientDetail({ c, onClose }: { c: ClientRisk; onClose: () => void }) {
+export function ClientDetail({ c, onClose }: { c: ClientRisk; onClose: () => void }) {
   const reg = c.registry;
   return (
     <Modal open onClose={onClose} title={c.name} panelClassName="panel-surface rounded-xl p-5 w-[640px] max-w-[95vw] max-h-[88vh] overflow-auto">
