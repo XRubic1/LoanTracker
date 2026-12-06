@@ -102,6 +102,8 @@ export const savePortalAccount = (input: {
   username: string;
   password?: string;
   portal_url?: string;
+  /** Super admin: set the login up for this team (its owner id). */
+  asOwner?: string;
 }) => call<{ account: PortalAccount }>({ action: 'save', ...input });
 
 export const deletePortalAccount = (id: number) => call<{ ok: true }>({ action: 'delete', id });

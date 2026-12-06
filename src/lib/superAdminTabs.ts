@@ -1,6 +1,7 @@
 /** Super Admin section ids (sidebar + dashboard content). */
 export type SuperAdminTab =
   | 'dashboard'
+  | 'loans'
   | 'clients'
   | 'insurance'
   | 'motus'
@@ -12,6 +13,7 @@ export type SuperAdminTab =
 
 export const SUPER_ADMIN_BASE_TABS: { id: SuperAdminTab; label: string }[] = [
   { id: 'dashboard', label: 'Dashboard' },
+  { id: 'loans', label: 'Loans' },
   { id: 'clients', label: 'Clients' },
   { id: 'insurance', label: 'Client Insurance' },
   { id: 'motus', label: 'MOTUS' },
@@ -25,6 +27,7 @@ export const SUPER_ADMIN_BASE_TABS: { id: SuperAdminTab; label: string }[] = [
 /** Tabs that fill the viewport (no page scroll). */
 export const SUPER_ADMIN_FILL_TABS = new Set<SuperAdminTab>([
   'dashboard',
+  'loans',
   'clients',
   'insurance',
   'deductions',

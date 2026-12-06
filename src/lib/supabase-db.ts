@@ -950,6 +950,184 @@ export async function fetchAllClientsForAdmin(
     .filter((r) => companyId == null || r.companyId === companyId);
 }
 
+/** Reserve row enriched with company for platform admin views. */
+export interface AdminReserveRow {
+  reserve: Reserve;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+export interface AdminAaaDueRow {
+  due: AaaDue;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+export interface AdminAaaPaymentRow {
+  payment: AaaPayment;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+/** One client's latest portal A/R and recent sales (from the admin_ar_sales function). */
+export interface AdminArRow {
+  accountId: number;
+  clientId: number | null;
+  label: string;
+  companyId: number | null;
+  companyName: string | null;
+  /** Day of the newest saved balance. */
+  day: string | null;
+  arBalance: number;
+  /** Balance about 30 days before `day`; null without that history. */
+  arBefore: number | null;
+  creditLimit: number;
+  cashReserves: number;
+  escrowReserves: number;
+  /** Open A/R by invoice age from the newest daily check that saved it; null before the first run after the update. */
+  aging: { day: string; current: number; over45: number; over60: number } | null;
+  /** Newest month first: first day of month, sales, invoices. */
+  months: { month: string; sales: number | null; invoiceCount: number | null }[];
+}
+
+/** What a client merge moved. */
+export interface MergeResult {
+  loans: number;
+  reserves: number;
+  insurance: number;
+  fuel_dues: number;
+  fuel_payments: number;
+}
+
+/** Super admin: merge a duplicate client into the one to keep (same team). Permanent. */
+export async function adminMergeClients(keepId: number, dropId: number): Promise<MergeResult> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('admin_merge_clients', { p_keep: keepId, p_drop: dropId });
+  if (error) throw error;
+  return data as MergeResult;
+}
+
+/** Super admin: merge one client name into another for a team (Clients-list records are joined when they exist). Permanent. */
+export async function adminMergeClientNames(ownerId: string, keepName: string, dropName: string): Promise<MergeResult> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('admin_merge_client_names', { p_owner: ownerId, p_keep: keepName, p_drop: dropName });
+  if (error) throw error;
+  return data as MergeResult;
+}
+
+/** One client's portal row from the admin_ar_sales function. */
+function arRowFromJson(r: Record<string, unknown>, company: { companyId: number | null; companyName: string | null }): AdminArRow {
+  return {
+    accountId: Number(r.account_id),
+    clientId: r.client_id == null ? null : Number(r.client_id),
+    label: String(r.label ?? ''),
+    ...company,
+    day: r.day ? String(r.day) : null,
+    arBalance: Number(r.ar_balance) || 0,
+    arBefore: r.ar_30d_ago == null ? null : Number(r.ar_30d_ago),
+    creditLimit: Number(r.credit_limit) || 0,
+    cashReserves: Number(r.cash_reserves) || 0,
+    escrowReserves: Number(r.escrow_reserves) || 0,
+    aging:
+      r.aging_current == null
+        ? null
+        : {
+            day: String(r.aging_day),
+            current: Number(r.aging_current) || 0,
+            over45: Number(r.aging_over_45) || 0,
+            over60: Number(r.aging_over_60) || 0,
+          },
+    months: ((r.months ?? []) as Record<string, unknown>[]).map((m) => ({
+      month: String(m.month),
+      sales: m.sales == null ? null : Number(m.sales),
+      invoiceCount: m.invoice_count == null ? null : Number(m.invoice_count),
+    })),
+  };
+}
+
+/** Which clients have a web (portal) login and whether anything was pulled. Empty until the admin_ar_sales migration is applied. */
+export async function fetchAdminPortalAccounts(): Promise<{ accounts: AdminArRow[]; owners: Map<number, string | null> }> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const [co, res] = await Promise.all([supabase.from('companies').select('id, name, owner_id'), supabase.rpc('admin_ar_sales')]);
+  const byOwner = new Map<string, { id: number; name: string }>();
+  const owners = new Map<number, string | null>();
+  for (const c of co.data ?? []) {
+    owners.set(c.id, (c.owner_id as string | null) ?? null);
+    if (c.owner_id) byOwner.set(c.owner_id, { id: c.id, name: c.name });
+  }
+  const accounts = res.error
+    ? []
+    : ((res.data ?? []) as Record<string, unknown>[]).map((r) => {
+        const c = byOwner.get(String(r.owner_id));
+        return arRowFromJson(r, { companyId: c?.id ?? null, companyName: c?.name ?? null });
+      });
+  return { accounts, owners };
+}
+
+/** Everything the Super Admin dashboard shows, read in one go (no polling). */
+export interface AdminDashboardData {
+  loans: AdminLoanRow[];
+  reserves: AdminReserveRow[];
+  clients: AdminClientRow[];
+  insurance: AdminInsuranceRow[];
+  dues: AdminAaaDueRow[];
+  payments: AdminAaaPaymentRow[];
+  /** Empty until the admin_ar_sales migration is applied. */
+  ar: AdminArRow[];
+  companies: { id: number; name: string; ownerId: string | null }[];
+}
+
+/** Days of AAA payment history the dashboard reads. */
+const ADMIN_FUEL_HISTORY_DAYS = 120;
+
+/**
+ * Loads loans, reserves, clients, insurance and AAA fuel for every team in a single parallel read.
+ * AAA tables only return rows for platform admins once the aaa_platform_admin_select migration is applied;
+ * until then they come back empty rather than failing the whole dashboard.
+ */
+export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const since = new Date(Date.now() - ADMIN_FUEL_HISTORY_DAYS * 86400000).toISOString().slice(0, 10);
+  const [co, loans, reserves, clients, insurance, dues, payments, arRes] = await Promise.all([
+    supabase.from('companies').select('id, name, owner_id'),
+    supabase.from('loans').select('*').order('id', { ascending: false }),
+    supabase.from('reserves').select('*').order('id', { ascending: false }),
+    supabase.from('clients').select('*').order('name', { ascending: true }),
+    supabase.from('client_insurance').select('*').order('client', { ascending: true }),
+    supabase.from('aaa_dues').select('*').or(`closed_at.is.null,week_start.gte.${since}`),
+    supabase.from('aaa_payments').select('*').gte('payment_date', since).order('payment_date', { ascending: false }),
+    supabase.rpc('admin_ar_sales'),
+  ]);
+  for (const r of [co, loans, reserves, clients, insurance]) if (r.error) throw r.error;
+
+  const ownerToCompany = new Map<string, { id: number; name: string }>();
+  for (const c of co.data ?? []) if (c.owner_id) ownerToCompany.set(c.owner_id, { id: c.id, name: c.name });
+  const tag = (ownerId: string | null | undefined) => {
+    const c = ownerId ? ownerToCompany.get(ownerId) : undefined;
+    return { companyId: c?.id ?? null, companyName: c?.name ?? null };
+  };
+
+  return {
+    loans: ((loans.data ?? []) as LoanRow[]).map((row) => ({ loan: loanFromRow(row)!, ...tag(row.owner_id) })),
+    reserves: ((reserves.data ?? []) as ReserveRow[]).map((row) => ({ reserve: reserveFromRow(row)!, ...tag(row.owner_id) })),
+    clients: ((clients.data ?? []) as ClientRow[]).map((row) => ({ client: clientFromRow(row)!, ...tag(row.owner_id) })),
+    insurance: ((insurance.data ?? []) as ClientInsuranceRow[]).map((row) => ({
+      insurance: clientInsuranceFromRow(row)!,
+      ...tag(row.owner_id),
+    })),
+    dues: dues.error ? [] : ((dues.data ?? []) as AaaDueRow[]).map((row) => ({ due: aaaDueFromRow(row), ...tag(row.owner_id) })),
+    payments: payments.error
+      ? []
+      : ((payments.data ?? []) as AaaPaymentRow[]).map((row) => ({ payment: aaaPaymentFromRow(row)!, ...tag(row.owner_id) })),
+    ar: arRes.error ? [] : ((arRes.data ?? []) as Record<string, unknown>[]).map((r) => arRowFromJson(r, tag(r.owner_id as string | null))),
+    companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name, ownerId: (c.owner_id as string | null) ?? null })),
+  };
+}
+
 /** All worksheet entries for platform admin activity views. */
 export async function fetchAllWorksheetEntriesForAdmin(
   companyId?: number | null
