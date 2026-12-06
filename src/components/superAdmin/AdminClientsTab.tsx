@@ -25,6 +25,7 @@ import {
 } from '@/lib/utils';
 import { Modal } from '@/components/Modal';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
+import { nameKey } from '@/lib/watchList';
 import { refreshAnalysis } from '@/lib/clientAnalysisApi';
 import { Badge } from '@/components/Badge';
 import type { Loan } from '@/types';
@@ -215,7 +216,7 @@ export function AdminClientsTab() {
         fetchAllClientInsuranceForAdmin(companyId),
         fetchCompaniesForAdmin(),
         fetchAdminPortalAccounts(),
-        fetchAllClientsForAdmin(companyId),
+        fetchAllClientsForAdmin(null),
       ]);
       setPortal(portalRows.accounts);
       setOwners(portalRows.owners);
@@ -239,19 +240,26 @@ export function AdminClientsTab() {
     [loans, insurance]
   );
 
-  /** Web (portal) state per client: matched by the registry client the login is linked to, else by its label. */
-  const webByKey = useMemo(() => {
+  /**
+   * Web (portal) state per client name. A login belongs to a client by the registry client it is linked to, and by its
+   * own label; names are compared the way the client profile does (case, punctuation and LLC/Inc ignored), across all
+   * teams, because the login can sit under another team than the loans do.
+   */
+  const webByName = useMemo(() => {
     const nameOfClient = new Map(registry.map((c) => [c.client.id, c.client.name]));
     const out = new Map<string, WebState>();
     for (const a of portal) {
-      const name = (a.clientId != null ? nameOfClient.get(a.clientId) : undefined) ?? a.label;
-      const key = `${a.companyId ?? 'x'}|${normName(name)}`;
       const state: WebState = a.day == null ? 'login' : 'data';
-      if (out.get(key) !== 'data') out.set(key, state);
+      const names = [a.label, a.clientId != null ? nameOfClient.get(a.clientId) : undefined];
+      for (const n of names) {
+        if (!n) continue;
+        const key = nameKey(n);
+        if (out.get(key) !== 'data') out.set(key, state);
+      }
     }
     return out;
   }, [portal, registry]);
-  const webOf = useCallback((r: ClientLoanSummary): WebState => webByKey.get(r.key) ?? 'none', [webByKey]);
+  const webOf = useCallback((r: ClientLoanSummary): WebState => webByName.get(nameKey(r.clientName)) ?? 'none', [webByName]);
 
   /** Every web login whose details were never pulled. */
   const unpulled = useMemo(() => portal.filter((a) => a.day == null), [portal]);
