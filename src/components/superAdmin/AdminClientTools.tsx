@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Modal } from '@/components/Modal';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
-import { adminMergeClients, type AdminClientRow } from '@/lib/supabase-db';
-import { findDuplicateClients, type DuplicateGroup } from '@/lib/clientMerge';
+import { adminMergeClientNames } from '@/lib/supabase-db';
+import { findDuplicateClients, type DuplicateGroup, type MergeCandidate } from '@/lib/clientMerge';
 import { savePortalAccount } from '@/lib/portalUpload';
 
 const field = 'w-full rounded border border-border bg-surface px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-accent';
@@ -73,43 +73,51 @@ export function WebSetupModal({
   );
 }
 
-/** Clients written twice (same name apart from case, punctuation, LLC/Inc): pick the one to keep and merge the rest into it. */
+/**
+ * Clients written under look-alike names ("Adams" and "Adams Express LLC"): pick the name to keep, untick any that are
+ * really different clients, and merge the rest into it.
+ */
 export function MergeClientsModal({
-  registry,
+  candidates,
+  owners,
   activityOf,
   onClose,
   onMerged,
 }: {
-  registry: AdminClientRow[];
-  /** How many loans, reserves... carry this name (to suggest the busiest to keep). */
+  candidates: MergeCandidate[];
+  /** Team id -> its owner id (the merge runs per team). */
+  owners: Map<number, string | null>;
+  /** How many records carry this name (to suggest the busiest to keep). */
   activityOf: (companyId: number | null, name: string) => number;
   onClose: () => void;
   onMerged: () => void;
 }) {
-  const groups = useMemo(
-    () => findDuplicateClients(registry.map((r) => ({ id: r.client.id, name: r.client.name, companyId: r.companyId, companyName: r.companyName })), activityOf),
-    [registry, activityOf]
-  );
-  const [keep, setKeep] = useState<Record<string, number>>({});
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const groups = useMemo(() => findDuplicateClients(candidates, activityOf).filter((g) => !done.has(g.key)), [candidates, activityOf, done]);
+  const [keep, setKeep] = useState<Record<string, string>>({});
+  const [skip, setSkip] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const keeperOf = (g: DuplicateGroup) => keep[g.key] ?? g.members[0].id;
+  const keeperOf = (g: DuplicateGroup) => keep[g.key] ?? g.members[0].name;
+  const itemKey = (g: DuplicateGroup, name: string) => `${g.key}#${name}`;
+  const toMerge = (g: DuplicateGroup) => g.members.filter((m) => m.name !== keeperOf(g) && !skip.has(itemKey(g, m.name)));
 
   const merge = async (g: DuplicateGroup) => {
-    const keepId = keeperOf(g);
+    const owner = g.companyId != null ? owners.get(g.companyId) ?? null : null;
+    if (!owner) return setError('This client has no team, so it cannot be merged.');
     setBusy(true);
     setError(null);
     try {
       let moved = 0;
-      for (const m of g.members) {
-        if (m.id === keepId) continue;
-        const r = await adminMergeClients(keepId, m.id);
+      for (const m of toMerge(g)) {
+        const r = await adminMergeClientNames(owner, keeperOf(g), m.name);
         moved += r.loans + r.reserves + r.insurance + r.fuel_dues + r.fuel_payments;
       }
-      setMessage(`Merged ${g.members.length} into ${g.members.find((m) => m.id === keepId)!.name} (${moved} records moved).`);
+      setMessage(`Merged into ${keeperOf(g)} (${moved} records moved).`);
+      setDone((d) => new Set(d).add(g.key));
       setConfirm(null);
       onMerged();
     } catch (err) {
@@ -120,38 +128,71 @@ export function MergeClientsModal({
   };
 
   return (
-    <Modal open onClose={onClose} title="Merge duplicate clients" panelClassName="panel-surface rounded-xl p-5 w-[640px] max-w-[95vw] max-h-[86vh] overflow-auto">
-      {message && <div className="mb-3 text-xs text-ink flex items-center gap-1.5"><AdminIcon name="check" className="w-3.5 h-3.5" />{message}</div>}
+    <Modal open onClose={onClose} title="Merge duplicate clients" panelClassName="panel-surface rounded-xl p-5 w-[680px] max-w-[95vw] max-h-[86vh] overflow-auto">
+      {message && (
+        <div className="mb-3 text-xs text-ink flex items-center gap-1.5">
+          <AdminIcon name="check" className="w-3.5 h-3.5" />
+          {message}
+        </div>
+      )}
       {error && <div className="mb-3 text-xs text-red">{error}</div>}
       {groups.length === 0 ? (
         <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted">
-          <AdminIcon name="check" /> No duplicate names
+          <AdminIcon name="check" /> No look-alike names
         </div>
       ) : (
         <div className="space-y-3">
           {groups.map((g) => (
             <div key={g.key} className="border border-border">
               <div className="px-3 py-1.5 text-[10px] uppercase tracking-[0.05em] text-label border-b border-border">{g.companyName ?? 'No team'}</div>
-              {g.members.map((m) => (
-                <label key={m.id} className="flex items-center gap-3 px-3 py-1.5 text-sm cursor-pointer hover:bg-[var(--color-row-hover)]">
-                  <input type="radio" name={g.key} checked={keeperOf(g) === m.id} onChange={() => setKeep((k) => ({ ...k, [g.key]: m.id }))} />
-                  <span className="flex-1 truncate text-ink">{m.name}</span>
-                  <span className="text-xs text-muted tabular-nums">{m.activity} records</span>
-                  {keeperOf(g) === m.id && <span className="text-[10px] uppercase text-label">Keep</span>}
-                </label>
-              ))}
+              {g.members.map((m) => {
+                const isKeeper = keeperOf(g) === m.name;
+                return (
+                  <div key={m.name} className="flex items-center gap-3 px-3 py-1.5 text-sm hover:bg-[var(--color-row-hover)]">
+                    <input type="radio" name={g.key} checked={isKeeper} onChange={() => setKeep((k) => ({ ...k, [g.key]: m.name }))} title="Keep this name" />
+                    <span className="flex-1 truncate text-ink">{m.name}</span>
+                    <span className="text-xs text-muted tabular-nums">{m.activity} records</span>
+                    {isKeeper ? (
+                      <span className="w-14 text-[10px] uppercase text-label text-right">Keep</span>
+                    ) : (
+                      <label className="w-14 flex items-center justify-end gap-1 text-[11px] text-muted cursor-pointer" title="Untick if this is a different client">
+                        <input
+                          type="checkbox"
+                          checked={!skip.has(itemKey(g, m.name))}
+                          onChange={(e) =>
+                            setSkip((s) => {
+                              const n = new Set(s);
+                              if (e.target.checked) n.delete(itemKey(g, m.name));
+                              else n.add(itemKey(g, m.name));
+                              return n;
+                            })
+                          }
+                        />
+                        Merge
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
               <div className="flex items-center justify-end gap-2 px-3 py-2 border-t border-border">
                 {confirm === g.key ? (
                   <>
-                    <span className="text-xs text-muted mr-auto">Loans, reserves, insurance and fuel move to the kept name and the others are deleted. This cannot be undone.</span>
-                    <button type="button" onClick={() => setConfirm(null)} className="rounded border border-border bg-surface px-3 py-1 text-[12px] text-ink">Cancel</button>
+                    <span className="text-xs text-muted mr-auto">Loans, reserves, insurance and fuel move to {keeperOf(g)}. This cannot be undone.</span>
+                    <button type="button" onClick={() => setConfirm(null)} className="rounded border border-border bg-surface px-3 py-1 text-[12px] text-ink">
+                      Cancel
+                    </button>
                     <button type="button" disabled={busy} onClick={() => void merge(g)} className="rounded btn-primary px-3 py-1 text-[12px] font-medium disabled:opacity-50">
                       {busy ? 'Merging…' : 'Merge now'}
                     </button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => setConfirm(g.key)} className="rounded border border-border bg-surface px-3 py-1 text-[12px] text-ink hover:bg-[var(--color-row-hover)]">
-                    Merge {g.members.length} into one
+                  <button
+                    type="button"
+                    disabled={toMerge(g).length === 0}
+                    onClick={() => setConfirm(g.key)}
+                    className="rounded border border-border bg-surface px-3 py-1 text-[12px] text-ink hover:bg-[var(--color-row-hover)] disabled:opacity-40"
+                  >
+                    Merge {toMerge(g).length} into {keeperOf(g)}
                   </button>
                 )}
               </div>

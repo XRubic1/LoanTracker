@@ -1008,6 +1008,15 @@ export async function adminMergeClients(keepId: number, dropId: number): Promise
   return data as MergeResult;
 }
 
+/** Super admin: merge one client name into another for a team (Clients-list records are joined when they exist). Permanent. */
+export async function adminMergeClientNames(ownerId: string, keepName: string, dropName: string): Promise<MergeResult> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('admin_merge_client_names', { p_owner: ownerId, p_keep: keepName, p_drop: dropName });
+  if (error) throw error;
+  return data as MergeResult;
+}
+
 /** One client's portal row from the admin_ar_sales function. */
 function arRowFromJson(r: Record<string, unknown>, company: { companyId: number | null; companyName: string | null }): AdminArRow {
   return {

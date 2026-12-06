@@ -1,24 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { findDuplicateClients } from './clientMerge';
+import { findDuplicateClients, looksLikeSameClient } from './clientMerge';
 
-const c = (id: number, name: string, companyId: number | null = 1) => ({ id, name, companyId, companyName: 'T' + companyId });
+const c = (name: string, companyId: number | null = 1, id: number | null = null) => ({ id, name, companyId, companyName: 'T' + companyId });
+
+describe('looksLikeSameClient', () => {
+  it('ignores case, punctuation and LLC/Inc', () => {
+    expect(looksLikeSameClient('STRONG PURPLE LOGISTICS INC', 'Strong Purple Logistics')).toBe(true);
+    expect(looksLikeSameClient('S & S Logistics', 's and s logistics llc')).toBe(true);
+  });
+
+  it('accepts a name that is the start of another', () => {
+    expect(looksLikeSameClient('Adams', 'Adams Express LLC')).toBe(true);
+    expect(looksLikeSameClient('LUNA', 'Luna Cargo')).toBe(true);
+  });
+
+  it('does not join names that merely share a later word', () => {
+    expect(looksLikeSameClient('Acme Express', 'Adams Express')).toBe(false);
+    expect(looksLikeSameClient('Star BG', 'BG Star')).toBe(false);
+  });
+});
 
 describe('findDuplicateClients', () => {
-  it('groups names that differ only by case, punctuation or LLC/Inc', () => {
-    const groups = findDuplicateClients(
-      [c(1, 'STRONG PURPLE LOGISTICS INC'), c(2, 'Strong Purple Logistics'), c(3, 'Other Co')],
-      (_team, name) => (name.includes('INC') ? 5 : 1)
-    );
+  it('groups look-alike names and suggests the busiest to keep', () => {
+    const groups = findDuplicateClients([c('Adams'), c('Adams Express LLC'), c('Other Co')], (_t, n) => (n === 'Adams' ? 2 : 1));
     expect(groups).toHaveLength(1);
-    expect(groups[0].members.map((m) => m.id)).toEqual([1, 2]);
+    expect(groups[0].members.map((m) => m.name)).toEqual(['Adams', 'Adams Express LLC']);
   });
 
-  it('keeps teams apart', () => {
-    expect(findDuplicateClients([c(1, 'Acme LLC', 1), c(2, 'Acme', 2)], () => 0)).toEqual([]);
+  it('keeps teams apart and counts a name once', () => {
+    expect(findDuplicateClients([c('Acme LLC', 1), c('Acme', 2)], () => 0)).toEqual([]);
+    expect(findDuplicateClients([c('Acme', 1), c('acme', 1)], () => 0)).toEqual([]);
   });
 
-  it('suggests the busiest member first', () => {
-    const [g] = findDuplicateClients([c(1, 'Acme'), c(2, 'Acme LLC')], (_t, n) => (n === 'Acme LLC' ? 9 : 2));
-    expect(g.members[0].id).toBe(2);
+  it('chains three spellings into one group', () => {
+    const [g] = findDuplicateClients([c('Luna'), c('Luna Cargo'), c('Luna Cargo Inc')], () => 0);
+    expect(g.members).toHaveLength(3);
   });
 });

@@ -26,7 +26,7 @@ import {
 import { Modal } from '@/components/Modal';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
 import { MergeClientsModal, WebSetupModal } from '@/components/superAdmin/AdminClientTools';
-import { findDuplicateClients } from '@/lib/clientMerge';
+import { findDuplicateClients, type MergeCandidate } from '@/lib/clientMerge';
 import { nameKey } from '@/lib/watchList';
 import { refreshAnalysis } from '@/lib/clientAnalysisApi';
 import { Badge } from '@/components/Badge';
@@ -270,10 +270,14 @@ export function AdminClientsTab() {
     (companyId: number | null, name: string) => loans.filter((l) => l.companyId === companyId && normName(l.loan.client) === normName(name)).length,
     [loans]
   );
-  const duplicateCount = useMemo(
-    () => findDuplicateClients(registry.map((r) => ({ id: r.client.id, name: r.client.name, companyId: r.companyId, companyName: r.companyName })), () => 0).length,
-    [registry]
-  );
+  /** Every name a client is written under: the Clients list, loans, reserves-side insurance and fuel are all joined by name. */
+  const mergeCandidates = useMemo<MergeCandidate[]>(() => {
+    const out: MergeCandidate[] = registry.map((r) => ({ id: r.client.id, name: r.client.name, companyId: r.companyId, companyName: r.companyName }));
+    for (const l of loans) out.push({ id: null, name: l.loan.client, companyId: l.companyId, companyName: l.companyName });
+    for (const i of insurance) out.push({ id: null, name: i.insurance.client, companyId: i.companyId, companyName: i.companyName });
+    return out;
+  }, [registry, loans, insurance]);
+  const duplicateCount = useMemo(() => findDuplicateClients(mergeCandidates, () => 0).length, [mergeCandidates]);
 
   /** Every web login whose details were never pulled. */
   const unpulled = useMemo(() => portal.filter((a) => a.day == null), [portal]);
@@ -645,7 +649,7 @@ export function AdminClientsTab() {
           }}
         />
       )}
-      {mergeOpen && <MergeClientsModal registry={registry} activityOf={activityOf} onClose={() => setMergeOpen(false)} onMerged={() => void load()} />}
+      {mergeOpen && <MergeClientsModal candidates={mergeCandidates} owners={owners} activityOf={activityOf} onClose={() => setMergeOpen(false)} onMerged={() => void load()} />}
     </div>
   );
 }
