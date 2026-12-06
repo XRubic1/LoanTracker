@@ -950,6 +950,82 @@ export async function fetchAllClientsForAdmin(
     .filter((r) => companyId == null || r.companyId === companyId);
 }
 
+/** Reserve row enriched with company for platform admin views. */
+export interface AdminReserveRow {
+  reserve: Reserve;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+export interface AdminAaaDueRow {
+  due: AaaDue;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+export interface AdminAaaPaymentRow {
+  payment: AaaPayment;
+  companyName: string | null;
+  companyId: number | null;
+}
+
+/** Everything the Super Admin dashboard shows, read in one go (no polling). */
+export interface AdminDashboardData {
+  loans: AdminLoanRow[];
+  reserves: AdminReserveRow[];
+  clients: AdminClientRow[];
+  insurance: AdminInsuranceRow[];
+  dues: AdminAaaDueRow[];
+  payments: AdminAaaPaymentRow[];
+  companies: { id: number; name: string }[];
+}
+
+/** Days of AAA payment history the dashboard reads. */
+const ADMIN_FUEL_HISTORY_DAYS = 120;
+
+/**
+ * Loads loans, reserves, clients, insurance and AAA fuel for every team in a single parallel read.
+ * AAA tables only return rows for platform admins once the aaa_platform_admin_select migration is applied;
+ * until then they come back empty rather than failing the whole dashboard.
+ */
+export async function fetchAdminDashboardData(): Promise<AdminDashboardData> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const since = new Date(Date.now() - ADMIN_FUEL_HISTORY_DAYS * 86400000).toISOString().slice(0, 10);
+  const [co, loans, reserves, clients, insurance, dues, payments] = await Promise.all([
+    supabase.from('companies').select('id, name, owner_id'),
+    supabase.from('loans').select('*').order('id', { ascending: false }),
+    supabase.from('reserves').select('*').order('id', { ascending: false }),
+    supabase.from('clients').select('*').order('name', { ascending: true }),
+    supabase.from('client_insurance').select('*').order('client', { ascending: true }),
+    supabase.from('aaa_dues').select('*').or(`closed_at.is.null,week_start.gte.${since}`),
+    supabase.from('aaa_payments').select('*').gte('payment_date', since).order('payment_date', { ascending: false }),
+  ]);
+  for (const r of [co, loans, reserves, clients, insurance]) if (r.error) throw r.error;
+
+  const ownerToCompany = new Map<string, { id: number; name: string }>();
+  for (const c of co.data ?? []) if (c.owner_id) ownerToCompany.set(c.owner_id, { id: c.id, name: c.name });
+  const tag = (ownerId: string | null | undefined) => {
+    const c = ownerId ? ownerToCompany.get(ownerId) : undefined;
+    return { companyId: c?.id ?? null, companyName: c?.name ?? null };
+  };
+
+  return {
+    loans: ((loans.data ?? []) as LoanRow[]).map((row) => ({ loan: loanFromRow(row)!, ...tag(row.owner_id) })),
+    reserves: ((reserves.data ?? []) as ReserveRow[]).map((row) => ({ reserve: reserveFromRow(row)!, ...tag(row.owner_id) })),
+    clients: ((clients.data ?? []) as ClientRow[]).map((row) => ({ client: clientFromRow(row)!, ...tag(row.owner_id) })),
+    insurance: ((insurance.data ?? []) as ClientInsuranceRow[]).map((row) => ({
+      insurance: clientInsuranceFromRow(row)!,
+      ...tag(row.owner_id),
+    })),
+    dues: dues.error ? [] : ((dues.data ?? []) as AaaDueRow[]).map((row) => ({ due: aaaDueFromRow(row), ...tag(row.owner_id) })),
+    payments: payments.error
+      ? []
+      : ((payments.data ?? []) as AaaPaymentRow[]).map((row) => ({ payment: aaaPaymentFromRow(row)!, ...tag(row.owner_id) })),
+    companies: (co.data ?? []).map((c) => ({ id: c.id, name: c.name })),
+  };
+}
+
 /** All worksheet entries for platform admin activity views. */
 export async function fetchAllWorksheetEntriesForAdmin(
   companyId?: number | null

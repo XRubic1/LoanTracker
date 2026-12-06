@@ -1,0 +1,463 @@
+/**
+ * Super Admin dashboard: turns every team's loans, reserves, fuel and insurance into one picture.
+ * Pure (no network); the page loads the rows once and these functions do the counting and the risk scoring.
+ */
+import type { AaaDue, Client, ClientInsurance, Loan, Reserve } from '@/types';
+import type {
+  AdminAaaDueRow,
+  AdminAaaPaymentRow,
+  AdminClientRow,
+  AdminInsuranceRow,
+  AdminLoanRow,
+  AdminReserveRow,
+} from '@/lib/supabase-db';
+import { aaaDueRemaining, aaaDueStatus, weekStartOf } from '@/lib/aaaDues';
+import {
+  getDaysUntilCancellation,
+  isClientInsuranceCancellationWithDate,
+  isClientInsuranceInactiveOrOut,
+} from '@/lib/clientInsuranceUtils';
+import { getLoanOverdueCount, getLoanRemaining, isReserveOverdue } from '@/lib/utils';
+
+export type RiskLevel = 'high' | 'medium' | 'low';
+
+export const HIGH_RISK_SCORE = 50;
+export const MEDIUM_RISK_SCORE = 20;
+/** Weeks of money-in shown in the collections chart. */
+export const COLLECTION_WEEKS = 8;
+
+export interface DashboardInput {
+  loans: AdminLoanRow[];
+  reserves: AdminReserveRow[];
+  clients: AdminClientRow[];
+  insurance: AdminInsuranceRow[];
+  dues: AdminAaaDueRow[];
+  payments: AdminAaaPaymentRow[];
+}
+
+/** One reason a client is risky, with the points it adds. */
+export interface RiskSignal {
+  kind: 'loan' | 'reserve' | 'insurance' | 'fuel' | 'note' | 'new';
+  label: string;
+  points: number;
+}
+
+export interface ClientLoan {
+  loan: Loan;
+  remaining: number;
+  overdueWeeks: number;
+}
+
+export interface ClientReserve {
+  reserve: Reserve;
+  /** Still to be deducted. */
+  remaining: number;
+  overdue: boolean;
+}
+
+export interface ClientDue {
+  due: AaaDue;
+  remaining: number;
+  status: 'past_due' | 'due' | 'upcoming';
+}
+
+export interface ClientRisk {
+  key: string;
+  name: string;
+  companyId: number | null;
+  companyName: string | null;
+  score: number;
+  level: RiskLevel;
+  signals: RiskSignal[];
+  loans: ClientLoan[];
+  reserves: ClientReserve[];
+  dues: ClientDue[];
+  insurance: ClientInsurance | null;
+  registry: Client | null;
+  /** Open loan money still to collect. */
+  loanOutstanding: number;
+  reserveRemaining: number;
+  fuelOwed: number;
+  /** Mega Fuel payments the fuel company says it did not receive (not yet dismissed). */
+  fuelNotReceived: number;
+}
+
+export interface WeekMoney {
+  /** Monday of the week (YYYY-MM-DD). */
+  week: string;
+  loans: number;
+  reserves: number;
+  fuel: number;
+  total: number;
+}
+
+export interface CountedAmount {
+  count: number;
+  amount: number;
+}
+
+export interface AdminDashboard {
+  clients: ClientRisk[];
+  totals: {
+    clients: number;
+    atRisk: number;
+    mediumRisk: number;
+    newClients: number;
+    companies: number;
+  };
+  loans: { open: number; outstanding: number; overdue: CountedAmount; worstLoanWeeks: number; closed: number };
+  reserves: { open: number; remaining: number; overdue: CountedAmount };
+  fuel: { owed: number; pastDue: CountedAmount; openDues: number; notReceived: CountedAmount; collected30: number };
+  insurance: { out: number; cancelling: number; cancellingSoon: number; ok: number };
+  /** How clients pay: money in per week and the split by method / provider. */
+  payments: {
+    weeks: WeekMoney[];
+    last30: number;
+    previous30: number;
+    onTimeLoanRate: number | null;
+    byMethod: { wire: number; ach: number; none: number };
+    byProvider: { name: string; count: number; outstanding: number }[];
+  };
+  /** Where the risk and the exposure sit, biggest first. */
+  companies: { id: number | null; name: string; clients: number; atRisk: number; exposure: number }[];
+}
+
+const cents = (n: number) => Math.round(n * 100) / 100;
+const num = (n: unknown) => (Number.isFinite(Number(n)) ? Number(n) : 0);
+
+/** Same client name from the same team (or none) joins loans, reserves, fuel and insurance together. */
+export function clientKey(companyId: number | null, name: string): string {
+  return `${companyId ?? 'x'}|${name.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+export function riskLevel(score: number): RiskLevel {
+  return score >= HIGH_RISK_SCORE ? 'high' : score >= MEDIUM_RISK_SCORE ? 'medium' : 'low';
+}
+
+const isLoanClosed = (l: Loan) => l.paidCount >= l.totalInstallments;
+const isReserveClosed = (r: Reserve) => r.paidCount >= r.installments;
+
+export function reserveRemaining(r: Reserve): number {
+  if (r.installments <= 0) return 0;
+  return cents(Math.max(0, (r.amount * (r.installments - r.paidCount)) / r.installments));
+}
+
+/** Risk points for one client from its facts. Pure so it can be tested on its own. */
+export function scoreClient(facts: {
+  loanOverdueWeeks: number;
+  loansOverdue: number;
+  reserveOverdue: number;
+  insuranceOut: boolean;
+  insuranceCancelDays: number | null;
+  fuelPastDue: number;
+  fuelNotReceived: number;
+  hasWarningNote: boolean;
+  isNew: boolean;
+}): { score: number; signals: RiskSignal[] } {
+  const signals: RiskSignal[] = [];
+  const add = (kind: RiskSignal['kind'], label: string, points: number) => points > 0 && signals.push({ kind, label, points });
+
+  if (facts.loansOverdue > 0) {
+    // 25 for being late, +10 for each extra week behind (capped).
+    add('loan', `Loan ${facts.loanOverdueWeeks}w late`, 25 + Math.min(25, Math.max(0, facts.loanOverdueWeeks - 1) * 10));
+  }
+  if (facts.reserveOverdue > 0) add('reserve', 'Reserve deduction late', 20);
+  if (facts.insuranceOut) add('insurance', 'Insurance out', 30);
+  else if (facts.insuranceCancelDays != null) {
+    if (facts.insuranceCancelDays < 0) add('insurance', 'Insurance cancelled', 30);
+    else if (facts.insuranceCancelDays <= 7) add('insurance', `Insurance cancels in ${facts.insuranceCancelDays}d`, 20);
+    else add('insurance', 'Insurance cancelling', 10);
+  }
+  if (facts.fuelPastDue > 0) add('fuel', 'Fuel past due', 15);
+  if (facts.fuelNotReceived > 0) add('fuel', 'Fuel payment not received', 10);
+  if (facts.hasWarningNote) add('note', 'Warning note', 10);
+  if (facts.isNew) add('new', 'New client', 5);
+
+  const score = Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
+  return { score, signals };
+}
+
+/** Monday-start week buckets, oldest first, ending with the current week. */
+export function weekBuckets(today: string, count = COLLECTION_WEEKS): string[] {
+  const thisWeek = weekStartOf(today);
+  const [y, m, d] = thisWeek.split('-').map(Number);
+  return Array.from({ length: count }, (_, i) => {
+    const day = new Date(y, m - 1, d - 7 * (count - 1 - i));
+    return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  });
+}
+
+const daysBetween = (from: string, to: string) =>
+  Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+
+export function buildAdminDashboard(input: DashboardInput, today: string): AdminDashboard {
+  const byKey = new Map<string, ClientRisk>();
+  const ensure = (name: string, companyId: number | null, companyName: string | null) => {
+    const key = clientKey(companyId, name);
+    let row = byKey.get(key);
+    if (!row) {
+      row = {
+        key,
+        name: name.trim(),
+        companyId,
+        companyName,
+        score: 0,
+        level: 'low',
+        signals: [],
+        loans: [],
+        reserves: [],
+        dues: [],
+        insurance: null,
+        registry: null,
+        loanOutstanding: 0,
+        reserveRemaining: 0,
+        fuelOwed: 0,
+        fuelNotReceived: 0,
+      };
+      byKey.set(key, row);
+    }
+    return row;
+  };
+
+  for (const c of input.clients) {
+    ensure(c.client.name, c.companyId, c.companyName).registry = c.client;
+  }
+  for (const i of input.insurance) {
+    ensure(i.insurance.client, i.companyId, i.companyName).insurance = i.insurance;
+  }
+
+  const loans = { open: 0, outstanding: 0, overdue: { count: 0, amount: 0 }, worstLoanWeeks: 0, closed: 0 };
+  const providers = new Map<string, { count: number; outstanding: number }>();
+  for (const l of input.loans) {
+    const row = ensure(l.loan.client, l.companyId, l.companyName);
+    const closed = isLoanClosed(l.loan);
+    let overdueWeeks = 0;
+    let remaining = 0;
+    if (closed) loans.closed += 1;
+    else {
+      remaining = getLoanRemaining(l.loan);
+      try {
+        overdueWeeks = getLoanOverdueCount(l.loan);
+      } catch {
+        overdueWeeks = 0;
+      }
+      loans.open += 1;
+      loans.outstanding += remaining;
+      row.loanOutstanding += remaining;
+      if (overdueWeeks > 0) {
+        loans.overdue.count += 1;
+        loans.overdue.amount += remaining;
+        loans.worstLoanWeeks = Math.max(loans.worstLoanWeeks, overdueWeeks);
+      }
+      const p = l.loan.providerType === 'Other' ? l.loan.providerName?.trim() || 'Other' : 'TruFunding';
+      const agg = providers.get(p) ?? { count: 0, outstanding: 0 };
+      agg.count += 1;
+      agg.outstanding += remaining;
+      providers.set(p, agg);
+    }
+    row.loans.push({ loan: l.loan, remaining, overdueWeeks });
+  }
+
+  const reserves = { open: 0, remaining: 0, overdue: { count: 0, amount: 0 } };
+  for (const r of input.reserves) {
+    const row = ensure(r.reserve.client, r.companyId, r.companyName);
+    const closed = isReserveClosed(r.reserve);
+    const remaining = closed ? 0 : reserveRemaining(r.reserve);
+    let overdue = false;
+    if (!closed) {
+      try {
+        overdue = isReserveOverdue(r.reserve);
+      } catch {
+        overdue = false;
+      }
+      reserves.open += 1;
+      reserves.remaining += remaining;
+      row.reserveRemaining += remaining;
+      if (overdue) {
+        reserves.overdue.count += 1;
+        reserves.overdue.amount += remaining;
+      }
+    }
+    row.reserves.push({ reserve: r.reserve, remaining, overdue });
+  }
+
+  const todayDate = new Date(today + 'T12:00:00');
+  const fuel = {
+    owed: 0,
+    pastDue: { count: 0, amount: 0 },
+    openDues: 0,
+    notReceived: { count: 0, amount: 0 },
+    collected30: 0,
+  };
+  for (const d of input.dues) {
+    if (d.due.closedAt) continue;
+    const remaining = aaaDueRemaining(d.due);
+    if (remaining <= 0) continue;
+    const status = aaaDueStatus(d.due, todayDate);
+    const row = ensure(d.due.client, d.companyId, d.companyName);
+    row.dues.push({ due: d.due, remaining, status });
+    row.fuelOwed += remaining;
+    fuel.owed += remaining;
+    fuel.openDues += 1;
+    if (status === 'past_due') {
+      fuel.pastDue.count += 1;
+      fuel.pastDue.amount += remaining;
+    }
+  }
+  for (const p of input.payments) {
+    const row = ensure(p.payment.client, p.companyId, p.companyName);
+    if (p.payment.notReceivedAt && !p.payment.notReceivedAckAt) {
+      row.fuelNotReceived += 1;
+      fuel.notReceived.count += 1;
+      fuel.notReceived.amount += num(p.payment.amount);
+    }
+    if (daysBetween(p.payment.paymentDate, today) <= 30 && daysBetween(p.payment.paymentDate, today) >= 0) {
+      fuel.collected30 += num(p.payment.amount);
+    }
+  }
+
+  // Score every client.
+  const insurance = { out: 0, cancelling: 0, cancellingSoon: 0, ok: 0 };
+  let newClients = 0;
+  const clients = [...byKey.values()];
+  for (const c of clients) {
+    const ins = c.insurance;
+    const out = ins ? isClientInsuranceInactiveOrOut(ins) : false;
+    const cancelling = ins && !out ? isClientInsuranceCancellationWithDate(ins) : false;
+    const days = ins && cancelling ? getDaysUntilCancellation(ins) : null;
+    if (ins) {
+      if (out) insurance.out += 1;
+      else if (cancelling) {
+        insurance.cancelling += 1;
+        if (days != null && days >= 0 && days <= 7) insurance.cancellingSoon += 1;
+      } else insurance.ok += 1;
+    }
+    const isNew = !!c.registry?.is_new_client && !c.registry.new_client_reviewed;
+    if (isNew) newClients += 1;
+    const overdueLoans = c.loans.filter((l) => l.overdueWeeks > 0);
+    const { score, signals } = scoreClient({
+      loanOverdueWeeks: Math.max(0, ...overdueLoans.map((l) => l.overdueWeeks)),
+      loansOverdue: overdueLoans.length,
+      reserveOverdue: c.reserves.filter((r) => r.overdue).length,
+      insuranceOut: out,
+      insuranceCancelDays: cancelling ? days ?? 0 : null,
+      fuelPastDue: c.dues.filter((d) => d.status === 'past_due').length,
+      fuelNotReceived: c.fuelNotReceived,
+      hasWarningNote: !!c.registry?.warning_note?.trim(),
+      isNew,
+    });
+    c.score = score;
+    c.signals = signals;
+    c.level = riskLevel(score);
+  }
+  clients.sort((a, b) => b.score - a.score || b.loanOutstanding - a.loanOutstanding || a.name.localeCompare(b.name));
+
+  // Money in per week: loan instalments, reserve deductions, fuel payments.
+  const buckets = weekBuckets(today);
+  const weeks: WeekMoney[] = buckets.map((week) => ({ week, loans: 0, reserves: 0, fuel: 0, total: 0 }));
+  const idx = new Map(weeks.map((w, i) => [w.week, i]));
+  const put = (date: string | undefined, amount: number, field: 'loans' | 'reserves' | 'fuel') => {
+    if (!date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return;
+    const i = idx.get(weekStartOf(date.slice(0, 10)));
+    if (i != null) weeks[i][field] += amount;
+  };
+  let last30 = 0;
+  let previous30 = 0;
+  const count30 = (date: string | undefined, amount: number) => {
+    if (!date || !/^\d{4}-\d{2}-\d{2}/.test(date)) return;
+    const age = daysBetween(date.slice(0, 10), today);
+    if (age < 0) return;
+    if (age < 30) last30 += amount;
+    else if (age < 60) previous30 += amount;
+  };
+  for (const l of input.loans) {
+    for (const list of l.loan.installmentPayments ?? []) {
+      for (const p of list ?? []) {
+        put(p.date, num(p.amount), 'loans');
+        count30(p.date, num(p.amount));
+      }
+    }
+  }
+  for (const r of input.reserves) {
+    const each = r.reserve.installments > 0 ? r.reserve.amount / r.reserve.installments : 0;
+    for (const date of r.reserve.deductionDates ?? []) {
+      put(date, each, 'reserves');
+      count30(date, each);
+    }
+  }
+  for (const p of input.payments) {
+    put(p.payment.paymentDate, num(p.payment.amount), 'fuel');
+    count30(p.payment.paymentDate, num(p.payment.amount));
+  }
+  for (const w of weeks) {
+    w.loans = cents(w.loans);
+    w.reserves = cents(w.reserves);
+    w.fuel = cents(w.fuel);
+    w.total = cents(w.loans + w.reserves + w.fuel);
+  }
+
+  const byMethod = { wire: 0, ach: 0, none: 0 };
+  for (const c of input.clients) {
+    if (c.client.expenses === 'Wire') byMethod.wire += 1;
+    else if (c.client.expenses === 'ACH') byMethod.ach += 1;
+    else byMethod.none += 1;
+  }
+
+  const openLoanCount = loans.open;
+  const onTimeLoanRate = openLoanCount > 0 ? (openLoanCount - loans.overdue.count) / openLoanCount : null;
+
+  const companyMap = new Map<string, { id: number | null; name: string; clients: number; atRisk: number; exposure: number }>();
+  for (const c of clients) {
+    const k = String(c.companyId ?? 'x');
+    const row = companyMap.get(k) ?? { id: c.companyId, name: c.companyName ?? 'No team', clients: 0, atRisk: 0, exposure: 0 };
+    row.clients += 1;
+    if (c.level === 'high') row.atRisk += 1;
+    row.exposure += c.loanOutstanding + c.reserveRemaining + c.fuelOwed;
+    companyMap.set(k, row);
+  }
+
+  return {
+    clients,
+    totals: {
+      clients: clients.length,
+      atRisk: clients.filter((c) => c.level === 'high').length,
+      mediumRisk: clients.filter((c) => c.level === 'medium').length,
+      newClients,
+      companies: new Set(clients.map((c) => c.companyId)).size,
+    },
+    loans: {
+      open: loans.open,
+      outstanding: cents(loans.outstanding),
+      overdue: { count: loans.overdue.count, amount: cents(loans.overdue.amount) },
+      worstLoanWeeks: loans.worstLoanWeeks,
+      closed: loans.closed,
+    },
+    reserves: {
+      open: reserves.open,
+      remaining: cents(reserves.remaining),
+      overdue: { count: reserves.overdue.count, amount: cents(reserves.overdue.amount) },
+    },
+    fuel: {
+      owed: cents(fuel.owed),
+      pastDue: { count: fuel.pastDue.count, amount: cents(fuel.pastDue.amount) },
+      openDues: fuel.openDues,
+      notReceived: { count: fuel.notReceived.count, amount: cents(fuel.notReceived.amount) },
+      collected30: cents(fuel.collected30),
+    },
+    insurance,
+    payments: {
+      weeks,
+      last30: cents(last30),
+      previous30: cents(previous30),
+      onTimeLoanRate,
+      byMethod,
+      byProvider: [...providers.entries()]
+        .map(([name, v]) => ({ name, count: v.count, outstanding: cents(v.outstanding) }))
+        .sort((a, b) => b.outstanding - a.outstanding),
+    },
+    companies: [...companyMap.values()]
+      .map((c) => ({ ...c, exposure: cents(c.exposure) }))
+      .sort((a, b) => b.atRisk - a.atRisk || b.exposure - a.exposure),
+  };
+}
+
