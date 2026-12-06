@@ -375,6 +375,7 @@ export function AdminDashboardTab() {
                       <th className="text-left font-medium px-3 py-2">Client</th>
                       <th className="hidden sm:table-cell text-left font-medium px-2 py-2 w-20">Risk</th>
                       <th className="text-right font-medium px-2 py-2">A/R</th>
+                      <th className="text-right font-medium px-2 py-2">Reserves</th>
                       <th className="text-right font-medium px-2 py-2">Sales</th>
                       <th className="text-right font-medium px-2 py-2">Owed</th>
                       <th className="text-left font-medium px-2 py-2">Pays</th>
@@ -402,6 +403,9 @@ export function AdminDashboardTab() {
                           </span>
                         </td>
                         <td className="px-2 text-right tabular-nums text-ink">{c.ar ? short(c.ar.balance) : '—'}</td>
+                        <td className={`px-2 text-right tabular-nums ${c.ar && c.ar.cashReserves + c.ar.escrowReserves < 0 ? 'text-red font-medium' : 'text-ink'}`} title={c.ar ? `Cash ${money(c.ar.cashReserves)} · Escrow ${money(c.ar.escrowReserves)}` : undefined}>
+                          {c.ar ? short(c.ar.cashReserves + c.ar.escrowReserves) : '—'}
+                        </td>
                         <td className="px-2 text-right tabular-nums text-ink">{c.ar && (c.ar.salesThisMonth ?? c.ar.salesLastMonth) != null ? short((c.ar.salesThisMonth ?? c.ar.salesLastMonth)!) : '—'}</td>
                         <td className="px-2 text-right tabular-nums text-ink">{short(c.loanOutstanding + c.reserveRemaining + c.fuelOwed)}</td>
                         <td className="px-2 text-muted">{c.registry?.expenses ?? '—'}</td>
