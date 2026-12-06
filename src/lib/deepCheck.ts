@@ -180,6 +180,35 @@ export function decide(e: Evidence): Verdict {
   return { level: 'error', label: 'Wrong broker? (not confirmed)', against, support, summary: `${against} check${against === 1 ? '' : 's'} against, ${support} for: look at it.` };
 }
 
+/** Every check in words, for and against, and what would settle the rest: the last line of the breakdown. */
+export function matchSummary(e: Evidence, verdict: Verdict): AuditStep {
+  const stands: string[] = [];
+  const against: string[] = [];
+  const missing: string[] = [];
+  if (e.aiFoundSystemDomain) stands.push('the system’s domain is on the rate con (the AI found it)');
+  if (e.nameMatches) stands.push('the rate con names this broker');
+  if (e.sequence === 'fits') stands.push('the load number follows its paid invoices');
+  else if (e.sequence === 'unlike') against.push('the load number is unlike its paid invoices');
+  else missing.push('too few paid invoices to compare the load number');
+  if (e.paidDomains === 'same') stands.push('the rate con shows the same domains as its paid rate cons');
+  else if (e.paidDomains === 'different') against.push('the rate con shows other domains than its paid rate cons');
+  else if (!e.aiFoundSystemDomain) missing.push('no domain on the rate con to compare');
+  if (e.logo === 'found') stands.push('its logo is on the rate con');
+  else if (e.logo === 'absent') against.push('its saved logo is not on the rate con');
+  else missing.push('no logo saved for this broker');
+  if (e.relationship === 'established') stands.push('this client has billed it many times before');
+  else if (e.relationship === 'thin' || e.relationship === 'new') against.push('this client has billed it only a few times, or never');
+  if ((e.markedWrong ?? 0) >= 2) against.push(`it was confirmed wrong ${e.markedWrong} times before`);
+  if (e.similarOnRc) against.push('a similar broker’s domain is on this rate con');
+  if (e.aiFoundNone) against.push('the AI found none of the system’s domains on the rate con');
+  const matched = verdict.level === 'ok';
+  return {
+    title: 'Result: is it the billed broker?',
+    status: matched ? 'pass' : verdict.level === 'error' ? 'fail' : 'info',
+    detail: `${matched ? 'Matched.' : 'Not matched.'} ${stands.length ? `For: ${stands.join('; ')}. ` : ''}${against.length ? `Against: ${against.join('; ')}. ` : ''}${!matched && missing.length ? `Could not check: ${missing.join('; ')}. ` : ''}${!matched ? 'A person decides.' : ''}`.trim(),
+  };
+}
+
 /** The outcome carrying the deeper look: its verdict and every step. */
 export function withDeepCheck(outcome: InvoiceOutcome, steps: AuditStep[], verdict: Verdict): InvoiceOutcome {
   return {

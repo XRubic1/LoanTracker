@@ -9,7 +9,7 @@ import type { ReadPage } from '@/lib/batchReading';
 import { findPageDomains } from '@/lib/brokerDomains';
 import { isCarriersDomain } from '@/lib/brokerKnowledge';
 import type { InvoiceOutcome } from '@/lib/batchMonitor';
-import { checkInventory, decide, FEWEST_PAID, relationship, sequenceFit, similarBrokers, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
+import { checkInventory, decide, FEWEST_PAID, matchSummary, relationship, sequenceFit, similarBrokers, withDeepCheck, type AuditStep, type Evidence } from '@/lib/deepCheck';
 import { wrongRecord } from '@/lib/batchMonitorDb';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { splitInvoices } from '@/lib/history';
@@ -214,7 +214,10 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
   } catch (err) {
     steps.push({ title: '2. AI reads the rate con again for every email', status: 'skipped', detail: `Not done: ${err instanceof Error ? err.message : 'the AI could not be reached'}.` });
   }
-  if (evidence.aiFoundSystemDomain) return withDeepCheck(outcome, steps, decide(evidence));
+  if (evidence.aiFoundSystemDomain) {
+    const verdict = decide(evidence);
+    return withDeepCheck(outcome, [...steps, matchSummary(evidence, verdict)], verdict);
+  }
 
   // 3 and 4. The broker's paid invoices: this client's, or other clients' when it has too few.
   try {
@@ -310,7 +313,8 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
     steps.push({ title: '8. Similar brokers', status: evidence.similarOnRc ? 'fail' : 'info', detail: `Brokers with a similar name: ${lines.join('; ')}.${evidence.similarOnRc ? ' This invoice may belong to that broker.' : ''}` });
   }
 
-  return withDeepCheck(outcome, steps, decide(evidence));
+  const verdict = decide(evidence);
+  return withDeepCheck(outcome, [...steps, matchSummary(evidence, verdict)], verdict);
 }
 
 // ---- a broker with no domain in the system ----

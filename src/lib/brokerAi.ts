@@ -128,7 +128,7 @@ export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null
     ...outcome,
     level: 'warning',
     kind: 'new_domain',
-    label: identity.domains.length ? 'New domain?' : 'Name matches',
+    label: identity.domains.length ? 'New domain?' : 'Name only (not matched)',
     nameMatches: identity.domains.length === 0,
     aiChecked: true,
     found: identity.domains,

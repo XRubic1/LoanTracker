@@ -109,3 +109,20 @@ describe('the broker\'s own name on a rate con with no email', () => {
     expect(v.label).toContain('not confirmed');
   });
 });
+
+import { matchSummary } from '@/lib/deepCheck';
+describe('matchSummary', () => {
+  const none = { aiFoundSystemDomain: false, aiFoundNone: false, sequence: 'unknown', paidDomains: 'unknown', logo: 'none', nameMatches: true } as const;
+  it('says what is for it, against it and what could not be checked', () => {
+    const e = { ...none, sequence: 'unlike' as const, relationship: 'thin' as const };
+    const step = matchSummary(e, decide(e));
+    expect(step.detail).toContain('Not matched.');
+    expect(step.detail).toContain('the rate con names this broker');
+    expect(step.detail).toContain('the load number is unlike');
+    expect(step.detail).toContain('no logo saved');
+  });
+  it('says matched when the verdict is settled', () => {
+    const e = { ...none, sequence: 'fits' as const, relationship: 'established' as const, logo: 'found' as const };
+    expect(matchSummary(e, decide(e))).toMatchObject({ status: 'pass', detail: expect.stringContaining('Matched.') });
+  });
+});
