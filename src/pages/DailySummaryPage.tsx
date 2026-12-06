@@ -14,6 +14,18 @@ const KIND_ICON: Record<FindingKind, SummaryIconName> = {
   broker_risk: 'ban',
 };
 
+/** Colour says what it is: red = money lost or at risk, amber = going late, blue = someone must call, grey = paperwork. */
+const KIND_COLOR: Record<FindingKind, string> = {
+  claim: 'text-red',
+  chargeback: 'text-red',
+  chargeback_risk: 'text-amber',
+  broker_risk: 'text-red',
+  ae_assist: 'text-accent',
+  no_payment: 'text-amber',
+  paperwork: 'text-muted2',
+};
+const LEVEL_COLOR: Record<Severity, string> = { high: 'text-red', medium: 'text-amber', low: 'text-muted' };
+
 const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const short = (iso: string | null) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}` : '—');
 const FIRST_SHOWN = 10;
@@ -21,7 +33,7 @@ const FIRST_SHOWN = 10;
 /** Black-and-white priority mark: filled = high, half = medium, empty = low. */
 function Dot({ level }: { level: Severity }) {
   return (
-    <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-ink" aria-label={`${level} priority`}>
+    <svg viewBox="0 0 16 16" className={`h-3.5 w-3.5 shrink-0 ${LEVEL_COLOR[level]}`} aria-label={`${level} priority`}>
       <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
       {level === 'high' && <circle cx="8" cy="8" r="6" fill="currentColor" />}
       {level === 'medium' && <path d="M8 2a6 6 0 0 0 0 12Z" fill="currentColor" />}
@@ -29,16 +41,16 @@ function Dot({ level }: { level: Severity }) {
   );
 }
 
-function Tile({ icon, value, label }: { icon: SummaryIconName; value: string; label: string }) {
+function Tile({ icon, value, label, tone }: { icon: SummaryIconName; value: string; label: string; tone: string }) {
   return (
     <div className="panel-surface flex items-center gap-3 px-4 py-3" title={label}>
-      <SummaryIcon name={icon} className="h-6 w-6 text-ink" />
-      <div className="text-2xl font-semibold tabular-nums text-ink">{value}</div>
+      <SummaryIcon name={icon} className={`h-6 w-6 ${tone}`} />
+      <div className={`text-2xl font-semibold tabular-nums ${tone}`}>{value}</div>
     </div>
   );
 }
 
-const SEGMENT = ['bg-ink/15', 'bg-ink/35', 'bg-ink/65', 'bg-ink'];
+const SEGMENT = ['bg-green/70', 'bg-accent/70', 'bg-amber', 'bg-red'];
 
 function AgingBar({ day }: { day: DayRow }) {
   const parts = [day.amt_0_30, day.amt_31_60, day.amt_61_79, day.amt_80_plus];
@@ -54,7 +66,7 @@ function AgingBar({ day }: { day: DayRow }) {
 /** Icon + count, e.g. a document and 3. */
 function Chip({ kind, count }: { kind: FindingKind; count: number }) {
   return (
-    <span className="inline-flex items-center gap-1 text-sm tabular-nums text-ink" title={KIND_LABEL[kind]}>
+    <span className={`inline-flex items-center gap-1 text-sm font-medium tabular-nums ${KIND_COLOR[kind]}`} title={KIND_LABEL[kind]}>
       <SummaryIcon name={KIND_ICON[kind]} className="h-4 w-4" />
       {count}
     </span>
@@ -74,7 +86,7 @@ function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
       <span className="mt-0.5">
         <Dot level={g.severity} />
       </span>
-      <SummaryIcon name={KIND_ICON[g.kind]} className="mt-0.5 h-4 w-4 text-ink" />
+      <SummaryIcon name={KIND_ICON[g.kind]} className={`mt-0.5 h-4 w-4 ${KIND_COLOR[g.kind]}`} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm text-ink">
           {g.broker || '—'}
@@ -91,7 +103,7 @@ function GroupLine({ g }: { g: FindingGroup<FindingRow> }) {
           </p>
         ))}
       </div>
-      {g.amount != null && <span className="shrink-0 text-sm font-semibold tabular-nums text-ink">{money(g.amount)}</span>}
+      {g.amount != null && <span className={`shrink-0 text-sm font-semibold tabular-nums ${KIND_COLOR[g.kind]}`}>{money(g.amount)}</span>}
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted">{g.days}d</span>
     </li>
   );
@@ -162,19 +174,19 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
       {rows.length > 0 && (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Tile icon="alert" value={String(totals.actions)} label="Clients needing action" />
-            <Tile icon="claim" value={money(totals.claims)} label="Claims" />
-            <Tile icon="chargeback" value={money(totals.risk)} label="May close or charge back" />
-            <Tile icon="down" value={String(totals.negative)} label="Could go negative" />
+            <Tile icon="alert" value={String(totals.actions)} label="Clients needing action" tone="text-amber" />
+            <Tile icon="claim" value={money(totals.claims)} label="Claims" tone="text-red" />
+            <Tile icon="chargeback" value={money(totals.risk)} label="May close or charge back" tone="text-red" />
+            <Tile icon="down" value={String(totals.negative)} label="Could go negative" tone={totals.negative > 0 ? 'text-red' : 'text-green'} />
           </div>
 
           <section className="panel-surface">
             <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
-              <SummaryIcon name="alert" /> Action
+              <SummaryIcon name="alert" className="h-4 w-4 text-amber" /> Action
             </div>
             {actionClients.length === 0 ? (
               <p className="flex items-center gap-2 px-4 py-4 text-sm text-muted">
-                <SummaryIcon name="check" /> All clear
+                <SummaryIcon name="check" className="h-4 w-4 text-green" /> All clear
               </p>
             ) : (
               <ul className="divide-y divide-divider">
@@ -191,9 +203,9 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
                           ))}
                         </span>
                         <span className="hidden h-2 w-28 shrink-0 bg-ink/5 sm:block" aria-hidden="true">
-                          <span className="block h-full bg-ink" style={{ width: `${(c.stake / maxStake) * 100}%` }} />
+                          <span className="block h-full bg-red" style={{ width: `${(c.stake / maxStake) * 100}%` }} />
                         </span>
-                        <span className="w-20 shrink-0 text-right text-sm font-semibold tabular-nums text-ink">{c.stake > 0 ? money(c.stake) : ''}</span>
+                        <span className="w-20 shrink-0 text-right text-sm font-semibold tabular-nums text-red">{c.stake > 0 ? money(c.stake) : ''}</span>
                         <SummaryIcon name="chevron" className={`h-3.5 w-3.5 text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`} />
                       </button>
                       {isOpen && (
@@ -238,14 +250,14 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
                     <button type="button" onClick={() => setOpen(isOpen ? null : `g${d.account_id}`)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-surface">
                       <span className="flex w-44 shrink-0 items-center gap-1.5 sm:w-56">
                         <span className="truncate text-sm font-medium text-ink">{d.account_label}</span>
-                        {d.negative_risk && <SummaryIcon name="down" className="h-4 w-4 text-ink" />}
+                        {d.negative_risk && <SummaryIcon name="down" className="h-4 w-4 text-red" />}
                       </span>
                       <span className="min-w-0 flex-1" style={{ maxWidth: `${Math.max(8, (d.open_amount / maxOpen) * 100)}%` }}>
                         <AgingBar day={d} />
                       </span>
                       <span className="ml-auto flex shrink-0 items-center gap-3">
                         {d.amt_80_plus > 0 && (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold tabular-nums text-ink" title="80+ days">
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold tabular-nums text-red" title="80+ days">
                             <SummaryIcon name="alert" className="h-3.5 w-3.5" />
                             {money(d.amt_80_plus)}
                           </span>
@@ -257,7 +269,7 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
                     {isOpen && (
                       <div className="border-t border-divider bg-surface/40">
                         {d.negative_risk && d.reserve != null && d.projected_reserve != null && (
-                          <p className="flex items-center gap-2 px-4 pt-3 text-sm tabular-nums text-ink">
+                          <p className="flex items-center gap-2 px-4 pt-3 text-sm font-medium tabular-nums text-red">
                             <SummaryIcon name="down" className="h-4 w-4" />
                             {money(d.reserve)} − {money(d.exposure)} = {money(d.projected_reserve)}
                           </p>
@@ -275,7 +287,7 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
                         )}
                         {(byClient.get(d.account_id) ?? []).length === 0 ? (
                           <p className="flex items-center gap-2 px-4 py-3 text-xs text-muted">
-                            <SummaryIcon name="check" className="h-3.5 w-3.5" /> Clear
+                            <SummaryIcon name="check" className="h-3.5 w-3.5 text-green" /> Clear
                           </p>
                         ) : (
                           <ul className="divide-y divide-divider">
@@ -295,7 +307,7 @@ export function DailySummaryView({ data }: { data: DailySummaryData }) {
           {remembered.length > 0 && (
             <section className="panel-surface">
               <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 text-sm font-semibold text-ink">
-                <SummaryIcon name="broker" /> Watch
+                <SummaryIcon name="broker" className="h-4 w-4 text-accent" /> Watch
               </div>
               <ul className="divide-y divide-divider">
                 {remembered.slice(0, 30).map((r) => (
