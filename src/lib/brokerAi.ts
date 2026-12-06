@@ -26,7 +26,7 @@ export interface Identity {
 }
 
 /** Keeps the AI's answer when its quotes are on the pages. Null when the broker could not be told. */
-export function checkIdentity(fields: Record<string, unknown>, pageText: string): Identity | null {
+export function checkIdentity(fields: Record<string, unknown>, pageText: string, ownDomains: string[] = []): Identity | null {
   const text = squash(pageText);
   const broker = fields.broker as { name?: unknown; quote?: unknown } | undefined;
   if (!broker || typeof broker.name !== 'string' || typeof broker.quote !== 'string') return null;
@@ -42,7 +42,7 @@ export function checkIdentity(fields: Record<string, unknown>, pageText: string)
     if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host)) continue;
     // The company's own domain, not a subdomain of it, and never one ignored for every broker.
     const domain = registrableDomain(host);
-    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain)) domains.add(domain);
+    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain) && !ownDomains.includes(domain)) domains.add(domain);
   }
   return { name: broker.name.trim(), quote: String(broker.quote).trim(), domains: [...domains] };
 }

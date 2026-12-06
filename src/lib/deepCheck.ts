@@ -20,7 +20,7 @@ export interface AuditStep {
 const squash = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /** Every email domain the AI listed whose address is really written on the pages. */
-export function checkInventory(fields: Record<string, unknown>, pageText: string): string[] {
+export function checkInventory(fields: Record<string, unknown>, pageText: string, ownDomains: string[] = []): string[] {
   const text = squash(pageText);
   const out = new Set<string>();
   for (const e of Array.isArray(fields.emails) ? (fields.emails as { email?: unknown; quote?: unknown }[]) : []) {
@@ -30,7 +30,7 @@ export function checkInventory(fields: Record<string, unknown>, pageText: string
     const host = e.email.slice(e.email.indexOf('@') + 1).trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(host)) continue;
     const domain = registrableDomain(host);
-    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain)) out.add(domain);
+    if (domain && !isFreeMail(domain) && !isIgnoredDomain(domain) && !ownDomains.includes(domain)) out.add(domain);
   }
   return [...out];
 }

@@ -78,7 +78,7 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 export type Level = 'ok' | 'warning' | 'error';
 
 /** What is wrong, in a word, for the list. */
-export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain';
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain' | 'known_mixup';
 
 export interface InvoiceOutcome {
   invoiceNo: string;
@@ -97,6 +97,8 @@ export interface InvoiceOutcome {
   compared: boolean;
   /** Every check made on a suspected wrong broker, and what each found. */
   audit?: { title: string; status: 'pass' | 'fail' | 'info' | 'skipped'; detail: string }[];
+  /** What the first reading of the rate con showed, remembered so a person's decision can teach (see pairs.ts). */
+  pairSig?: string;
   /** The AI read the billed broker's own name on the rate con, but no email address to compare: worth the deeper look. */
   nameMatches?: boolean;
   /** The AI read a different company as the broker, one the system does not know: worth the deeper look. */

@@ -128,6 +128,8 @@ interface VerdictDb {
   ai_checked: boolean;
   note: string | null;
   verdict: Verdict | null;
+  broker_key?: string | null;
+  signature?: string | null;
 }
 
 const toRow = (r: VerdictDb): VerdictRow => ({
@@ -143,11 +145,13 @@ const toRow = (r: VerdictDb): VerdictRow => ({
   aiChecked: r.ai_checked,
   note: r.note,
   verdict: r.verdict,
+  brokerKey: r.broker_key ?? null,
+  signature: r.signature ?? null,
 });
 
 /** Save a decision about a flagged invoice, or put a passed one up for a spot check (verdict null). */
 export async function saveVerdict(row: Omit<VerdictRow, 'day'> & { day: string }): Promise<void> {
-  const { error } = await client()
+  const save = (withPair: boolean) => client()
     .from('batch_monitor_verdicts')
     .upsert(
       {
@@ -163,22 +167,33 @@ export async function saveVerdict(row: Omit<VerdictRow, 'day'> & { day: string }
         ai_checked: row.aiChecked,
         note: row.note?.slice(0, 600) ?? null,
         verdict: row.verdict,
+        // Present once the pairs SQL file has been run; sent only then so decisions are saved before it.
+        ...(withPair && row.signature ? { broker_key: row.brokerKey ?? null, signature: row.signature } : {}),
       },
       { onConflict: 'account_id,batch_no,invoice_no' }
     );
+  let { error } = await save(true);
+  if (error && /broker_key|signature/.test(error.message)) ({ error } = await save(false));
   if (error) throw explainVerdicts(error);
 }
 
 /** Every decision and waiting spot check from this day on. */
 export async function loadVerdicts(since: string): Promise<VerdictRow[]> {
-  const { data, error } = await client()
-    .from('batch_monitor_verdicts')
-    .select('account_id, batch_no, invoice_no, day, account_label, broker, source, kind, level, ai_checked, note, verdict')
-    .gte('day', since)
-    .order('day', { ascending: false })
-    .limit(5000);
+  const read = (columns: string) =>
+    client().from('batch_monitor_verdicts').select(columns).gte('day', since).order('day', { ascending: false }).limit(5000);
+  const base = 'account_id, batch_no, invoice_no, day, account_label, broker, source, kind, level, ai_checked, note, verdict';
+  let { data, error } = await read(`${base}, broker_key, signature`);
+  // Before the pairs SQL file has been run those two columns do not exist.
+  if (error && /broker_key|signature/.test(error.message)) ({ data, error } = await read(base));
   if (error) throw explainVerdicts(error);
-  return ((data ?? []) as VerdictDb[]).map(toRow);
+  return ((data ?? []) as unknown as VerdictDb[]).map(toRow);
+}
+
+/** Every decision that has a pair on it, to count what people taught. Empty before the SQL file has been run. */
+export async function loadPairRows(): Promise<{ brokerKey: string | null; signature: string | null; verdict: Verdict | null }[]> {
+  const { data, error } = await client().from('batch_monitor_verdicts').select('broker_key, signature, verdict').not('signature', 'is', null).not('verdict', 'is', null).limit(10000);
+  if (error) return [];
+  return ((data ?? []) as { broker_key: string | null; signature: string | null; verdict: Verdict | null }[]).map((r) => ({ brokerKey: r.broker_key, signature: r.signature, verdict: r.verdict }));
 }
 
 export interface WrongRecord {

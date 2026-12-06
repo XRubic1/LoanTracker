@@ -293,13 +293,16 @@ export function checkBroker(input: {
   rules: RuleBook;
   /** The domains the portal's broker search holds for this broker: a reference, so nobody has to save each one. */
   system?: string[];
+  /** The carrier's own email domains (from its client record): on every one of its rate cons, and not the broker's. */
+  ownDomains?: string[];
 }): BrokerCheck {
   const { pages, brokerName, carrierName, facts } = input;
   const key = brokerKey(brokerName);
   // A domain ignored everywhere (a payment service) says nothing about the broker, even when the portal holds it.
   const system = (input.system ?? []).filter((d) => !isIgnoredDomain(d));
   const taught = [...ruleDomains(input.rules[key]?.domain), ...system];
-  const domains = findPageDomains(valuePages(pages)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught, system }));
+  const own = new Set((input.ownDomains ?? []).map((d) => d.toLowerCase()));
+  const domains = findPageDomains(valuePages(pages)).filter((found) => !own.has(found.domain)).map((found) => judgeDomain(found, { brokerName, carrierName, facts, taught, system }));
   const trusted = trustedDomains(brokerName, facts, taught);
   const suspects = domains.filter((d) => SUSPECT.includes(d.status));
   const wrongBroker = wrongBrokerWarnings(brokerName, domains, trusted, facts);
@@ -358,13 +361,16 @@ export function sightingsFrom(input: {
   carrierName: string;
   portalLoad: string;
   reading: Reading | null;
+  /** The carrier's own email domains, which say nothing about the broker. */
+  ownDomains?: string[];
 }): Sighting[] {
   const { brokerName, carrierName, reading } = input;
   const key = brokerKey(brokerName);
   if (!key) return [];
   const base = { brokerKey: key, brokerName: brokerName.trim().slice(0, 200) };
+  const own = new Set((input.ownDomains ?? []).map((d) => d.toLowerCase()));
   const out: Sighting[] = findPageDomains(valuePages(input.pages))
-    .filter(({ domain }) => !isFreeMail(domain) && domain.length <= 200 && !isCarriersDomain(domain, brokerName, carrierName))
+    .filter(({ domain }) => !isFreeMail(domain) && domain.length <= 200 && !own.has(domain) && !isCarriersDomain(domain, brokerName, carrierName))
     .map(({ domain }) => ({ ...base, kind: 'domain' as const, value: domain, example: null }));
   const load = input.portalLoad.trim();
   const shape = reading?.loadOk ? loadShape(load) : null;

@@ -82,6 +82,8 @@ export interface DeepContext {
   invoicePages: number;
   /** What is known about brokers (their names and approved domains), to find a similar one. */
   facts: BrokerFact[];
+  /** The carrier's own email domains, left out of every list of domains. */
+  ownDomains?: string[];
   /** Every client, to name the ones the learned history came from. */
   accounts: { id: number; label: string }[];
   history: HistoryCache;
@@ -160,7 +162,7 @@ async function gatherPaid(ctx: Pick<DeepContext, 'account' | 'row' | 'accounts' 
 }
 
 /** The domains on the broker's paid rate cons: this client's last few read now, or else the learned ones from other clients. */
-async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoicePages' | 'history'>, paid: PaidHistory): Promise<PaidDomains> {
+async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoicePages' | 'history' | 'ownDomains'>, paid: PaidHistory): Promise<PaidDomains> {
   const key = `${ctx.account.id}:${brokerKey(ctx.row.customer)}`;
   const known = ctx.history.domains.get(key);
   if (known) return known;
@@ -173,7 +175,7 @@ async function paidDomainsOf(ctx: Pick<DeepContext, 'account' | 'row' | 'invoice
       const rateCon = valuePages(markInvoicePages(result.pages, ctx.invoicePages));
       if (rateCon.length === 0) continue;
       out.read += 1;
-      for (const d of new Set(findPageDomains(rateCon).filter((f) => !isCarriersDomain(f.domain, ctx.row.customer, item.label)).map((f) => f.domain))) {
+      for (const d of new Set(findPageDomains(rateCon).filter((f) => !isCarriersDomain(f.domain, ctx.row.customer, item.label) && !(ctx.ownDomains ?? []).includes(f.domain)).map((f) => f.domain))) {
         out.count.set(d, (out.count.get(d) ?? 0) + 1);
       }
     }
@@ -201,7 +203,7 @@ export async function deepCheck(ctx: DeepContext): Promise<InvoiceOutcome> {
   // 2. The AI lists every email on the rate con, to see whether the reader missed one.
   try {
     const fields = await askInventory(ctx.rateConText);
-    const domains = checkInventory(fields, ctx.rateConText.join(' '));
+    const domains = checkInventory(fields, ctx.rateConText.join(' '), ctx.ownDomains ?? []);
     const missed = domains.filter((d) => !(outcome.found ?? []).includes(d));
     evidence.aiFoundSystemDomain = domains.some((d) => system.map((s) => s.toLowerCase()).includes(d));
     // With no domain in the system there is nothing the AI could have failed to find.
@@ -326,7 +328,7 @@ const squashed = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
  * one has too few). A domain on most of them and on this one too, that carries a word of the broker's name, is offered
  * for approval.
  */
-export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'invoicePages' | 'accounts' | 'history'>): Promise<InvoiceOutcome> {
+export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'invoicePages' | 'accounts' | 'history' | 'ownDomains'>): Promise<InvoiceOutcome> {
   const { outcome, row } = ctx;
   const steps: AuditStep[] = [
     { title: '1. Domain on the rate con against the system', status: 'skipped', detail: `The system holds no approved domain for ${row.customer.trim()}. The rate con shows: ${list(outcome.found ?? [])}.` },

@@ -27,7 +27,10 @@ import {
   type MonitorAccount,
   withReread,
 } from '@/lib/batchMonitor';
-import { loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
+import { loadPairRows, loadVerdicts, proposeSample, saveVerdict } from '@/lib/batchMonitorDb';
+import { fetchClients } from '@/lib/supabase-db';
+import { domainsOfEmails } from '@/lib/ownDomains';
+import { applyPair, buildPairs, pairSignature, type Pairs } from '@/lib/pairs';
 import { takeSample, verdictStats, type Verdict, type VerdictRow } from '@/lib/verdicts';
 import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearResults, loadResults, saveResult } from '@/lib/batchMonitorDb';
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
@@ -148,6 +151,24 @@ export function BatchMonitorPanel({
   const deepBudget = useRef(40);
   /** What each broker's paid rate cons showed, kept for a run. */
   const paidCache = useRef(newHistoryCache());
+  /** Each client's own email domains (from the Clients tab), left out when reading its rate cons. */
+  const [ownByAccount, setOwnByAccount] = useState<Map<number, string[]>>(new Map());
+  useEffect(() => {
+    let alive = true;
+    void fetchClients()
+      .then((clients) => {
+        if (!alive) return;
+        const byId = new Map(clients.map((c) => [c.id, domainsOfEmails(c.email)]));
+        const byName = new Map(clients.map((c) => [c.name.trim().toLowerCase(), domainsOfEmails(c.email)]));
+        setOwnByAccount(new Map(accounts.map((a) => [a.id, (a.client_id != null ? byId.get(a.client_id) : undefined) ?? byName.get(a.label.trim().toLowerCase()) ?? []])));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [accounts]);
+  /** What people's clicks taught: pairs settled as fine, and pairs known to be mix-ups. Loaded when a run starts. */
+  const pairs = useRef<Pairs>(new Map());
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -174,8 +195,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce, ownByAccount });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce, ownByAccount };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -277,7 +298,7 @@ export function BatchMonitorPanel({
             const read: Reading | null = readBatchInvoice(pages, row.customer, account.label, latest.current.rules, '');
             learned.push({
               invoiceKey: row.invoice_key,
-              sightings: sightingsFrom({ pages, brokerName: row.customer, carrierName: account.label, portalLoad: '', reading: read }),
+              sightings: sightingsFrom({ pages, brokerName: row.customer, carrierName: account.label, portalLoad: '', reading: read, ownDomains: latest.current.ownByAccount.get(account.id) }),
               extraction: extractionOf(who, read),
               wording: learnWording ? samplesFrom({ pages, brokerKey: who.brokerKey, invoicePages, billedAmount: row.amount, portalLoad: '' }) : [],
             });
@@ -311,6 +332,7 @@ export function BatchMonitorPanel({
                 facts: latest.current.facts,
                 rules: latest.current.rules,
                 system: known[brokerKey(row.customer)]?.domains,
+                ownDomains: latest.current.ownByAccount.get(account.id),
               });
               const loadNo = read?.rateCon.load ?? '';
               rateLoad[index] = loadNo;
@@ -329,7 +351,9 @@ export function BatchMonitorPanel({
                   // Without the portal's number the reader's pick stands.
                 }
               }
-              outcomes[index] = judgeInvoice({ ...base, documents: 'read', check, load });
+              const first = judgeInvoice({ ...base, documents: 'read', check, load });
+              const pairSig = pairSignature(first);
+              outcomes[index] = { ...applyPair(first, pairs.current), ...(pairSig ? { pairSig } : {}) };
               if (load?.billedOnDocs && load.billed) rateLoad[index] = load.billed;
               const kind = outcomes[index].kind;
               // Everything the plain comparison could not settle goes to the AI, which reads who the broker is without being told.
@@ -339,7 +363,7 @@ export function BatchMonitorPanel({
                 try {
                   const text = rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
                   const { fields } = await askIdentify(text, account.label);
-                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' ')), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
+                  outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' '), latest.current.ownByAccount.get(account.id)), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
                   // The right company on a domain the system lacks, and a load number in this broker's own distinctive format: settled.
                   // Divisions of one company (Cardinal, Ryder) share a domain, so the load number is what tells them apart.
                   if (outcomes[index].kind === 'new_domain' && load?.status === 'fits' && (load.specific || !/^[0-9]+$/.test(load.number.replace(/^#\s*/, '')))) {
@@ -353,13 +377,13 @@ export function BatchMonitorPanel({
               if (latest.current.aiCheck && outcomes[index].kind === 'not_set_up' && outcomes[index].level === 'warning' && !outcomes[index].otherName) {
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · looking at the broker's paid rate cons`));
                 try {
-                  outcomes[index] = await setupLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], invoicePages, accounts: accounts.map((a) => ({ id: a.id, label: a.label })), history: paidCache.current });
+                  outcomes[index] = await setupLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], invoicePages, ownDomains: latest.current.ownByAccount.get(account.id), accounts: accounts.map((a) => ({ id: a.id, label: a.label })), history: paidCache.current });
                 } catch {
                   // Extra: without it the row stays as it was.
                 }
               }
               // A suspected wrong broker is looked at again, several ways, each written down (a capped number a run).
-              if (latest.current.aiCheck && (outcomes[index].level === 'error' || outcomes[index].otherName || outcomes[index].nameMatches) && deepBudget.current > 0) {
+              if (latest.current.aiCheck && (outcomes[index].level === 'error' || outcomes[index].otherName || outcomes[index].nameMatches) && outcomes[index].kind !== 'known_mixup' && deepBudget.current > 0) {
                 deepBudget.current -= 1;
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · checking again, several ways`));
                 try {
@@ -373,6 +397,7 @@ export function BatchMonitorPanel({
                     loadNo: read?.rateCon.load ?? '',
                     logos: latest.current.logos,
                     invoicePages,
+                    ownDomains: latest.current.ownByAccount.get(account.id),
                     facts: latest.current.facts,
                     accounts: accounts.map((a) => ({ id: a.id, label: a.label })),
                     history: paidCache.current,
@@ -422,6 +447,7 @@ export function BatchMonitorPanel({
       imageBudget.current = 60;
       deepBudget.current = 40;
       paidCache.current = newHistoryCache();
+      pairs.current = await loadPairRows().then(buildPairs).catch(() => new Map());
       // A run by hand can be limited to a few carriers; an automatic run always covers all of them.
       const chosen = accounts.filter((a) => only.length === 0 || only.includes(a.id));
       // For testing, the clients can be taken in a random order: the first ones are then a different sample each time.
@@ -654,7 +680,7 @@ export function BatchMonitorPanel({
   /** Record what a person decided about an invoice: it is how the check is measured. */
   const decide = async (batch: BatchResult, p: InvoiceOutcome, verdict: Verdict, source: 'flagged' | 'sample' = 'flagged') => {
     try {
-      await saveVerdict({ accountId: batch.accountId, batchNo: batch.batchNo, invoiceNo: p.invoiceNo, day: batch.day, accountLabel: batch.accountLabel, broker: p.broker, source, kind: p.kind ?? null, level: p.level, aiChecked: Boolean(p.aiChecked), note: p.aiNote ?? p.message ?? null, verdict });
+      await saveVerdict({ accountId: batch.accountId, batchNo: batch.batchNo, invoiceNo: p.invoiceNo, day: batch.day, accountLabel: batch.accountLabel, broker: p.broker, source, kind: p.kind ?? null, level: p.level, aiChecked: Boolean(p.aiChecked), note: p.aiNote ?? p.message ?? null, verdict, brokerKey: brokerKey(p.broker), signature: p.pairSig ?? null });
       void refreshVerdicts();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the decision');
