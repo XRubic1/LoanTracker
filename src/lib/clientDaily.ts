@@ -278,14 +278,14 @@ export function evaluateInvoice(inv: OpenInvoiceRow, reading: Reading | null, to
   const waiting = daysWithoutReply(reading, today);
   if (waiting != null && waiting > AE_CONTACT_DAYS) {
     out.push({ ...base, kind: 'ae_assist', severity: inv.days > AE_INVOICE_DAYS ? 'high' : 'medium', amount: null, amountBasis: null, text: `Carrier contacted ${waiting} days ago, no reply`, quote: reading?.contactQuote ?? '' });
-  } else if (inv.days > AE_INVOICE_DAYS && (!reading || reading.responses.length === 0)) {
+  } else if (inv.days > AE_INVOICE_DAYS && reading && reading.responses.length === 0) {
     out.push({
       ...base,
       kind: 'ae_assist',
       severity: 'high',
       amount: null,
       amountBasis: null,
-      text: reading?.noNotes ? `${inv.days} days old, no notes, no carrier response` : `${inv.days} days old, no carrier response`,
+      text: reading.noNotes ? `${inv.days} days old, no notes, no carrier response` : `${inv.days} days old, no carrier response`,
       quote: '',
     });
   }

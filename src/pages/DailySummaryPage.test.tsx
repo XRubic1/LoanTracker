@@ -1,11 +1,65 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { DailySummaryPage } from './DailySummaryPage';
+import type { DailySummaryData, DayRow } from '@/lib/clientDailyApi';
+import { DailySummaryPage, DailySummaryView } from './DailySummaryPage';
+
+const day = (over: Partial<DayRow> = {}): DayRow => ({
+  account_id: 1,
+  day: '2026-12-07',
+  account_label: 'Acme Trucking',
+  status: 'ok',
+  error: null,
+  open_invoices: 12,
+  open_amount: 20000,
+  n_0_30: 5,
+  amt_0_30: 8000,
+  n_31_60: 4,
+  amt_31_60: 6000,
+  n_61_79: 2,
+  amt_61_79: 4000,
+  n_80_plus: 1,
+  amt_80_plus: 2000,
+  findings_open: 2,
+  findings_high: 2,
+  claims_amount: 450,
+  risk_amount: 2000,
+  exposure: 2450,
+  reserve: 1000,
+  projected_reserve: -1450,
+  negative_risk: true,
+  ran_at: '2026-12-07T10:00:00Z',
+  ...over,
+});
+
+const fixture: DailySummaryData = {
+  clients: [{ account_id: 1, account_label: 'Acme Trucking', last_day: '2026-12-07', last_status: 'ok', last_error: null, flags: [{ code: 'paperwork_issues', text: 'Paperwork problems on 3 invoices, they ran 71 days on average', count: 3, amount: 0, since: '2026-10-01', last: '2026-12-01' }] }],
+  latest: [day()],
+  previous: [day({ day: '2026-12-06', amt_80_plus: 1000 })],
+  findings: [
+    { account_id: 1, invoice_key: 1, invoice_no: 'A100', broker: 'Adams Express', kind: 'claim', severity: 'high', est_amount: 450, amount_basis: 'notes', balance: 1000, days: 40, text: 'Shortage claim', quote: 'deducted $450.00 for shortage', first_seen: '2026-12-01', last_seen: '2026-12-07' },
+    { account_id: 1, invoice_key: 2, invoice_no: 'A101', broker: 'Zed', kind: 'no_payment', severity: 'high', est_amount: 2000, amount_basis: 'balance', balance: 2000, days: 82, text: '82 days, past 80, no payment info', quote: '', first_seen: '2026-11-20', last_seen: '2026-12-07' },
+  ],
+  brokers: [],
+};
 
 describe('DailySummaryPage', () => {
   it('renders the heading and the run button before anything is loaded', () => {
     const html = renderToStaticMarkup(<DailySummaryPage />);
     expect(html).toContain('Daily summary');
     expect(html).toContain('Run now');
+  });
+
+  it('shows the action list, the aging per client and the negative-reserve mark from loaded data', () => {
+    const html = renderToStaticMarkup(<DailySummaryView data={fixture} />);
+    expect(html).toContain('Needs your action');
+    expect(html).toContain('Acme Trucking');
+    expect(html).toContain('INV A100');
+    expect(html).toContain('$450');
+    expect(html).toContain('$2,000');
+    expect(html).toContain('No payment info');
+  });
+
+  it('says so when nothing has been run yet', () => {
+    expect(renderToStaticMarkup(<DailySummaryView data={{ ...fixture, latest: [], findings: [] }} />)).toContain('Nothing yet');
   });
 });

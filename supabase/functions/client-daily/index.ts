@@ -40,10 +40,12 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
-/** The scheduled run stops starting new clients after this long, so it ends before the platform's limit. */
-const CRON_BUDGET_MS = 110_000;
-/** One client stops reading notes after this long; what is left is read in the next run. */
-const CLIENT_BUDGET_MS = 100_000;
+/** One call (the schedule, or one click on Run now) is over this long after it started; everything is saved before then. */
+const CALL_BUDGET_MS = 115_000;
+/** Reading stops this long before the end of the call, leaving time to save. What is not read is read in the next run. */
+const SAVE_MS = 30_000;
+/** A client is only started with at least this much of the call left. */
+const MIN_START_MS = 50_000;
 const NOTE_PARALLEL = 4;
 const AI_CHUNK = 8;
 const AI_PARALLEL = 3;
@@ -174,6 +176,17 @@ const fromStored = (accountId: number, f: StoredFinding) => ({
   reopened: f.reopened,
 });
 
+/** Every row of a query, a page at a time (the database answers at most 1000 rows at once). `build` must give a stably ordered query. */
+async function fetchAll(build: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }> }): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await build().range(from, from + 999);
+    if (error) throw new Error(error.message);
+    rows.push(...((data ?? []) as Record<string, unknown>[]));
+    if (((data ?? []) as unknown[]).length < 1000) return rows;
+  }
+}
+
 async function upsertAll(admin: Admin, table: string, rows: Record<string, unknown>[], onConflict: string) {
   for (let i = 0; i < rows.length; i += 200) {
     const { error } = await admin.from(table).upsert(rows.slice(i, i + 200), { onConflict });
@@ -199,8 +212,8 @@ async function reserveOf(admin: Admin, accountId: number): Promise<number | null
 }
 
 /** One client, start to finish. Throws when the portal cannot be read; the caller records that as an error day. */
-async function summarizeAccount(admin: Admin, account: AccountRow, today: string) {
-  const started = Date.now();
+async function summarizeAccount(admin: Admin, account: AccountRow, today: string, deadline: number) {
+  const readUntil = deadline - SAVE_MS;
   const session = await login(account);
   const open: OpenInvoiceRow[] = (await listOpenInvoices(session)).map((i) => ({
     invoiceKey: i.invoiceKey,
@@ -212,18 +225,21 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     days: ageDays(i.date, today),
   }));
 
-  const [{ data: invRows }, { data: findRows }] = await Promise.all([
-    admin.from('client_summary_invoices').select('invoice_key, open, notes_hash, reading, first_seen').eq('account_id', account.id),
-    admin.from('client_summary_findings').select('*').eq('account_id', account.id),
+  const [invRows, findRows] = await Promise.all([
+    fetchAll(() => admin.from('client_summary_invoices').select('invoice_key, open, notes_hash, reading, first_seen, read_on').eq('account_id', account.id).order('invoice_key')),
+    fetchAll(() => admin.from('client_summary_findings').select('*').eq('account_id', account.id).order('id')),
   ]);
-  const known = new Map(((invRows ?? []) as Record<string, unknown>[]).map((r) => [Number(r.invoice_key), r]));
-  const stored = ((findRows ?? []) as Record<string, unknown>[]).map(toStored);
+  const known = new Map(invRows.map((r) => [Number(r.invoice_key), r]));
+  const stored = findRows.map(toStored);
+  // An empty answer for a client that had many open invoices is the portal failing, not every invoice being paid.
+  const wasOpen = invRows.filter((r) => r.open === true).length;
+  if (open.length === 0 && wasOpen >= 5) throw new Error('The portal returned no open invoices; nothing was changed.');
 
   // Which invoices' notes to read: the oldest ones, from MIN_READ_DAYS on.
   const wanted = open.filter((i) => i.days >= MIN_READ_DAYS).sort((a, b) => b.days - a.days || b.balance - a.balance);
   const chosen = wanted.slice(0, MAX_READ);
   const fetched = await inParallel(chosen, NOTE_PARALLEL, async (i) => {
-    if (Date.now() - started > CLIENT_BUDGET_MS) throw new Error('out of time');
+    if (Date.now() > readUntil) throw new Error('out of time');
     return await getInvoiceNotes(session, i.invoiceKey);
   });
 
@@ -261,7 +277,7 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
   const chunks: ToRead[][] = [];
   for (let i = 0; i < toRead.length; i += AI_CHUNK) chunks.push(toRead.slice(i, i + AI_CHUNK));
   const answers = await inParallel(chunks, AI_PARALLEL, async (chunk) => {
-    if (Date.now() - started > CLIENT_BUDGET_MS) throw new Error('out of time');
+    if (Date.now() > readUntil) throw new Error('out of time');
     return await readChunk(chunk, usage);
   });
   chunks.forEach((chunk, n) => {
@@ -293,8 +309,6 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
   const reserve = await reserveOf(admin, account.id);
   const day = summarizeDay(open, openFindings, reserve);
 
-  await upsertAll(admin, 'client_summary_findings', changed.map((f) => fromStored(account.id, f)), 'account_id,invoice_key,kind');
-
   await upsertAll(
     admin,
     'client_summary_invoices',
@@ -323,6 +337,8 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     }),
     'account_id,invoice_key'
   );
+  await upsertAll(admin, 'client_summary_findings', changed.map((f) => fromStored(account.id, f)), 'account_id,invoice_key,kind');
+
   const gone = [...known.entries()].filter(([key, row]) => row.open === true && !openKeys.has(key)).map(([key]) => key);
   for (let i = 0; i < gone.length; i += 200) {
     const { error } = await admin
@@ -358,6 +374,19 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     })),
     'account_id,broker_key'
   );
+
+  // A broker with nothing open and nothing flagged any more is not in today's rollup: zero what it showed before.
+  const nowKeys = new Set(brokers.map((b) => b.brokerKey));
+  const before = await fetchAll(() => admin.from('client_summary_brokers').select('broker_key').eq('account_id', account.id).order('broker_key'));
+  const stale = before.map((r) => String(r.broker_key)).filter((k) => !nowKeys.has(k));
+  for (let i = 0; i < stale.length; i += 200) {
+    const { error } = await admin
+      .from('client_summary_brokers')
+      .update({ open_invoices: 0, open_amount: 0, oldest_days: 0, no_payment_open: 0, claims_open: 0, claims_open_amount: 0, updated_at: new Date().toISOString() })
+      .eq('account_id', account.id)
+      .in('broker_key', stale.slice(i, i + 200));
+    if (error) throw new Error(error.message);
+  }
 
   const seen = new Set([...known.keys(), ...openKeys]).size;
   const client = rollupClient(all, seen);
@@ -442,9 +471,9 @@ async function recordFailure(admin: Admin, account: AccountRow, today: string, m
     .upsert({ account_id: account.id, account_label: account.label, last_day: today, last_status: 'error', last_error: text, updated_at: new Date().toISOString() }, { onConflict: 'account_id' });
 }
 
-async function runOne(admin: Admin, account: AccountRow, today: string) {
+async function runOne(admin: Admin, account: AccountRow, today: string, deadline: number) {
   try {
-    return { ok: true as const, ...(await summarizeAccount(admin, account, today)) };
+    return { ok: true as const, ...(await summarizeAccount(admin, account, today, deadline)) };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Something went wrong.';
     await recordFailure(admin, account, today, message).catch(() => undefined);
@@ -480,11 +509,11 @@ async function runScheduled(admin: Admin, body: Record<string, unknown>): Promis
       skipped += 1;
       continue;
     }
-    if (Date.now() - started > CRON_BUDGET_MS - CLIENT_BUDGET_MS / 2) {
+    if (started + CALL_BUDGET_MS - Date.now() < MIN_START_MS) {
       late += 1;
       continue;
     }
-    const result = await runOne(admin, account, today);
+    const result = await runOne(admin, account, today, started + CALL_BUDGET_MS);
     if (result.ok) processed += 1;
     else {
       failed += 1;
@@ -517,7 +546,7 @@ Deno.serve(async (req) => {
         ? await admin.from('portal_upload_accounts').select('*').eq('id', accountId).eq('owner_id', caller.ownerId).maybeSingle()
         : { data: null };
       if (!found) return json({ error: 'Login not found.' }, 404);
-      const result = await runOne(admin, found as AccountRow, todayEt());
+      const result = await runOne(admin, found as AccountRow, todayEt(), Date.now() + CALL_BUDGET_MS);
       return result.ok ? json({ ok: true, open: result.open, findings: result.findings, problem: result.problem }) : json({ error: result.error }, 502);
     }
     return json({ error: 'Unknown action.' }, 400);

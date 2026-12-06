@@ -95,6 +95,19 @@ function cleanDay(r: Record<string, unknown>): DayRow {
   return out as unknown as DayRow;
 }
 
+/** Every row of a query, a page at a time: the database answers at most 1000 rows at once. */
+async function all<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) {
+      throw new Error(/relation .* does not exist|schema cache/i.test(error.message) ? 'The daily summary tables are not set up yet (run the migration).' : error.message);
+    }
+    rows.push(...((data ?? []) as T[]));
+    if (((data ?? []) as unknown[]).length < 1000) return rows;
+  }
+}
+
 /**
  * Everything the Daily summary page shows, read straight from the tables (row-level security keeps each team to its
  * own clients). One load when the page opens and one after a run: nothing polls.
@@ -104,42 +117,49 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
   if (!supabase) throw new Error('Supabase not configured');
   const since = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const [clients, days, findings, brokers] = await Promise.all([
-    supabase.from('client_summary_clients').select('account_id, account_label, last_day, last_status, last_error, flags').order('account_label'),
-    supabase.from('client_summary_days').select(DAY_COLUMNS).gte('day', since).order('day', { ascending: false }).limit(3000),
-    supabase
-      .from('client_summary_findings')
-      .select('account_id, invoice_key, invoice_no, broker, kind, severity, est_amount, amount_basis, balance, days, text, quote, first_seen, last_seen')
-      .eq('status', 'open')
-      .limit(5000),
-    supabase
-      .from('client_summary_brokers')
-      .select('account_id, broker_key, broker, open_invoices, open_amount, oldest_days, claims_total, claims_open, claims_open_amount, first_flagged, last_flagged, flags')
-      .limit(5000),
+    all<Record<string, unknown>>((from, to) =>
+      supabase.from('client_summary_clients').select('account_id, account_label, last_day, last_status, last_error, flags').order('account_id').range(from, to)
+    ),
+    all<Record<string, unknown>>((from, to) =>
+      supabase.from('client_summary_days').select(DAY_COLUMNS).gte('day', since).order('day', { ascending: false }).order('account_id').range(from, to)
+    ),
+    all<Record<string, unknown>>((from, to) =>
+      supabase
+        .from('client_summary_findings')
+        .select('account_id, invoice_key, invoice_no, broker, kind, severity, est_amount, amount_basis, balance, days, text, quote, first_seen, last_seen')
+        .eq('status', 'open')
+        .order('id')
+        .range(from, to)
+    ),
+    all<Record<string, unknown>>((from, to) =>
+      supabase
+        .from('client_summary_brokers')
+        .select('account_id, broker_key, broker, open_invoices, open_amount, oldest_days, claims_total, claims_open, claims_open_amount, first_flagged, last_flagged, flags')
+        .order('account_id')
+        .order('broker_key')
+        .range(from, to)
+    ),
   ]);
-  const failed = [clients, days, findings, brokers].find((r) => r.error);
-  if (failed?.error) {
-    throw new Error(/relation .* does not exist|schema cache/i.test(failed.error.message) ? 'The daily summary tables are not set up yet (run the migration).' : failed.error.message);
-  }
   // Newest ok day of each client, and the ok day before it.
   const latest = new Map<number, DayRow>();
   const previous = new Map<number, DayRow>();
-  for (const raw of (days.data ?? []) as Record<string, unknown>[]) {
+  for (const raw of days) {
     const row = cleanDay(raw);
     if (row.status !== 'ok') continue;
     if (!latest.has(row.account_id)) latest.set(row.account_id, row);
     else if (!previous.has(row.account_id) && row.day < (latest.get(row.account_id) as DayRow).day) previous.set(row.account_id, row);
   }
   return {
-    clients: (clients.data ?? []) as ClientFactRow[],
+    clients: clients as unknown as ClientFactRow[],
     latest: [...latest.values()],
     previous: [...previous.values()],
-    findings: ((findings.data ?? []) as Record<string, unknown>[]).map((f) => ({
+    findings: findings.map((f) => ({
       ...(f as unknown as FindingRow),
       est_amount: numOrNull(f.est_amount),
       balance: num(f.balance),
       days: num(f.days),
     })),
-    brokers: ((brokers.data ?? []) as Record<string, unknown>[]).map((b) => ({
+    brokers: brokers.map((b) => ({
       ...(b as unknown as BrokerFactRow),
       open_invoices: num(b.open_invoices),
       open_amount: num(b.open_amount),

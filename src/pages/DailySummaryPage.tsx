@@ -86,48 +86,10 @@ function FindingLine({ f, client }: { f: FindingRow; client?: string }) {
   );
 }
 
-export function DailySummaryPage() {
-  const [data, setData] = useState<DailySummaryData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
-  const [problems, setProblems] = useState<string[]>([]);
+/** The page's body for already-loaded data (split out so it can be rendered in tests). */
+export function DailySummaryView({ data }: { data: DailySummaryData }) {
   const [showAll, setShowAll] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setData(await loadDailySummary());
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the summary.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const run = async () => {
-    setProblems([]);
-    try {
-      const { accounts } = await listAnalysisAccounts();
-      const found: string[] = [];
-      for (let i = 0; i < accounts.length; i += 1) {
-        setProgress({ done: i, total: accounts.length, label: accounts[i].label });
-        try {
-          await runDailySummary(accounts[i].id);
-        } catch (err) {
-          found.push(`${accounts[i].label}: ${err instanceof Error ? err.message : 'failed'}`);
-        }
-      }
-      setProblems(found);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the run.');
-    } finally {
-      setProgress(null);
-      await load();
-    }
-  };
 
   const label = useMemo(() => {
     const map = new Map<number, string>();
@@ -154,8 +116,6 @@ export function DailySummaryPage() {
     [data]
   );
   const previous = useMemo(() => new Map((data?.previous ?? []).map((d) => [d.account_id, d])), [data]);
-  const failed = (data?.clients ?? []).filter((c) => c.last_status === 'error');
-  const today = rows.reduce((m, d) => (d.day > m ? d.day : m), '');
 
   const remembered = useMemo(() => {
     const out: { key: string; client: string; who: string; text: string; since: string | null }[] = [];
@@ -167,34 +127,8 @@ export function DailySummaryPage() {
   const shown = showAll ? actions : actions.slice(0, FIRST_SHOWN);
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="page-title">Daily summary</h1>
-          <p className="text-xs text-muted">{today ? `As of ${short(today)}` : 'Runs every morning'}</p>
-        </div>
-        <button type="button" disabled={progress != null} onClick={() => void run()} className="btn-primary flex items-center gap-2 px-3 py-1.5 text-sm disabled:opacity-60">
-          <SummaryIcon name="refresh" className={`h-4 w-4 ${progress ? 'animate-spin' : ''}`} />
-          {progress ? `${progress.done + 1}/${progress.total} · ${progress.label}` : 'Run now'}
-        </button>
-      </div>
-
-      {error && <p className="border border-red/30 bg-tag-overdue px-3 py-2 text-sm text-tag-overdue-fg">{error}</p>}
-      {problems.length > 0 && (
-        <ul className="space-y-0.5 text-xs text-red">
-          {problems.map((p) => (
-            <li key={p}>{p}</li>
-          ))}
-        </ul>
-      )}
-      {failed.length > 0 && (
-        <p className="flex items-center gap-2 text-xs text-muted">
-          <SummaryIcon name="alert" className="h-3.5 w-3.5" />
-          Not read today: {failed.map((c) => c.account_label).join(', ')}
-        </p>
-      )}
-
-      {data && rows.length === 0 && !error && <p className="panel-surface px-4 py-6 text-sm text-muted">Nothing yet. Press Run now, or wait for tomorrow morning’s run.</p>}
+    <div className="space-y-4">
+      {rows.length === 0 && <p className="panel-surface px-4 py-6 text-sm text-muted">Nothing yet. Press Run now, or wait for tomorrow morning’s run.</p>}
 
       {rows.length > 0 && (
         <>
@@ -331,6 +265,84 @@ export function DailySummaryPage() {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+export function DailySummaryPage() {
+  const [data, setData] = useState<DailySummaryData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await loadDailySummary());
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the summary.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const run = async () => {
+    setProblems([]);
+    try {
+      const { accounts } = await listAnalysisAccounts();
+      const found: string[] = [];
+      for (let i = 0; i < accounts.length; i += 1) {
+        setProgress({ done: i, total: accounts.length, label: accounts[i].label });
+        try {
+          await runDailySummary(accounts[i].id);
+        } catch (err) {
+          found.push(`${accounts[i].label}: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
+      setProblems(found);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start the run.');
+    } finally {
+      setProgress(null);
+      await load();
+    }
+  };
+
+  const newest = (data?.latest ?? []).reduce((m, d) => (d.day > m ? d.day : m), '');
+  // Clients the morning run did not reach, or could not read.
+  const missed = (data?.clients ?? []).filter((c) => c.last_status === 'error' || (newest && c.last_day !== newest));
+
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="page-title">Daily summary</h1>
+          <p className="text-xs text-muted">{newest ? `As of ${short(newest)}` : 'Runs every morning'}</p>
+        </div>
+        <button type="button" disabled={progress != null} onClick={() => void run()} className="btn-primary flex items-center gap-2 px-3 py-1.5 text-sm disabled:opacity-60">
+          <SummaryIcon name="refresh" className={`h-4 w-4 ${progress ? 'animate-spin' : ''}`} />
+          {progress ? `${progress.done + 1}/${progress.total} · ${progress.label}` : 'Run now'}
+        </button>
+      </div>
+
+      {error && <p className="border border-red/30 bg-tag-overdue px-3 py-2 text-sm text-tag-overdue-fg">{error}</p>}
+      {problems.length > 0 && (
+        <ul className="space-y-0.5 text-xs text-red">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+      {missed.length > 0 && (
+        <p className="flex items-center gap-2 text-xs text-muted">
+          <SummaryIcon name="alert" className="h-3.5 w-3.5" />
+          Not read today: {missed.map((c) => c.account_label).join(', ')}
+        </p>
+      )}
+
+      {data && <DailySummaryView data={data} />}
     </div>
   );
 }

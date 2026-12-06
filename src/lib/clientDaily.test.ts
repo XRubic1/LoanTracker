@@ -161,8 +161,8 @@ describe('evaluateInvoice', () => {
     expect(f(30)).toMatchObject({ severity: 'medium', amount: null, amountBasis: null });
     expect(f(65)?.severity).toBe('high');
   });
-  it('still ages an invoice whose notes were not read', () => {
-    expect(kinds(evaluateInvoice(inv(90), null, TODAY))).toEqual(['ae_assist', 'no_payment']);
+  it('still ages an invoice whose notes were not read, but never says the carrier did not answer', () => {
+    expect(kinds(evaluateInvoice(inv(90), null, TODAY))).toEqual(['no_payment']);
     expect(evaluateInvoice(inv(10), null, TODAY)).toEqual([]);
   });
 });
