@@ -288,10 +288,29 @@ export function DailySummaryPage() {
     void load();
   }, [load]);
 
-  const run = async () => {
+  const [picking, setPicking] = useState(false);
+  const [choices, setChoices] = useState<{ id: number; label: string }[] | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+
+  const togglePicker = async () => {
+    const next = !picking;
+    setPicking(next);
+    if (next && !choices) {
+      try {
+        setChoices((await listAnalysisAccounts()).accounts);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not list the clients.');
+      }
+    }
+  };
+
+  /** Runs the clients given (or every client with a saved login), one after another. */
+  const run = async (only?: Set<number>) => {
     setProblems([]);
+    setPicking(false);
     try {
-      const { accounts } = await listAnalysisAccounts();
+      const { accounts: every } = await listAnalysisAccounts();
+      const accounts = only ? every.filter((a) => only.has(a.id)) : every;
       const found: string[] = [];
       for (let i = 0; i < accounts.length; i += 1) {
         setProgress({ done: i, total: accounts.length, label: accounts[i].label });
@@ -321,11 +340,50 @@ export function DailySummaryPage() {
           <h1 className="page-title">Daily summary</h1>
           <p className="text-xs text-muted">{newest ? `As of ${short(newest)}` : 'Runs every morning'}</p>
         </div>
-        <button type="button" disabled={progress != null} onClick={() => void run()} className="btn-primary flex items-center gap-2 px-3 py-1.5 text-sm disabled:opacity-60">
-          <SummaryIcon name="refresh" className={`h-4 w-4 ${progress ? 'animate-spin' : ''}`} />
-          {progress ? `${progress.done + 1}/${progress.total} · ${progress.label}` : 'Run now'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button type="button" disabled={progress != null} onClick={() => void togglePicker()} className="flex items-center gap-2 border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface disabled:opacity-60">
+            <SummaryIcon name="user" className="h-4 w-4" />
+            Choose clients
+          </button>
+          <button type="button" disabled={progress != null} onClick={() => void run()} className="btn-primary flex items-center gap-2 px-3 py-1.5 text-sm disabled:opacity-60">
+            <SummaryIcon name="refresh" className={`h-4 w-4 ${progress ? 'animate-spin' : ''}`} />
+            {progress ? `${progress.done + 1}/${progress.total} · ${progress.label}` : 'Run now'}
+          </button>
+        </div>
       </div>
+
+      {picking && (
+        <section className="panel-surface">
+          {!choices ? (
+            <p className="px-4 py-3 text-sm text-muted">Loading clients…</p>
+          ) : (
+            <>
+              <ul className="grid max-h-64 grid-cols-1 gap-x-4 overflow-y-auto px-4 py-2 sm:grid-cols-2 lg:grid-cols-3">
+                {choices.map((c) => (
+                  <li key={c.id}>
+                    <label className="flex items-center gap-2 py-1 text-sm text-ink">
+                      <input
+                        type="checkbox"
+                        checked={picked.has(c.id)}
+                        onChange={() => setPicked((prev) => (prev.has(c.id) ? new Set([...prev].filter((x) => x !== c.id)) : new Set([...prev, c.id])))}
+                      />
+                      <span className="truncate">{c.label}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-center justify-between border-t border-border px-4 py-2">
+                <button type="button" onClick={() => setPicked(new Set())} className="text-xs text-muted hover:text-ink">
+                  Clear
+                </button>
+                <button type="button" disabled={picked.size === 0} onClick={() => void run(picked)} className="btn-primary px-3 py-1.5 text-sm disabled:opacity-60">
+                  Run {picked.size || ''} selected
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {error && <p className="border border-red/30 bg-tag-overdue px-3 py-2 text-sm text-tag-overdue-fg">{error}</p>}
       {problems.length > 0 && (
