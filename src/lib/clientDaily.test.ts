@@ -7,6 +7,9 @@ import {
   emptyReading,
   evaluateInvoice,
   groupFindings,
+  groundBullets,
+  plainBullets,
+  summaryFacts,
   exposureOf,
   groundReading,
   mergeFindings,
@@ -380,5 +383,20 @@ describe('grouping for the page', () => {
   it('counts the same copied note once in the day exposure too', () => {
     const f = (k: number) => ({ invoiceKey: k, kind: 'claim' as const, amount: 14000, balance: 3000, days: 50, broker: 'ATG LLC', quote: 'the customer filed a claim for around $14,000' });
     expect(exposureOf([f(1), f(2), f(3)]).claims).toBe(14000);
+  });
+});
+
+describe('the daily summary lines', () => {
+  const day = summarizeDay([inv(85, { balance: 1000 })], [{ invoiceKey: 1, invoiceNo: 'A1', broker: 'Zed', kind: 'no_payment', severity: 'high', amount: 1000, amountBasis: 'balance', balance: 1000, days: 85, text: '85 days, past 80, no payment info', quote: '' }], 600);
+  const facts = summaryFacts(day, []);
+  it('keeps a line whose numbers are in the facts and drops one that invents a number', () => {
+    const got = groundBullets({ bullets: [{ text: '1 invoice past 80 days, $1,000', kind: 'no_payment' }, { text: 'Claim of $9,999 pending', kind: 'claim' }, { text: '', kind: null }] }, facts);
+    expect(got).toEqual([{ text: '1 invoice past 80 days, $1,000', kind: 'no_payment' }]);
+  });
+  it('allows small counts and ignores unknown kinds', () => {
+    expect(groundBullets({ bullets: [{ text: 'Call 3 carriers', kind: 'bogus' }] }, facts)).toEqual([{ text: 'Call 3 carriers', kind: null }]);
+  });
+  it('writes plain lines from the numbers when the AI is off', () => {
+    expect(plainBullets(day).map((b) => b.text)).toEqual(['1 invoice past 80 days, $1,000', 'Reserve could go negative: -$400']);
   });
 });

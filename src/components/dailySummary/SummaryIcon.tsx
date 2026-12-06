@@ -12,7 +12,9 @@ export type SummaryIconName =
   | 'check'
   | 'down'
   | 'broker'
-  | 'user';
+  | 'user'
+  | 'spark'
+  | 'wallet';
 
 const PATHS: Record<SummaryIconName, React.ReactNode> = {
   alert: (
@@ -71,6 +73,19 @@ const PATHS: Record<SummaryIconName, React.ReactNode> = {
     <>
       <circle cx="12" cy="8" r="3.500" />
       <path d="M5 20c0-3.600 3-6 7-6s7 2.400 7 6" />
+    </>
+  ),
+  spark: (
+    <>
+      <path d="M12 3.5 13.8 9l5.700 1.800L13.800 12.600 12 18.500 10.200 12.600 4.500 10.800 10.200 9Z" />
+      <path d="M19 3v3M17.500 4.500h3" />
+    </>
+  ),
+  wallet: (
+    <>
+      <path d="M3.500 7.500A2.500 2.500 0 0 1 6 5h12.500v3" />
+      <rect x="3.500" y="8" width="17" height="11.500" rx="2" />
+      <circle cx="16.500" cy="13.800" r="1" />
     </>
   ),
 };

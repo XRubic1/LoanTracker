@@ -246,7 +246,7 @@ export function daysWithoutReply(reading: Reading | null, today: string): number
   return daysBetween(waiting[0], today);
 }
 
-const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const dollars = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
 
 /** Findings for one open invoice. `reading` is null when its notes were not read (too young, or could not be read). */
 export function evaluateInvoice(inv: OpenInvoiceRow, reading: Reading | null, today: string): Finding[] {
@@ -645,3 +645,62 @@ export function notesFingerprint(notes: NoteRow[]): string {
 }
 
 export { dollars as formatDollars };
+
+// ---------- the client's daily summary (a few short lines) ----------
+
+export interface Bullet {
+  text: string;
+  /** The kind of finding the line is about, for its icon (null for a general line). */
+  kind: FindingKind | null;
+}
+
+export interface DailyNote {
+  /** True when the AI wrote the lines; false when they were made from the numbers alone. */
+  ai: boolean;
+  bullets: Bullet[];
+}
+
+/** The facts the summary may talk about, one per line. The AI gets only this, and its numbers are checked against it. */
+export function summaryFacts(day: DaySummary, findings: Finding[]): string {
+  const lines = [
+    `Open: ${dollars(day.openAmount)} on ${day.openInvoices} invoices`,
+    `80 days or older: ${dollars(day.buckets.d80_plus.amount)} on ${day.buckets.d80_plus.n} invoices`,
+    `61 to 79 days: ${dollars(day.buckets.d61_79.amount)} on ${day.buckets.d61_79.n} invoices`,
+    `Claims and chargebacks: ${dollars(day.claimsAmount)}`,
+    `Invoices that may be closed or charged back: ${dollars(day.riskAmount)}`,
+  ];
+  if (day.reserve != null) lines.push(`Reserve: ${dollars(day.reserve)}, left after the risk: ${dollars(day.projectedReserve ?? 0)}`);
+  for (const f of sortByUrgency(findings.map((x) => ({ ...x, est_amount: x.amount }))).slice(0, 15)) {
+    lines.push(`${KIND_LABEL[f.kind]} | ${f.broker} | invoice ${f.invoiceNo} | ${f.amount != null ? dollars(f.amount) : 'no amount'} | ${f.days} days | ${f.text}`);
+  }
+  return lines.join('\n');
+}
+
+const numbersIn = (text: string): string[] => (text.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) ?? []).map((n) => String(Number(n)));
+
+/** Keeps only the AI's lines whose numbers all appear in the facts (small counts up to 10 are free), at most 4 of them, each short. */
+export function groundBullets(raw: unknown, facts: string): Bullet[] {
+  const known = new Set(numbersIn(facts));
+  const out: Bullet[] = [];
+  for (const item of Array.isArray((raw as { bullets?: unknown })?.bullets) ? ((raw as { bullets: unknown[] }).bullets as unknown[]) : []) {
+    const row = asRecord(item);
+    const text = short(row.text, 140);
+    if (!text) continue;
+    if (!numbersIn(text).every((n) => known.has(n) || Number(n) <= 10)) continue;
+    out.push({ text, kind: KINDS.includes(row.kind as FindingKind) ? (row.kind as FindingKind) : null });
+    if (out.length === 4) break;
+  }
+  return out;
+}
+
+/** The summary made from the numbers alone: used when the AI is not available. */
+export function plainBullets(day: DaySummary): Bullet[] {
+  const out: Bullet[] = [];
+  const n = day.byKind;
+  if (n.claim + n.chargeback > 0) out.push({ text: `${plural(n.claim + n.chargeback, 'claim')} or chargebacks, ${dollars(day.claimsAmount)}`, kind: 'claim' });
+  if (day.buckets.d80_plus.n > 0) out.push({ text: `${plural(day.buckets.d80_plus.n, 'invoice')} past 80 days, ${dollars(day.buckets.d80_plus.amount)}`, kind: 'no_payment' });
+  if (n.ae_assist > 0) out.push({ text: `${plural(n.ae_assist, 'invoice')} need an account executive`, kind: 'ae_assist' });
+  if (day.negativeRisk) out.push({ text: `Reserve could go negative: ${dollars(day.projectedReserve ?? 0)}`, kind: null });
+  if (out.length === 0) out.push({ text: 'Nothing needs action today', kind: null });
+  return out;
+}

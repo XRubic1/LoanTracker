@@ -27,6 +27,12 @@ const day = (over: Partial<DayRow> = {}): DayRow => ({
   reserve: 1000,
   projected_reserve: -1450,
   negative_risk: true,
+  notes_read: 9,
+  ai_read: 4,
+  ai_model: 'claude-haiku-5-5',
+  ai_input: 12000,
+  ai_output: 900,
+  ai_summary: { ai: true, bullets: [{ text: 'Call 3 carriers about the claim', kind: 'claim' }] },
   ran_at: '2026-12-07T10:00:00Z',
   ...over,
 });
@@ -35,6 +41,7 @@ const fixture: DailySummaryData = {
   clients: [{ account_id: 1, account_label: 'Acme Trucking', last_day: '2026-12-07', last_status: 'ok', last_error: null, flags: [{ code: 'paperwork_issues', text: 'Paperwork problems on 3 invoices, they ran 71 days on average', count: 3, amount: 0, since: '2026-10-01', last: '2026-12-01' }] }],
   latest: [day()],
   previous: [day({ day: '2026-12-06', amt_80_plus: 1000 })],
+  history: [day(), day({ day: '2026-12-06', amt_80_plus: 1000 })],
   findings: [
     { account_id: 1, invoice_key: 1, invoice_no: 'A100', broker: 'Adams Express', kind: 'claim', severity: 'high', est_amount: 450, amount_basis: 'notes', balance: 1000, days: 40, text: 'Shortage claim', quote: 'deducted $450.00 for shortage', first_seen: '2026-12-01', last_seen: '2026-12-07' },
     { account_id: 1, invoice_key: 2, invoice_no: 'A101', broker: 'Zed', kind: 'no_payment', severity: 'high', est_amount: 2000, amount_basis: 'balance', balance: 2000, days: 82, text: '82 days, past 80, no payment info', quote: '', first_seen: '2026-11-20', last_seen: '2026-12-07' },
@@ -49,14 +56,22 @@ describe('DailySummaryPage', () => {
     expect(html).toContain('Run now');
   });
 
-  it('shows one row per client with icon counts, the aging bar and the claim amount', () => {
+  it('shows a card per client with status, icon counts and the claim amount', () => {
     const html = renderToStaticMarkup(<DailySummaryView data={fixture} />);
     expect(html).toContain('Acme Trucking');
-    expect(html).toContain('$450');
     expect(html).toContain('title="Claim"');
     expect(html).toContain('title="No payment info"');
-    expect(html).toContain('80+ days');
-    expect(html).not.toContain('deducted $450.00');
+    expect(html).toContain('border-l-red');
+    expect(html).toContain('AI today');
+  });
+
+  it('opens a client with the AI lines, aging, AI used and the notes', () => {
+    const html = renderToStaticMarkup(<DailySummaryView data={fixture} opened={1} />);
+    expect(html).toContain('Call 3 carriers about the claim');
+    expect(html).toContain('AI used');
+    expect(html).toContain('claude-haiku-5-5');
+    expect(html).toContain('deducted $450.00 for shortage');
+    expect(html).toContain('Paperwork problems on 3 invoices');
   });
 
   it('says so when nothing has been run yet', () => {

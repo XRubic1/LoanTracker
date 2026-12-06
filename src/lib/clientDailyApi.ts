@@ -1,5 +1,5 @@
 import { getSupabase } from '@/lib/supabase';
-import type { Flag, FindingKind, Severity } from '@/lib/clientDaily';
+import type { DailyNote, Flag, FindingKind, Severity } from '@/lib/clientDaily';
 
 /** A client's figures for one day (a row of client_summary_days). */
 export interface DayRow {
@@ -26,6 +26,12 @@ export interface DayRow {
   reserve: number | null;
   projected_reserve: number | null;
   negative_risk: boolean | null;
+  notes_read: number;
+  ai_read: number;
+  ai_model: string | null;
+  ai_input: number;
+  ai_output: number;
+  ai_summary: DailyNote | null;
   ran_at: string;
 }
 
@@ -75,6 +81,8 @@ export interface DailySummaryData {
   /** Each client's newest day, and the one before it (to show what moved). */
   latest: DayRow[];
   previous: DayRow[];
+  /** Every ok day loaded (about the last 10), newest first: for the trend. */
+  history: DayRow[];
   findings: FindingRow[];
   brokers: BrokerFactRow[];
 }
@@ -83,12 +91,12 @@ const num = (v: unknown) => (v == null ? 0 : Number(v));
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
 
 const DAY_COLUMNS =
-  'account_id, day, account_label, status, error, open_invoices, open_amount, n_0_30, amt_0_30, n_31_60, amt_31_60, n_61_79, amt_61_79, n_80_plus, amt_80_plus, findings_open, findings_high, claims_amount, risk_amount, exposure, reserve, projected_reserve, negative_risk, ran_at';
+  'account_id, day, account_label, status, error, open_invoices, open_amount, n_0_30, amt_0_30, n_31_60, amt_31_60, n_61_79, amt_61_79, n_80_plus, amt_80_plus, findings_open, findings_high, claims_amount, risk_amount, exposure, reserve, projected_reserve, negative_risk, notes_read, ai_read, ai_model, ai_input, ai_output, ai_summary, ran_at';
 
 function cleanDay(r: Record<string, unknown>): DayRow {
   const out = { ...r } as Record<string, unknown>;
   for (const key of Object.keys(out)) {
-    if (/^(n_|amt_)|_amount$|^(open_invoices|findings_)|exposure/.test(key)) out[key] = num(out[key]);
+    if (/^(n_|amt_)|_amount$|^(open_invoices|findings_)|exposure|^(notes_read|ai_read|ai_input|ai_output)$/.test(key)) out[key] = num(out[key]);
   }
   out.reserve = numOrNull(r.reserve);
   out.projected_reserve = numOrNull(r.projected_reserve);
@@ -143,9 +151,11 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
   // Newest ok day of each client, and the ok day before it.
   const latest = new Map<number, DayRow>();
   const previous = new Map<number, DayRow>();
+  const history: DayRow[] = [];
   for (const raw of days) {
     const row = cleanDay(raw);
     if (row.status !== 'ok') continue;
+    history.push(row);
     if (!latest.has(row.account_id)) latest.set(row.account_id, row);
     else if (!previous.has(row.account_id) && row.day < (latest.get(row.account_id) as DayRow).day) previous.set(row.account_id, row);
   }
@@ -153,6 +163,7 @@ export async function loadDailySummary(): Promise<DailySummaryData> {
     clients: clients as unknown as ClientFactRow[],
     latest: [...latest.values()],
     previous: [...previous.values()],
+    history,
     findings: findings.map((f) => ({
       ...(f as unknown as FindingRow),
       est_amount: numOrNull(f.est_amount),

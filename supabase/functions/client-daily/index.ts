@@ -17,8 +17,13 @@ import {
   brokerKey,
   emptyReading,
   evaluateInvoice,
+  groundBullets,
   groundReading,
   KINDS,
+  plainBullets,
+  summaryFacts,
+  type DailyNote,
+  type DaySummary,
   mergeFindings,
   MAX_READ,
   MIN_READ_DAYS,
@@ -192,6 +197,26 @@ async function upsertAll(admin: Admin, table: string, rows: Record<string, unkno
     const { error } = await admin.from(table).upsert(rows.slice(i, i + 200), { onConflict });
     if (error) throw new Error(`${table}: ${error.message}`);
   }
+}
+
+const NOTE_PROMPT = `You write the morning summary of one trucking carrier's invoice account for a factoring company's operations team. You get FACTS (computed by the system). Write at most 4 short lines (each under 100 characters) saying what to do today, most important first. Use ONLY the facts: every number or dollar amount in a line must appear in the facts, and never mention anything that is not there. No greetings, no advice beyond what the facts show. For each line give "kind" if it is about one kind of finding: claim, chargeback, chargeback_risk, ae_assist, no_payment, paperwork, broker_risk; otherwise null.
+Answer as {"bullets":[{"text":"...","kind":"claim"}]}.`;
+
+/** The client's few lines for the day: written by the AI from the computed facts (numbers checked), or from the numbers alone. */
+async function writeNote(day: DaySummary, findings: Finding[], usage: Usage): Promise<DailyNote> {
+  const facts = summaryFacts(day, findings);
+  try {
+    const answer = await ask(NOTE_PROMPT, `FACTS\n${facts}`, 500);
+    usage.model = answer.model;
+    usage.input += answer.input;
+    usage.output += answer.output;
+    const raw = answer.text;
+    const bullets = groundBullets(JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)), facts);
+    if (bullets.length > 0) return { ai: true, bullets };
+  } catch (err) {
+    console.log('client-daily: summary lines skipped:', err instanceof Error ? err.message : 'failed');
+  }
+  return { ai: false, bullets: plainBullets(day) };
 }
 
 /** The client's cash reserve from Client Analysis (its newest real snapshot), or null when there is none. */
@@ -416,6 +441,8 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
     'account_id'
   );
 
+  const note = await writeNote(day, openFindings.filter((f) => f.kind !== 'paperwork' || f.severity !== 'low'), usage);
+
   const b = day.buckets;
   await upsertAll(
     admin,
@@ -451,6 +478,7 @@ async function summarizeAccount(admin: Admin, account: AccountRow, today: string
         ai_model: usage.model || null,
         ai_input: usage.input,
         ai_output: usage.output,
+        ai_summary: note,
         ran_at: new Date().toISOString(),
       },
     ],
