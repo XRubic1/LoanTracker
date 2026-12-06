@@ -649,6 +649,7 @@ export function DailySummaryPage() {
     void load();
   }, [load]);
 
+  const [skipped, setSkipped] = useState(0);
   const [picking, setPicking] = useState(false);
   const [choices, setChoices] = useState<{ id: number; label: string }[] | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -673,15 +674,19 @@ export function DailySummaryPage() {
       const { accounts: every } = await listAnalysisAccounts();
       const accounts = only ? every.filter((a) => only.has(a.id)) : every;
       const found: string[] = [];
+      let skipped = 0;
       for (let i = 0; i < accounts.length; i += 1) {
         setProgress({ done: i, total: accounts.length, label: accounts[i].label });
         try {
-          await runDailySummary(accounts[i].id);
+          // Run now skips a client that already ran today; clients you picked are run again.
+          const result = await runDailySummary(accounts[i].id, !only);
+          if (result.skipped) skipped += 1;
         } catch (err) {
           found.push(`${accounts[i].label}: ${err instanceof Error ? err.message : 'failed'}`);
         }
       }
       setProblems(found);
+      setSkipped(skipped);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start the run.');
     } finally {
@@ -753,6 +758,12 @@ export function DailySummaryPage() {
             <li key={p}>{p}</li>
           ))}
         </ul>
+      )}
+      {skipped > 0 && (
+        <p className="flex items-center gap-2 text-xs text-muted">
+          <SummaryIcon name="check" className="h-3.5 w-3.5 text-green" />
+          {skipped} already ran today, skipped
+        </p>
       )}
       {missed.length > 0 && (
         <p className="flex items-center gap-2 text-xs text-muted">

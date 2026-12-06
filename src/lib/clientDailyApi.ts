@@ -209,16 +209,16 @@ async function errorMessage(error: unknown): Promise<string | null> {
 }
 
 /** Runs the summary for one client now (reads the portal and the notes; takes up to a minute or two). */
-export async function runDailySummary(accountId: number): Promise<{ open: number; findings: number }> {
+export async function runDailySummary(accountId: number, skipDone = false): Promise<{ open: number; findings: number; skipped: boolean }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('client-daily', { body: { action: 'run', accountId } });
-  const payload = data as { error?: string; open?: number; findings?: number } | null;
+  const { data, error } = await supabase.functions.invoke('client-daily', { body: { action: 'run', accountId, ...(skipDone ? { skipDone: true } : {}) } });
+  const payload = data as { error?: string; open?: number; findings?: number; skipped?: boolean } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) {
     throw new Error((await errorMessage(error)) ?? 'The daily summary is not reachable. Deploy the client-daily function (npx.cmd supabase functions deploy client-daily).');
   }
-  return { open: payload?.open ?? 0, findings: payload?.findings ?? 0 };
+  return { open: payload?.open ?? 0, findings: payload?.findings ?? 0, skipped: payload?.skipped === true };
 }
 
 export interface PortalNote {

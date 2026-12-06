@@ -615,6 +615,11 @@ Deno.serve(async (req) => {
         ? await admin.from('portal_upload_accounts').select('*').eq('id', accountId).eq('owner_id', caller.ownerId).maybeSingle()
         : { data: null };
       if (!found) return json({ error: 'Login not found.' }, 404);
+      // "Run now" for everyone asks to skip a client that already has today's run.
+      if (body.skipDone === true) {
+        const { data: done } = await admin.from('client_summary_days').select('status').eq('account_id', accountId).eq('day', todayEt()).eq('status', 'ok').maybeSingle();
+        if (done) return json({ ok: true, skipped: true });
+      }
       const result = await runOne(admin, found as AccountRow, todayEt(), Date.now() + CALL_BUDGET_MS);
       return result.ok ? json({ ok: true, open: result.open, findings: result.findings, problem: result.problem }) : json({ error: result.error }, 502);
     }
