@@ -742,6 +742,10 @@ export default function App() {
         {page === 'clients' && (
           <ClientsPage
             clients={clients}
+            loans={loans}
+            reserves={reserves}
+            aaaDues={aaaDues}
+            clientInsurance={clientInsurance}
             effectiveOwnerId={effectiveOwnerId}
             isAccountAdmin={isOwner}
             onAddClient={() => setAddClientOpen(true)}

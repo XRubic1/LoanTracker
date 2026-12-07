@@ -16,11 +16,27 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+const sentence = (s: string) => {
+  const t = clean(s);
+  return t && !/[.!?]$/.test(t) ? t + '.' : t;
+};
+
+/** Why the broker holds the invoice, then what to do about it: both, unless the second only repeats the first. */
+export function noteFor(summary: string, next: string): string {
+  const why = sentence(summary);
+  const todo = sentence(next);
+  const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []);
+  const seen = words(why);
+  const fresh = [...words(todo)].filter((w) => !seen.has(w)).length;
+  if (!todo || (why && fresh < 2)) return why || todo;
+  return [why, todo].filter(Boolean).join(' ');
+}
+
 /** The invoices the AI marked as a paperwork problem. */
 export function paperworkRows(invoices: { invoiceNo: string; broker: string; balance: number; days: number; category: string; summary: string; next: string }[]): PaperworkRow[] {
   return invoices
     .filter((i) => i.category === 'paperwork')
-    .map((i) => ({ invoiceNo: i.invoiceNo, broker: i.broker, balance: i.balance, days: i.days, note: clean(i.next || i.summary) }));
+    .map((i) => ({ invoiceNo: i.invoiceNo, broker: i.broker, balance: i.balance, days: i.days, note: noteFor(i.summary, i.next) }));
 }
 
 export function paperworkEmailHtml(rows: PaperworkRow[]): string {
