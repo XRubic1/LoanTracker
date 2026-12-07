@@ -201,6 +201,16 @@ const navItems: NavItem[] = [
     ),
   },
   {
+    id: 'dailySummary',
+    label: 'Daily Summary',
+    section: 'workspace',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+        <path d="M12 3.5 2.5 20h19L12 3.5ZM12 10v5M12 17.8v.2" />
+      </svg>
+    ),
+  },
+  {
     id: 'concentration',
     label: 'Broker Concentration',
     section: 'workspace',

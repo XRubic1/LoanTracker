@@ -7,6 +7,7 @@ import { OverviewPage } from '@/pages/OverviewPage';
 import { LoansPage } from '@/pages/LoansPage';
 import { ReservesPage } from '@/pages/ReservesPage';
 import { ClientReservesPage } from '@/pages/ClientReservesPage';
+import { DailySummaryPage } from '@/pages/DailySummaryPage';
 import { ClosedPage } from '@/pages/ClosedPage';
 import { AaaPaymentsPage } from '@/pages/AaaPaymentsPage';
 import { ClientInsurancePage } from '@/pages/ClientInsurancePage';
@@ -28,6 +29,7 @@ import { UsersPage } from '@/pages/UsersPage';
 import { AddClientModal } from '@/components/modals/AddClientModal';
 import { EditClientModal } from '@/components/modals/EditClientModal';
 import { ClientDetailModal } from '@/components/modals/ClientDetailModal';
+import { uniqueClientNames } from '@/lib/clientPick';
 import { ClientProfile } from '@/components/ClientProfile';
 import { WorksheetEntryModal } from '@/components/modals/WorksheetEntryModal';
 import { ImportClientsModal } from '@/components/modals/ImportClientsModal';
@@ -168,6 +170,8 @@ export default function App() {
   const [motusTab, setMotusTab] = useState<MotusTab>('check');
   const motusIssueCount = countMotusIssues(motusAuto.data, clientInsurance);
 
+  /** Every client a loan or reserve may be created for (the Clients list and the insurance roster). */
+  const pickableClients = useMemo(() => uniqueClientNames(clients.map((c) => c.name), clientInsurance.map((c) => c.client)), [clients, clientInsurance]);
   const tabAccess = useMemo(
     () => ({
       isOwner,
@@ -707,6 +711,7 @@ export default function App() {
         {page === 'analysis' && <ClientAnalysisPage />}
         {page === 'concentration' && <BrokerConcentrationPage />}
         {page === 'clientReserves' && <ClientReservesPage />}
+        {page === 'dailySummary' && <DailySummaryPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (
           <ClientInsurancePage
@@ -827,11 +832,13 @@ export default function App() {
         open={addLoanOpen}
         onClose={() => setAddLoanOpen(false)}
         onAdd={addLoan}
+        clientNames={pickableClients}
       />
       <AddReserveModal
         open={addReserveOpen}
         onClose={() => setAddReserveOpen(false)}
         onAdd={addReserve}
+        clientNames={pickableClients}
       />
       <ImportClientsModal
         open={importClientsOpen}

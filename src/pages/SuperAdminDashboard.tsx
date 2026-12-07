@@ -1,4 +1,5 @@
 import { CompaniesTab } from '@/components/superAdmin/CompaniesTab';
+import { AdminDashboardTab } from '@/components/superAdmin/AdminDashboardTab';
 import { AllLoansTab } from '@/components/superAdmin/AllLoansTab';
 import { AllActivityTab } from '@/components/superAdmin/AllActivityTab';
 import { CompanyGroupsTab } from '@/components/superAdmin/CompanyGroupsTab';
@@ -34,7 +35,8 @@ export function SuperAdminDashboard({ tab, clientInsurance, onUpdateCancellation
         fillsViewport ? 'overflow-hidden' : 'overflow-auto admin-table-scroll'
       }`}
     >
-      {tab === 'dashboard' && <AllLoansTab />}
+      {tab === 'dashboard' && <AdminDashboardTab />}
+      {tab === 'loans' && <AllLoansTab />}
       {tab === 'clients' && <AdminClientsTab />}
       {tab === 'insurance' && <ClientInsuranceTab />}
       {tab === 'motus' && (

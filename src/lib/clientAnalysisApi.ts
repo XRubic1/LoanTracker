@@ -36,10 +36,17 @@ async function errorMessage(error: unknown): Promise<string | null> {
   }
 }
 
-async function call<T>(body: Record<string, unknown>): Promise<T> {
+/** Super admins viewing another team's client: every Client Analysis call is made on that team's behalf. */
+let viewingOwner: string | null = null;
+export const setAnalysisOwner = (ownerId: string | null) => {
+  viewingOwner = ownerId;
+};
+export const getAnalysisOwner = () => viewingOwner;
+
+async function call<T>(body: Record<string, unknown>, owner: string | null = viewingOwner): Promise<T> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('client-analysis', { body });
+  const { data, error } = await supabase.functions.invoke('client-analysis', { body: owner ? { ...body, asOwner: owner } : body });
   const payload = data as (T & { error?: string }) | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? UNREACHABLE);
@@ -102,8 +109,8 @@ export async function loadAnalysis(accountId: number): Promise<AnalysisData> {
 }
 
 /** `months` and `days` say how much was read this time; an older function version answers without them. */
-export const refreshAnalysis = (accountId: number) =>
-  call<{ ok: true; months?: number; days?: number }>({ action: 'refresh', accountId });
+export const refreshAnalysis = (accountId: number, ownerId?: string | null) =>
+  call<{ ok: true; months?: number; days?: number }>({ action: 'refresh', accountId }, ownerId ?? viewingOwner);
 
 export const backfillAnalysis = (accountId: number, from: string, to: string) =>
   call<{ ok: true; months: number }>({ action: 'backfill', accountId, from, to });
@@ -167,7 +174,9 @@ export async function loadBatches(accountId?: number): Promise<{ accounts: { id:
 export const readBatches = (accountId: number) => call<{ ok: true; batches: number }>({ action: 'batches', accountId });
 
 /** Today's balances and debtors for one client, without the months and history (quick). */
-export const snapshotAnalysis = (accountId: number) => call<{ ok: true }>({ action: 'snapshot', accountId });
+/** `ownerId`: a super admin reading a client on behalf of its team. */
+export const snapshotAnalysis = (accountId: number, ownerId?: string | null) =>
+  call<{ ok: true }>({ action: 'snapshot', accountId }, ownerId ?? viewingOwner);
 
 /** Every client's newest snapshot of its largest debtors, for the broker concentration list. */
 export async function loadConcentration(): Promise<ConcentrationClient[]> {

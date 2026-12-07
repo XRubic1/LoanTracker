@@ -220,6 +220,8 @@ export interface OpenInvoice {
   invoiceKey: number;
   invoiceNo: string;
   broker: string;
+  /** What the invoice was for; the balance is what is still unpaid of it. */
+  amount: number;
   balance: number;
   /** YYYY-MM-DD */
   date: string;
@@ -229,7 +231,7 @@ export interface OpenInvoice {
 export async function listOpenInvoices(session: PortalSession): Promise<OpenInvoice[]> {
   return (await lastYearRows(session))
     .filter((i) => i.balance > 0 && i.invoiceDate)
-    .map((i) => ({ invoiceKey: i.invoiceKey, invoiceNo: i.invoiceNo, broker: i.debtorName, balance: i.balance, date: i.invoiceDate as string }));
+    .map((i) => ({ invoiceKey: i.invoiceKey, invoiceNo: i.invoiceNo, broker: i.debtorName, amount: i.amount, balance: i.balance, date: i.invoiceDate as string }));
 }
 
 /** The portal may cap one list at about this many rows (see findBatch). */

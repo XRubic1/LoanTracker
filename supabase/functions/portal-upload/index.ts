@@ -219,12 +219,16 @@ Deno.serve(async (req) => {
 
   try {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-    const caller = await resolveCaller(req, admin);
+    let caller = await resolveCaller(req, admin);
     if (!caller) return json({ error: 'Sign in to use uploads.' }, 401);
 
     const isForm = (req.headers.get('content-type') ?? '').includes('multipart/form-data');
     const form = isForm ? await req.formData() : null;
     const body = (form ? {} : await req.json().catch(() => ({}))) as Record<string, unknown>;
+    // A platform admin can set up or change logins on behalf of a team: { asOwner: <team owner id> }. Ignored for anyone else.
+    if (caller.isPlatformAdmin && typeof body.asOwner === 'string' && body.asOwner) {
+      caller = { ...caller, ownerId: body.asOwner, sharedOwnerIds: await allTeamOwnerIds(admin, body.asOwner), isOwner: true };
+    }
     const action = String(form ? form.get('action') : body.action ?? '');
 
     if (action === 'list') {

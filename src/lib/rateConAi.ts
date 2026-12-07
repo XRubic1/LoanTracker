@@ -3,6 +3,7 @@
  * quotes are really on the pages, so it cannot make up an address or a figure.
  */
 import { getSupabase } from '@/lib/supabase';
+import { costOf, type AiUsage } from '@/lib/aiCost';
 import type { Reading } from '@/lib/batchReading';
 import type { Stop } from '@/lib/rateCon';
 
@@ -115,26 +116,7 @@ async function errorMessage(error: unknown): Promise<string | null> {
   }
 }
 
-export interface AiUsage {
-  model: string;
-  input: number;
-  output: number;
-}
-
-/** Dollars per million tokens (input, output): list prices, so the cost shown is an estimate. */
-const PRICES: [prefix: string, input: number, output: number][] = [
-  ['gpt-4o-mini', 0.15, 0.6],
-  ['gpt-4o', 2.5, 10],
-  ['gpt-4.1-mini', 0.4, 1.6],
-  ['claude-haiku', 1, 5],
-  ['claude-sonnet', 3, 15],
-];
-
-/** The estimated cost in dollars of one call; null for a model with no known price. */
-export function costOf(usage: AiUsage): number | null {
-  const price = PRICES.find(([prefix]) => usage.model.startsWith(prefix));
-  return price ? (usage.input * price[1] + usage.output * price[2]) / 1_000_000 : null;
-}
+export { costOf, type AiUsage };
 
 /** Asks the AI for these fields. Throws with a plain message when it cannot answer. */
 export async function askAi(pages: string[], want: AiField[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {

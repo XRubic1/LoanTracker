@@ -222,6 +222,7 @@ export type PageId =
   | 'analysis'
   | 'concentration'
   | 'clientReserves'
+  | 'dailySummary'
   | 'batches'
   | 'worksheet'
   | 'clients'

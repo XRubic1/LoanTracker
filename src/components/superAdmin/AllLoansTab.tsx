@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchAllLoansForAdmin, fetchCompaniesForAdmin, insertLoan } from '@/lib/supabase-db';
+import { fetchAllClientInsuranceForAdmin, fetchAllClientsForAdmin, fetchAllLoansForAdmin, fetchCompaniesForAdmin, insertLoan } from '@/lib/supabase-db';
 import type { AdminLoanRow } from '@/lib/supabase-db';
 import type { Loan } from '@/types';
 import { Badge } from '@/components/Badge';
+import { uniqueClientNames } from '@/lib/clientPick';
 import { AddLoanModal } from '@/components/modals/AddLoanModal';
 import { AdminLoanInstallmentDetailModal } from '@/components/superAdmin/AdminLoanInstallmentDetailModal';
 import { useAuth } from '@/contexts/AuthContext';
@@ -72,6 +73,7 @@ export function AllLoansTab() {
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [addLoanOpen, setAddLoanOpen] = useState(false);
+  const [clientNames, setClientNames] = useState<string[]>([]);
   const [detailLoan, setDetailLoan] = useState<Loan | null>(null);
   const [detailCompanyName, setDetailCompanyName] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -108,6 +110,14 @@ export function AllLoansTab() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The names a new loan may be created for, read once when the form is first opened.
+  useEffect(() => {
+    if (!addLoanOpen || clientNames.length > 0) return;
+    void Promise.all([fetchAllClientsForAdmin(null), fetchAllClientInsuranceForAdmin(null)]).then(([c, i]) =>
+      setClientNames(uniqueClientNames(c.map((r) => r.client.name), i.map((r) => r.insurance.client)))
+    );
+  }, [addLoanOpen, clientNames.length]);
 
   // Live updates when any loan is created, closed, or edited — no page refresh needed
   const loadRef = useRef(load);
@@ -463,6 +473,7 @@ export function AllLoansTab() {
         open={addLoanOpen}
         onClose={() => setAddLoanOpen(false)}
         defaultTeamOwnerId={defaultTeamOwnerId}
+        clientNames={clientNames}
         onAdd={async (payload, forOwnerId) => {
           const added = await insertLoan(payload, forOwnerId);
           await load({ silent: true });
