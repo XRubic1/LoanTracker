@@ -5,6 +5,7 @@ import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchP
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
 import { brokerOpen, buildAging } from '@/lib/arAging';
 import { costOf } from '@/lib/rateConAi';
+import { copyPaperworkEmail, mailtoAddresses, paperworkRows, PAPERWORK_SUBJECT } from '@/lib/paperworkClientEmail';
 import { assess, concentration } from '@/lib/clientAnalysis';
 import {
   listAnalysisAccounts,
@@ -86,8 +87,22 @@ function AgeBox({ label, part, tone }: { label: string; part: { amount: number; 
 }
 
 /** The AI's findings on the old invoices: three totals, then one tidy row per invoice. */
-function ReviewResults({ review, openInvoices }: { review: AgingReview; openInvoices: OpenInvoice[] }) {
+function ReviewResults({ review, openInvoices, clientEmail }: { review: AgingReview; openInvoices: OpenInvoice[]; clientEmail?: string | null }) {
   const withBroker = brokerOpen(openInvoices);
+  const paperwork = paperworkRows(review.invoices);
+  const [copied, setCopied] = useState(false);
+  /** Copies the letter with its table, then opens a blank email to the client to paste it into. */
+  const emailClient = async () => {
+    try {
+      await copyPaperworkEmail(paperwork);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 4000);
+      const to = mailtoAddresses(clientEmail);
+      window.location.href = `mailto:${to}?subject=${encodeURIComponent(PAPERWORK_SUBJECT)}`;
+    } catch {
+      window.alert('Could not copy the email. Allow clipboard access and try again.');
+    }
+  };
   const problems = review.invoices.filter((i) => i.problem);
   const openOnProblems = problems.reduce((s, i) => s + i.balance, 0);
   const named = problems.reduce((s, i) => s + (i.amount ?? 0), 0);
@@ -111,6 +126,16 @@ function ReviewResults({ review, openInvoices }: { review: AgingReview; openInvo
             {' '}
             · <span className="font-semibold text-red">{money(named)}</span> claimed or deducted
           </>
+        )}
+        {paperwork.length > 0 && (
+          <button
+            type="button"
+            onClick={emailClient}
+            className="ml-3 rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface"
+            title={`Copies an email listing the ${paperwork.length} paperwork invoice${paperwork.length === 1 ? '' : 's'} and opens a new email to the client: paste it in`}
+          >
+            {copied ? '✓ Copied · paste in the email' : `✉ Email client · ${paperwork.length} paperwork`}
+          </button>
         )}
       </p>
       <div className="overflow-x-auto">
@@ -584,7 +609,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                         </button>
                       </div>
                       {reviewError && <p className="border-t border-border px-4 py-2 text-xs text-red">{reviewError}</p>}
-                      {review && <ReviewResults review={review} openInvoices={openInvoices ?? []} />}
+                      {review && <ReviewResults review={review} openInvoices={openInvoices ?? []} clientEmail={client?.email} />}
                     </div>
                   )}
                   {aging.oldest.length > 0 && !review && (
