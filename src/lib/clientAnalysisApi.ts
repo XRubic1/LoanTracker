@@ -298,6 +298,8 @@ export interface ReviewedInvoice {
   payDate: string | null;
   summary: string;
   next: string;
+  /** For a paperwork problem: what is missing, with the reference numbers from the notes. Absent on older results. */
+  missing?: string;
 }
 
 export interface AgingReview {

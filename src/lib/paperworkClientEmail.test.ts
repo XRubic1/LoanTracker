@@ -34,3 +34,13 @@ describe('the note on each invoice', () => {
     expect(noteFor('', '')).toBe('');
   });
 });
+
+describe('the exact issue with its reference', () => {
+  it('uses what the AI says is missing, with the reference numbers', () => {
+    const rows = paperworkRows([inv({ summary: 'Missing POD.', missing: 'POD ref #074315932' })]);
+    expect(rows[0].note).toBe('POD ref #074315932');
+  });
+  it('keeps a reference found in older notes', () => {
+    expect(noteFor('The payment is held: missing POD for ref #074315932. Carrier is understaffed.', '')).toBe('Missing POD (ref #074315932)');
+  });
+});

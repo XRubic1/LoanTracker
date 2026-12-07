@@ -54,17 +54,20 @@ export function noteFor(summary: string, next: string): string {
     issues.push(`Revised invoice needed${amount ? ` (${amount[0].replace(/\s/g, '')})` : ''}`);
   }
   if (issues.length === 0 && /\b(paperwork|documents?|docs)\b/i.test(text)) issues.push('Complete paperwork needed');
-  if (issues.length) return issues.join('; ');
+  if (issues.length) {
+    const ref = text.match(/\b(?:ref(?:erence)?|po|pro|bol|pickup|delivery|load)\s*(?:#|no\.?|number)\s*:?\s*([A-Z0-9][A-Z0-9-]{4,})/i);
+    return issues.join('; ') + (ref && !issues.join(';').includes(ref[1]) ? ` (ref #${ref[1]})` : '');
+  }
   // Nothing recognised: the first sentence that says what is wrong, without the follow-up talk.
   const first = text.split(/(?<=[.!?])\s+/).find((x) => x.length > 3 && !CHATTER.test(x));
   return sentence(first ?? summary);
 }
 
 /** The invoices the AI marked as a paperwork problem. */
-export function paperworkRows(invoices: { invoiceNo: string; broker: string; balance: number; days: number; category: string; summary: string; next: string }[]): PaperworkRow[] {
+export function paperworkRows(invoices: { invoiceNo: string; broker: string; balance: number; days: number; category: string; summary: string; next: string; missing?: string }[]): PaperworkRow[] {
   return invoices
     .filter((i) => i.category === 'paperwork')
-    .map((i) => ({ invoiceNo: i.invoiceNo, broker: i.broker, balance: i.balance, days: i.days, note: noteFor(i.summary, i.next) }));
+    .map((i) => ({ invoiceNo: i.invoiceNo, broker: i.broker, balance: i.balance, days: i.days, note: clean(i.missing ?? '') || noteFor(i.summary, i.next) }));
 }
 
 export function paperworkEmailHtml(rows: PaperworkRow[]): string {
