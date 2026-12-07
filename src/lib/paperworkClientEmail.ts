@@ -21,15 +21,43 @@ const sentence = (s: string) => {
   return t && !/[.!?]$/.test(t) ? t + '.' : t;
 };
 
-/** Why the broker holds the invoice, then what to do about it: both, unless the second only repeats the first. */
+const DOCS: [RegExp, string][] = [
+  [/\b(pod|proof of delivery)\b/i, 'POD'],
+  [/\b(bol|bill of lading)\b/i, 'BOL'],
+  [/\brate ?con(firmation)?\b/i, 'rate confirmation'],
+  [/\blumper\b/i, 'lumper receipt'],
+  [/\bscale (ticket|weight)\b/i, 'scale ticket'],
+  [/\b(delivery receipt|receipt)\b/i, 'delivery receipt'],
+];
+/** Sentences that say what people are doing about it, not what is wrong. */
+const CHATTER = /\b(follow(ed)?[- ]?ups?|has been informed|have been informed|is expected to|will (send|provide)|reached out|contacted|notified)\b/i;
+
+/**
+ * What is actually wrong, in a few words for the client: "Missing POD", "Receiver's signature missing on POD",
+ * "Revised invoice needed ($1500)". The AI's notes also say who was told and who follows up: that is left out.
+ */
 export function noteFor(summary: string, next: string): string {
-  const why = sentence(summary);
-  const todo = sentence(next);
-  const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []);
-  const seen = words(why);
-  const fresh = [...words(todo)].filter((w) => !seen.has(w)).length;
-  if (!todo || (why && fresh < 2)) return why || todo;
-  return [why, todo].filter(Boolean).join(' ');
+  const text = clean(`${summary}. ${next}`);
+  if (!text || text === '.') return '';
+  const docs = DOCS.filter(([re]) => re.test(text)).map(([, name]) => name);
+  const doc = docs[0];
+  const issues: string[] = [];
+  if (/\b(receiver|consignee)'?s?\b[^.]*\bsignature\b|\bsignature\b[^.]*\b(receiver|consignee)\b/i.test(text) || (/\b(unsigned|not signed|no signature|missing signature)\b/i.test(text) && doc)) {
+    issues.push(`Receiver's signature missing on ${doc ?? 'the delivery paper'}`);
+  } else if (/\b(illegible|unreadable|blurry|cut ?off)\b/i.test(text)) {
+    issues.push(`Illegible ${doc ?? 'document'}`);
+  } else if (docs.length) {
+    issues.push(`Missing ${docs.join(' and ')}`);
+  }
+  if (/\b(revised|corrected) invoice\b|\binvoice (needs|must) be (revised|corrected)\b|\brate change\b/i.test(text)) {
+    const amount = text.match(/\$\s?[\d,]+(\.\d\d)?/);
+    issues.push(`Revised invoice needed${amount ? ` (${amount[0].replace(/\s/g, '')})` : ''}`);
+  }
+  if (issues.length === 0 && /\b(paperwork|documents?|docs)\b/i.test(text)) issues.push('Complete paperwork needed');
+  if (issues.length) return issues.join('; ');
+  // Nothing recognised: the first sentence that says what is wrong, without the follow-up talk.
+  const first = text.split(/(?<=[.!?])\s+/).find((x) => x.length > 3 && !CHATTER.test(x));
+  return sentence(first ?? summary);
 }
 
 /** The invoices the AI marked as a paperwork problem. */
