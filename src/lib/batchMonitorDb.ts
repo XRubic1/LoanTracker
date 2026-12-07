@@ -1,6 +1,7 @@
 /** The daily check's results and run slots, kept in Supabase (see migration 20261205100000_batch_monitor.sql). */
 import { getSupabase } from '@/lib/supabase';
 import type { BatchResult, InvoiceOutcome, Level } from '@/lib/batchMonitor';
+import type { BolReport } from '@/lib/bolCheck';
 
 export const BATCH_MONITOR_SQL_FILE = '20261205100000_batch_monitor.sql';
 
@@ -29,20 +30,19 @@ interface ResultRow {
   compared: number;
   check_amount: number;
   problems: InvoiceOutcome[];
+  bol_reports?: BolReport[];
   checked_at: string;
 }
 
 /** Everything checked for one day. */
 export async function loadResults(day: string): Promise<BatchResult[]> {
-  const { data, error } = await client()
-    .from('batch_monitor_results')
-    .select('account_id, batch_no, day, trans_key, account_label, status, invoices, compared, check_amount, problems, checked_at')
-    .eq('day', day)
-    .order('account_label')
-    .order('batch_no')
-    .limit(1000);
+  const read = (columns: string) => client().from('batch_monitor_results').select(columns).eq('day', day).order('account_label').order('batch_no').limit(1000);
+  const base = 'account_id, batch_no, day, trans_key, account_label, status, invoices, compared, check_amount, problems, checked_at';
+  let { data, error } = await read(`${base}, bol_reports`);
+  // The BOL column is added by 20261207100000_batch_monitor_bol.sql: until it is run, results load without BOL details.
+  if (error && /bol_reports/i.test(error.message)) ({ data, error } = await read(base));
   if (error) throw explain(error);
-  return ((data ?? []) as ResultRow[]).map((r) => ({
+  return ((data ?? []) as unknown as ResultRow[]).map((r) => ({
     accountId: Number(r.account_id),
     accountLabel: r.account_label,
     batchNo: Number(r.batch_no),
@@ -53,29 +53,29 @@ export async function loadResults(day: string): Promise<BatchResult[]> {
     compared: Number(r.compared),
     checkAmount: Number(r.check_amount),
     problems: Array.isArray(r.problems) ? r.problems : [],
+    bolReports: Array.isArray(r.bol_reports) ? r.bol_reports : [],
     checkedAt: r.checked_at,
   }));
 }
 
 /** Save a batch's result. Checking it again replaces it. */
 export async function saveResult(result: BatchResult): Promise<void> {
-  const { error } = await client()
-    .from('batch_monitor_results')
-    .upsert(
-      {
-        account_id: result.accountId,
-        batch_no: result.batchNo,
-        day: result.day,
-        trans_key: result.transKey,
-        account_label: result.accountLabel,
-        status: result.status,
-        invoices: result.invoices,
-        compared: result.compared,
-        check_amount: result.checkAmount,
-        problems: result.problems,
-      },
-      { onConflict: 'account_id,batch_no' }
-    );
+  const row = {
+    account_id: result.accountId,
+    batch_no: result.batchNo,
+    day: result.day,
+    trans_key: result.transKey,
+    account_label: result.accountLabel,
+    status: result.status,
+    invoices: result.invoices,
+    compared: result.compared,
+    check_amount: result.checkAmount,
+    problems: result.problems,
+  };
+  const save = (values: object) => client().from('batch_monitor_results').upsert(values, { onConflict: 'account_id,batch_no' });
+  let { error } = await save({ ...row, bol_reports: result.bolReports ?? [] });
+  // Without the BOL column (its SQL not run yet) the result is still saved, only without the BOL details.
+  if (error && /bol_reports/i.test(error.message)) ({ error } = await save(row));
   if (error) throw explain(error);
 }
 
@@ -155,11 +155,11 @@ export async function saveVerdict(row: Omit<VerdictRow, 'day'> & { day: string }
     .from('batch_monitor_verdicts')
     .upsert(
       {
-        account_id: row.accountId,
-        batch_no: row.batchNo,
+    account_id: row.accountId,
+    batch_no: row.batchNo,
         invoice_no: row.invoiceNo,
-        day: row.day,
-        account_label: row.accountLabel.slice(0, 200),
+    day: row.day,
+    account_label: row.accountLabel.slice(0, 200),
         broker: row.broker.slice(0, 300),
         source: row.source,
         kind: row.kind,
@@ -231,11 +231,11 @@ export async function proposeSample(row: Omit<VerdictRow, 'verdict' | 'source'>)
     .from('batch_monitor_verdicts')
     .upsert(
       {
-        account_id: row.accountId,
-        batch_no: row.batchNo,
+    account_id: row.accountId,
+    batch_no: row.batchNo,
         invoice_no: row.invoiceNo,
-        day: row.day,
-        account_label: row.accountLabel.slice(0, 200),
+    day: row.day,
+    account_label: row.accountLabel.slice(0, 200),
         broker: row.broker.slice(0, 300),
         source: 'sample',
         kind: row.kind,

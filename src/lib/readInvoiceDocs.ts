@@ -214,3 +214,24 @@ export async function readPortalInvoice(
   const { result, viaSupabase, times } = await readInvoiceFiles(accountId, { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no }, { logos, keepScans, ocr });
   return { result, portalLoad: await portalLoad, loadFailed, viaSupabase, times };
 }
+
+/** Longest side of a BOL picture: larger than the others, so handwriting can be read. */
+const BOL_PICTURE_SIDE = 1800;
+
+/**
+ * Draw the pages that may be bills of lading, from the documents already downloaded, for the AI to read.
+ * Pages from a TIFF are looked up under the name the reader gave them (the TIFF's name plus .pdf).
+ */
+export async function drawBolPages(accountId: number, invoice: { invoiceKey: number; invoiceNo: string }, pages: { file: string; page: number }[]): Promise<string[]> {
+  const files = await fetchInvoiceDocuments({ accountId, invoice, want: isReadable, reuse: true });
+  const out: string[] = [];
+  for (const name of new Set(pages.map((p) => p.file))) {
+    let file: { file_name: string; blob: Blob | null } | undefined = files.find((f) => f.file_name === name);
+    const tiff = !file ? files.find((f) => `${f.file_name}.pdf` === name) : undefined;
+    if (!file && tiff) file = await tiffAsPdf(tiff);
+    if (!file?.blob) continue;
+    const numbers = pages.filter((p) => p.file === name).map((p) => p.page);
+    out.push(...(await pageImages(await bytesOf(file.blob), numbers, BOL_PICTURE_SIDE)));
+  }
+  return out;
+}

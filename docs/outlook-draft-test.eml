@@ -1,0 +1,35 @@
+To: broker@example.com
+Subject: Inv# 18384 Load# 125109 Paperwork Packet
+X-Unsent: 1
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="opsdesk-mx3hmyel-jrl16jkm"
+
+--opsdesk-mx3hmyel-jrl16jkm
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+UGxlYXNlIGZpbmQgYXR0YWNoZWQgcGFwZXJ3b3JrIGZvciBMb2FkIyAxMjUxMDkuDQpQbGVhc2Ug
+bGV0IHVzIGtub3cgaWYgZXZlcnl0aGluZyBpcyBpbiBvcmRlciBhbmQgdGhlIHBhcGVyd29yayBp
+cyByZWNlaXZlZC4=
+--opsdesk-mx3hmyel-jrl16jkm
+Content-Type: application/pdf; name="Invoice_18384_TEST.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="Invoice_18384_TEST.pdf"
+
+JVBERi0xLjcKJYGBgYEKCjYgMCBvYmoKPDwKL0ZpbHRlciAvRmxhdGVEZWNvZGUKL0xlbmd0aCAx
+MTYKPj4Kc3RyZWFtCnicHYpBCsJAEATv/Yo5C+Ls7mR6A5JDMOLBizAfEImi6CEivl8TGooq6Al9
+QGXe+4bNYXx+x8/9cl5T22pVWVvJJnHFzCPSck3CLFSVeGFreyqLmTcs3mflYrSsnmj/Sl68+s4b
+H2idxAOxwhA44QcT6xuACmVuZHN0cmVhbQplbmRvYmoKCjcgMCBvYmoKPDwKL0ZpbHRlciAvRmxh
+dGVEZWNvZGUKL1R5cGUgL09ialN0bQovTiA1Ci9GaXJzdCAyNgovTGVuZ3RoIDM2Mgo+PgpzdHJl
+YW0KeJzVUk1Lw0AQve+vmKMeZD+SZhMphbZJFKQoraAoHtJkKZGyK8lG6r93JkktPYhnCY/dmXmz
++zbzJAhQEIYQgI4hhEmgYAJaSphOGX/8+jDAH4qdaRm/q6sWXpEjYA1vjC9dZz1INpuxE3dZ+GLv
+dmxoAknkI+OhcVVXmgameZbnQmghRBQiIiFUiusSkSAUxlhTMe4ROhyBOR0IEcyxlg+I9NBD9Z47
+GfszXJEbEScduGE8xD/30l3ZcIb6S08yY3zlqrTwBi7SayVUJGUgZBSEUrxc4u9oTOHd/31cr792
+9tcXns2ZxktDbgx5oJ8yX5vWdU2JYyde7rBCm1uz/zS+LosrLZIYdeo4QY+NxuDP99t3U/ZUCrOD
+v9l40jAkKLcyVV0s3AHdJ/CLpAKdKPLg3FrnyZW9H61HNRRFo0fPJJMgxjfd1vchJSXji6I1vdST
+ThRhS1fVdgf8qbZz29bHBJ34DQfqxdwKZW5kc3RyZWFtCmVuZG9iagoKOCAwIG9iago8PAovU2l6
+ZSA5Ci9Sb290IDIgMCBSCi9JbmZvIDMgMCBSCi9GaWx0ZXIgL0ZsYXRlRGVjb2RlCi9UeXBlIC9Y
+UmVmCi9MZW5ndGggNDEKL1cgWyAxIDIgMiBdCi9JbmRleCBbIDAgOSBdCj4+CnN0cmVhbQp4nBXE
+wQ0AIAwDsUuKxJf9JUZippb4YaDbbEhKTpWWOCDezxcGYeEDtQplbmRzdHJlYW0KZW5kb2JqCgpz
+dGFydHhyZWYKNjY5CiUlRU9G
+--opsdesk-mx3hmyel-jrl16jkm--

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { hasBody } from '@/lib/pdfText';
 import { Badge } from '@/components/Badge';
 import { Section } from '@/components/Section';
-import type { RuleBook } from '@/lib/batchReading';
+import type { ReadPage, RuleBook } from '@/lib/batchReading';
 import {
   businessDay,
   DEFAULT_WINDOW,
@@ -37,12 +37,15 @@ import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/li
 import { searchPortalInvoices } from '@/lib/portalUpload';
 import { candidateLoads, findLoadOnPages, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
 import { deepCheck, newHistoryCache, setupLook, sharedDomainLook } from '@/lib/deepCheckRun';
+import { bolCheck } from '@/lib/bolRun';
+import { withBol } from '@/lib/bolCheck';
 import { basicAudit } from '@/lib/deepCheck';
 import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
-import { rateConFirst, rateConPages } from '@/lib/rateCon';
+import { rateConFirst, rateConPages, type RateCon } from '@/lib/rateCon';
+import { BolDetails } from '@/components/BolDetails';
 import { brokerKey } from '@/lib/rateConRules';
 import { readBatchInvoice, type Reading } from '@/lib/batchReading';
 import { autoConfirmLoadFormats, loadFacts, recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
@@ -138,6 +141,8 @@ export function BatchMonitorPanel({
   /** The AI's second look at domain mismatches, for rate cons that text recognition may have garbled. */
   /** The AI looks at the page pictures of scans the text recognition could not read. Off until chosen: it costs a little per invoice. */
   const [aiImages, setAiImages] = useState(() => localStorage.getItem('batchMonitorAiImages') !== 'off');
+  // Reading bills of lading costs a stronger model's price per invoice: it runs only when switched on, and only in the daily check.
+  const [aiBol, setAiBol] = useState(() => localStorage.getItem('batchMonitorAiBol') === 'on');
   const [imagesRead, setImagesRead] = useState(0);
   const [aiCheck, setAiCheck] = useState(() => localStorage.getItem('batchMonitorAi') !== 'off');
   const [picked, setPicked] = useState<number[]>([]);
@@ -147,6 +152,8 @@ export function BatchMonitorPanel({
   const stop = useRef(false);
   /** Page pictures the AI may still be shown in this run. */
   const imageBudget = useRef(60);
+  /** Invoices whose BOL may be read in one run. */
+  const bolBudget = useRef(30);
   /** Suspected wrong brokers the deeper look may still be made on in this run. */
   const deepBudget = useRef(40);
   /** What each broker's paid rate cons showed, kept for a run. */
@@ -195,8 +202,8 @@ export function BatchMonitorPanel({
   const busy = useRef(false);
   const lastSlot = useRef('');
   /** The latest of what a run reads, so a rule taught during a long run is used. */
-  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce, ownByAccount });
-  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, logos, randomOrder, atOnce, ownByAccount };
+  const latest = useRef({ rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, aiBol, logos, randomOrder, atOnce, ownByAccount });
+  latest.current = { rules, facts, invoiceLengths, auto, window: window_, viewDay, ocr, results, aiCheck, aiImages, aiBol, logos, randomOrder, atOnce, ownByAccount };
 
   const refresh = useCallback(async (day: string) => {
     try {
@@ -242,7 +249,9 @@ export function BatchMonitorPanel({
       /** Read scans whatever the checkbox says. */
       forceOcr?: boolean,
       /** Add the pages' wording to the rate con profile. Off when the same invoices are read again, so they are not counted twice. */
-      learnWording = true
+      learnWording = true,
+      /** Read the BOLs too (the daily check only, never a re-read). */
+      readBols = false
     ): Promise<InvoiceOutcome[]> => {
       const mine: Activity = { carrier: account.label, batchNo: batch.batch_no, total: batch.invoices.length, done: 0, phase: 'Looking up the brokers in the portal', active: {} };
       const slot = `${account.id}:${batch.batch_no}`;
@@ -285,6 +294,8 @@ export function BatchMonitorPanel({
             stop.current = true;
             throw new Error('Stopped: the documents are coming through Supabase instead of the file relay.');
           }
+          /** What was read from the RC, kept for the BOL check that follows. */
+          let rcRead: { rateCon: Pick<RateCon, 'stops' | 'load'>; pages: ReadPage[]; load: string } | null = null;
           const base = { invoiceNo: row.invoice_no, brokerName: row.customer };
           const who = { accountId: account.id, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
           /** Shows the AI the page pictures of a scan text recognition could not read; says why when it does not. */
@@ -342,6 +353,7 @@ export function BatchMonitorPanel({
               });
               const loadNo = read?.rateCon.load ?? '';
               rateLoad[index] = loadNo;
+              if (read) rcRead = { rateCon: read.rateCon, pages, load: loadNo };
               let load = loadNo ? judgeLoad(loadNo, who.brokerKey, latest.current.facts, candidateLoads(rateConPages(pages).flatMap((p) => p.lines))) : undefined;
               // The reader may have taken a BOL's or a PO's reference: look for the number the broker was billed on the documents.
               if (load?.status === 'other') {
@@ -423,6 +435,18 @@ export function BatchMonitorPanel({
               // Extra: without it the row stays as it was.
             }
           }
+          // The BOL check (daily check only, when switched on): the RC is double-checked by the AI first, then the BOL pages are read and compared.
+          if (readBols && latest.current.aiBol && rcRead && outcomes[index]?.compared && result.kind === 'doc' && bolBudget.current > 0) {
+            show((a) => (a.active[row.invoice_no] = `${row.customer} · checking the BOL against the RC`));
+            try {
+              const rcPages = rateConFirst(rateConPages(rcRead.pages)).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
+              const report = await bolCheck({ account, row, pages: rcRead.pages, rateCon: rcRead.rateCon, billedLoad: rcRead.load, rcText: rcPages });
+              if (report.status !== 'no_bol' || report.pictures.length > 0 || report.rc.length > 0) bolBudget.current -= 1;
+              outcomes[index] = { ...withBol(outcomes[index], report), bolReport: report };
+            } catch {
+              // Extra: without it the row stays as it was.
+            }
+          }
           // An invoice whose broker domain was verified shows what that broker's load numbers look like.
           const passed = outcomes[index];
           const shown = latest.current.facts && passed?.level === 'ok' && passed.kind === 'matches' ? loadShapeOf(rateLoad[index]) : null;
@@ -460,6 +484,7 @@ export function BatchMonitorPanel({
       busy.current = true;
       stop.current = false;
       imageBudget.current = 60;
+      bolBudget.current = 30;
       deepBudget.current = 40;
       paidCache.current = newHistoryCache();
       pairs.current = await loadPairRows().then(buildPairs).catch(() => new Map());
@@ -487,7 +512,7 @@ export function BatchMonitorPanel({
             batches: (account, date, skip) => fetchDayBatches(account.id, date, skip),
             // A batch checked before is read again only to be judged again: its wording was already counted.
             checkBatch: async (account, batch) => {
-              const outcomes = await checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`));
+              const outcomes = await checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`), true);
               // Now and then one invoice that passed is put up for a spot check: how the misses are found.
               const passed = outcomes.filter((o) => o.level === 'ok' && o.compared);
               if (passed.length > 0 && takeSample()) {
@@ -817,6 +842,17 @@ export function BatchMonitorPanel({
                 }}
               />
               AI reads scan pictures{imagesRead ? ` (${imagesRead} so far)` : ''}
+            </label>
+            <label className="flex items-center gap-2" title="Reads each invoice's BOL page pictures with a stronger AI model and compares them with the rate con (places, dates, numbers, weight, pieces). The AI double-checks the rate con first. Daily check only, at most 30 invoices a run, about 2 cents per invoice.">
+              <input
+                type="checkbox"
+                checked={aiBol}
+                onChange={(e) => {
+                  setAiBol(e.target.checked);
+                  localStorage.setItem('batchMonitorAiBol', e.target.checked ? 'on' : 'off');
+                }}
+              />
+              Check BOLs
             </label>
             <label className="flex items-center gap-2 text-xs text-muted" title="How many clients are checked at the same time. They mostly wait on the portal and the AI, so more at once is faster. Reading scans is still one page at a time.">
               Clients at once
@@ -1179,6 +1215,7 @@ export function BatchMonitorPanel({
                         )}
                       </div>
                     )}
+                    <BolDetails reports={b.bolReports ?? []} />
                   </div>
                 );
               })}

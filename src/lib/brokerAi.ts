@@ -137,7 +137,7 @@ export function applyIdentity(outcome: InvoiceOutcome, identity: Identity | null
   };
 }
 
-async function errorMessage(error: unknown): Promise<string | null> {
+export async function errorMessage(error: unknown): Promise<string | null> {
   const ctx = (error as { context?: Response })?.context;
   if (!ctx || typeof ctx.clone !== 'function') return null;
   try {

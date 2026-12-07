@@ -7,6 +7,7 @@ import type { BrokerCheck } from '@/lib/brokerKnowledge';
 import type { LoadJudgement } from '@/lib/loadNumbers';
 import { nameWords } from '@/lib/brokerAi';
 import { isCheckableBatch } from '@/lib/batchStatus';
+import type { BolReport } from '@/lib/bolCheck';
 
 export const MONITOR_ZONE = 'Europe/Skopje';
 export const SLOT_MINUTES = 30;
@@ -79,7 +80,7 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 export type Level = 'ok' | 'warning' | 'error';
 
 /** What is wrong, in a word, for the list. */
-export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain' | 'known_mixup' | 'shared_domain';
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain' | 'known_mixup' | 'shared_domain' | 'bol_mismatch';
 
 export interface InvoiceOutcome {
   invoiceNo: string;
@@ -114,6 +115,8 @@ export interface InvoiceOutcome {
   aiChecked?: boolean;
   /** What the AI based its verdict on, as quoted from the rate con. */
   aiNote?: string;
+  /** The BOL check of this invoice (when it was asked for): what was read, and how the BOL compares with the RC. */
+  bolReport?: BolReport;
 }
 
 /** What the documents allowed: a real check, or a reason there was none. */
@@ -214,6 +217,8 @@ export interface BatchResult {
   checkAmount: number;
   /** Everything that is not all right, errors first. */
   problems: InvoiceOutcome[];
+  /** The BOL check of every invoice it was asked for, whatever its result. */
+  bolReports?: BolReport[];
   checkedAt?: string;
 }
 
@@ -339,10 +344,12 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
           invoices: batch.invoices.length,
           compared: outcomes.filter((o) => o.compared).length,
           checkAmount: batch.check_amount,
+          bolReports: outcomes.flatMap((o) => (o.bolReport ? [o.bolReport] : [])),
           problems: outcomes
             .filter((o) => o.level !== 'ok')
             .sort((a, b) => worst(a) - worst(b))
-            .slice(0, MOST_PROBLEMS),
+            .slice(0, MOST_PROBLEMS)
+            .map(({ bolReport: _kept, ...o }) => o),
         };
         await steps.save(result);
         options.checked.add(batchKey(account.id, batch.batch_no));

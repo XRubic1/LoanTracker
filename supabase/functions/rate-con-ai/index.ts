@@ -55,6 +55,32 @@ const INVENTORY = `You read a trucking rate confirmation (rate con). The text ma
 List EVERY email address written anywhere on the document, each with the exact words you took it from ("quote": character for character, one line). Do not skip any, and do not invent any.
 Answer as {"emails":[{"email":"...","quote":"..."}]}.`;
 
+const BOL = `You read the pages of a trucking invoice packet that are attached as pictures. Some are bills of lading (BOL), delivery receipts or proof-of-delivery papers; others may be something else (a rate confirmation, a lumper receipt, a scale ticket). They may be scans, crooked, faint or handwritten: read them carefully, including handwriting and stamps. Return JSON only.
+For EACH picture, in the order given, say what it is and read it. Never guess: when a value is not on the page, or you cannot read it, use null. Do not copy values from the rate confirmation text into the BOL.
+Fields of a BOL, as written on the BOL itself:
+- shipper: where the freight was picked up (the "ship from" / shipper box): {"name":"...","city":"...","state":"TX"} (two-letter state).
+- consignee: where it was delivered (the "ship to" / consignee box), same shape.
+- shipDate and deliveryDate: dates as YYYY-MM-DD. shipDate is the pickup / ship / date shipped; deliveryDate is the date received or delivered, usually beside the receiver's signature or stamp.
+- references: every number that identifies the load or the order on the page (BOL number, PO, order, load, pro, shipment, pickup and delivery numbers), as strings. Never include the seal number, phone numbers, dollar amounts or MC / DOT numbers.
+- weight: total weight in pounds as a number. pieces: total pieces / pallets / cartons as a number. commodity: a few words for the goods.
+- shipperSigned and receiverSigned: true when there is a signature, stamp or initials in that place, false when that place is blank, null when the page does not have it.
+- legible: false when the page is too poor to read the places or dates.
+Answer as {"pictures":[{"isBol":true|false,"kind":"bol|pod|rate_con|other","shipper":{...},"consignee":{...},"shipDate":null,"deliveryDate":null,"references":[],"weight":null,"pieces":null,"commodity":null,"shipperSigned":null,"receiverSigned":null,"legible":true}]}.
+Give one entry in "pictures" for every picture, even one that is not a BOL (then only isBol and kind).`;
+
+const RC_FACTS = `You read a trucking rate confirmation (rate con) and double-check what a program already read from it. The text may come from text recognition on a scan, so letters can be misread. Return JSON only.
+You are given "Already read": what the program found (it may be wrong or incomplete). Read the rate con yourself. For every item give what the document says and the exact words you took it from ("quote": copy it character for character from the text, one line). Correct the program where the document says otherwise, and fill in what it missed. If an item is not on the document leave it out: never guess.
+Items:
+- pickups: every place freight is picked up (shipper / origin / pickup stop), each {"place":"City, ST","date":"YYYY-MM-DD" or null,"quote":"..."}. The date is the pickup appointment date.
+- deliveries: every place freight is delivered (consignee / destination / delivery stop), same shape. Date is the delivery appointment date.
+- load: the broker's load / order / reference number, {"value":"...","quote":"..."}.
+- references: other numbers written beside the stops (PO, pickup #, delivery #, BOL #), [{"value":"...","quote":"..."}].
+- weight: total weight in pounds as a number, {"value":42000,"quote":"..."}. pieces: total pieces / pallets / cartons, same shape. commodity: the goods in a few words, {"value":"...","quote":"..."}.
+Never use the broker's, the carrier's or a billing address as a stop. Pickups and deliveries are different places.
+Answer as {"pickups":[...],"deliveries":[...],"load":{...},"references":[...],"weight":{...},"pieces":{...},"commodity":{...}}.`;
+
+const BOL_MODES = ['bol', 'rc_facts'];
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -67,11 +93,30 @@ Deno.serve(async (req) => {
     const domains = body.mode === 'domain';
     const identify = body.mode === 'identify';
     const inventory = body.mode === 'inventory';
-    const allowed: readonly string[] = domains || identify || inventory ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
+    const bol = body.mode === 'bol';
+    const allowed: readonly string[] = bol || body.mode === 'rc_facts' ? ['bol'] : domains || identify || inventory ? ['broker'] : verifying ? ['broker', 'carrier', 'load', 'amount'] : FIELDS;
     const want = (Array.isArray(body.want) ? body.want.map(String) : []).filter((f) => allowed.includes(f));
     const images = (Array.isArray((body as { images?: unknown }).images) ? ((body as { images: unknown[] }).images) : [])
-      .filter((i): i is string => typeof i === 'string' && i.length > 100 && i.length < 1_500_000)
-      .slice(0, 3);
+      .filter((i): i is string => typeof i === 'string' && i.length > 100 && i.length < (bol ? 3_000_000 : 1_500_000))
+      .slice(0, bol ? 4 : 3);
+    if (BOL_MODES.includes(String(body.mode))) {
+      let answer;
+      if (bol) {
+        if (images.length === 0) return json({ error: 'No page pictures to read.' }, 400);
+        answer = await ask(BOL, `${images.length} picture${images.length === 1 ? '' : 's'} attached, in order.`, 3000, images, true);
+      } else {
+        if (pages.length === 0) return json({ error: 'Nothing to read.' }, 400);
+        const rcText = pages.map((p, i) => `--- rate confirmation page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
+        answer = await ask(RC_FACTS, `Already read: ${JSON.stringify(body.billed ?? {}).slice(0, 3000)}\n\n${rcText}`, 2000, [], true);
+      }
+      const raw = answer.text;
+      try {
+        const fields = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+        return json({ fields, usage: { model: answer.model, input: answer.input, output: answer.output } });
+      } catch {
+        return json({ error: 'The AI answer could not be read.' }, 502);
+      }
+    }
     if ((pages.length === 0 && !(identify && images.length > 0)) || want.length === 0) return json({ error: 'Nothing to read.' }, 400);
     const text = pages.map((p, i) => `--- page ${i + 1} ---\n${p}`).join('\n').slice(0, MAX_CHARS);
     const carrier = identify && typeof body.billed?.carrier === 'string' && body.billed.carrier ? `The carrier is ${body.billed.carrier}: it is never the broker.
