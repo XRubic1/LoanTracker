@@ -79,7 +79,7 @@ export function nextRun(at: Date, window: CheckWindow = DEFAULT_WINDOW): Date | 
 export type Level = 'ok' | 'warning' | 'error';
 
 /** What is wrong, in a word, for the list. */
-export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain' | 'known_mixup';
+export type OutcomeKind = 'matches' | 'wrong_broker' | 'lookalike' | 'not_on_rc' | 'not_set_up' | 'scan' | 'no_rate_con' | 'failed' | 'misread' | 'wrong_load' | 'other_company' | 'new_domain' | 'known_mixup' | 'shared_domain';
 
 export interface InvoiceOutcome {
   invoiceNo: string;

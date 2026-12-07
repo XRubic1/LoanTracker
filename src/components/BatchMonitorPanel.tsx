@@ -36,7 +36,7 @@ import { BATCH_MONITOR_CLEAR_SQL_FILE, BATCH_MONITOR_SQL_FILE, claimSlot, clearR
 import { checkBroker, sightingsFrom, type BrokerFact, type Sighting } from '@/lib/brokerKnowledge';
 import { searchPortalInvoices } from '@/lib/portalUpload';
 import { candidateLoads, findLoadOnPages, judgeLoad, loadApprovals, loadShapes } from '@/lib/loadNumbers';
-import { deepCheck, newHistoryCache, setupLook } from '@/lib/deepCheckRun';
+import { deepCheck, newHistoryCache, setupLook, sharedDomainLook } from '@/lib/deepCheckRun';
 import { basicAudit } from '@/lib/deepCheck';
 import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
@@ -412,6 +412,15 @@ export function BatchMonitorPanel({
                   // The deeper look is extra: without it the first verdict stands.
                 }
               }
+            }
+          }
+          // The domain matched, but another broker uses it too (RXO Freight Forwarding and RXO Capacity Solutions): has this client ever billed the broker on the invoice?
+          if (outcomes[index]?.level === 'ok' && outcomes[index].kind === 'matches' && result.kind === 'doc') {
+            show((a) => (a.active[row.invoice_no] = `${row.customer} · checking brokers that share the domain`));
+            try {
+              outcomes[index] = await sharedDomainLook({ account, row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount }, outcome: outcomes[index], pages: markInvoicePages(result.pages, latest.current.invoiceLengths[carrierKey(account.label)] ?? 1), facts: latest.current.facts, accounts: accounts.map((a) => ({ id: a.id, label: a.label })), history: paidCache.current });
+            } catch {
+              // Extra: without it the row stays as it was.
             }
           }
           // An invoice whose broker domain was verified shows what that broker's load numbers look like.

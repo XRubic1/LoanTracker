@@ -18,7 +18,7 @@ import { markInvoicePages } from '@/lib/invoiceLength';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
 import { brokerLedger } from '@/lib/brokerLedgerDb';
 import { searchPortalInvoices, type PortalInvoice } from '@/lib/portalUpload';
-import { valuePages } from '@/lib/rateCon';
+import { companyMentioned, sameCompany, valuePages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
 import { drawLogoPages, readInvoiceFiles } from '@/lib/readInvoiceDocs';
 
@@ -359,4 +359,63 @@ export async function setupLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outc
   }
   steps.push({ title: '3. Suggested domain', status: 'skipped', detail: candidates.length > 1 ? `Several domains qualify (${candidates.map((c) => c[0]).join(', ')}): a person picks.` : 'No domain is both usual on the paid rate cons and on this one with the broker’s name in it.' });
   return { ...outcome, audit: steps };
+}
+
+/**
+ * Brokers that share an email domain with the billed one: other brokers' domain facts (confirmed, or seen on their own
+ * invoices and not rejected) for a domain on this rate con, other than the billed broker's own company.
+ */
+export function sharedDomainBrokers(billed: string, found: string[], facts: BrokerFact[]): { key: string; name: string; domains: string[] }[] {
+  const mine = brokerKey(billed);
+  const out = new Map<string, { key: string; name: string; domains: string[] }>();
+  for (const f of facts) {
+    if (f.kind !== 'domain' || (f.status !== 'confirmed' && f.status !== 'candidate') || !found.includes(f.value)) continue;
+    if (f.brokerKey === mine || sameCompany(f.brokerName, billed) || sameCompany(billed, f.brokerName)) continue;
+    const have = out.get(f.brokerKey) ?? { key: f.brokerKey, name: f.brokerName, domains: [] };
+    if (!have.domains.includes(f.value)) have.domains.push(f.value);
+    out.set(f.brokerKey, have);
+  }
+  return [...out.values()].slice(0, 3);
+}
+
+const times = (n: number) => `${n} invoice${n === 1 ? '' : 's'}`;
+
+/**
+ * An invoice whose rate con domain matched, but the domain is shared with another broker (RXO Freight Forwarding and
+ * RXO Capacity Solutions both use rxo.com). When this client has never billed the broker on the invoice, it may have
+ * been billed to the wrong sibling: say so, with the client's history with each, and ask for a double check.
+ */
+export async function sharedDomainLook(ctx: Pick<DeepContext, 'account' | 'row' | 'outcome' | 'pages' | 'facts' | 'accounts' | 'history'>): Promise<InvoiceOutcome> {
+  const { row, outcome } = ctx;
+  const found = outcome.found ?? [];
+  const siblings = sharedDomainBrokers(row.customer, found, ctx.facts);
+  if (siblings.length === 0) return outcome;
+  const billed = row.customer.trim();
+  const mine = await gatherPaid(ctx);
+  const total = mine.counts.paid + mine.counts.open + mine.counts.older;
+  // The client has billed this broker before: the shared domain is nothing to worry about.
+  if (total > 0) return outcome;
+  const lines: string[] = [];
+  const rcPages = valuePages(ctx.pages);
+  for (const s of siblings) {
+    const sibling = await gatherPaid({ ...ctx, row: { ...ctx.row, customer: s.name } }).catch(() => null);
+    const n = sibling ? sibling.counts.paid + sibling.counts.open + sibling.counts.older : null;
+    const named = companyMentioned(s.name, rcPages, []);
+    lines.push(`${s.name} (${s.domains.join(', ')}): ${n == null ? 'this client’s history could not be looked up' : `${times(n)} with this client in the last year`}${named ? '; its name is on the rate con' : ''}`);
+  }
+  const names = siblings.map((s) => s.name).join(' / ');
+  const message = `${found.filter((d) => siblings.some((s) => s.domains.includes(d))).join(', ')} is shared with ${names}. This client has no other invoice to ${billed} in the last year, so it may never have worked with this broker. Please double check that the right broker was billed. ${lines.join('. ')}.`;
+  return {
+    ...outcome,
+    level: 'warning',
+    kind: 'shared_domain',
+    label: 'Same domain, other broker?',
+    message,
+    compared: true,
+    audit: [
+      ...(outcome.audit ?? []),
+      { title: 'Domain shared with another broker', status: 'fail', detail: `${message}` },
+      { title: `This client’s history with ${billed}`, status: 'fail', detail: relationship(mine.counts, billed).detail },
+    ],
+  };
 }
