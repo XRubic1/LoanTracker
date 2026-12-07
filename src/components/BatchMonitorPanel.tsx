@@ -42,7 +42,7 @@ import type { BrokerLogo } from '@/lib/logoMatch';
 import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityFromImage } from '@/lib/brokerAi';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
-import { rateConPages } from '@/lib/rateCon';
+import { rateConFirst, rateConPages } from '@/lib/rateCon';
 import { brokerKey } from '@/lib/rateConRules';
 import { readBatchInvoice, type Reading } from '@/lib/batchReading';
 import { autoConfirmLoadFormats, loadFacts, recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
@@ -367,7 +367,7 @@ export function BatchMonitorPanel({
               if (latest.current.aiCheck && unsettled) {
                 show((a) => (a.active[row.invoice_no] = `${row.customer} · AI reads who the broker is`));
                 try {
-                  const text = rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
+                  const text = rateConFirst(rateConPages(pages)).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | '));
                   const { fields } = await askIdentify(text, account.label);
                   outcomes[index] = applyIdentity(outcomes[index], checkIdentity(fields, text.join(' '), latest.current.ownByAccount.get(account.id)), outcomes[index].expected ?? [], account.label, latest.current.facts, who.brokerKey);
                   // The right company on a domain the system lacks, and a load number in this broker's own distinctive format: settled.
@@ -398,7 +398,7 @@ export function BatchMonitorPanel({
                     row: { invoice_key: row.invoice_key, invoice_no: row.invoice_no, customer: row.customer, amount: row.amount },
                     outcome: outcomes[index],
                     pages,
-                    rateConText: rateConPages(pages).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | ')),
+                    rateConText: rateConFirst(rateConPages(pages)).filter((p) => hasBody(p.lines)).map((p) => p.lines.join(' | ')),
                     system: outcomes[index].expected ?? [],
                     loadNo: read?.rateCon.load ?? '',
                     logos: latest.current.logos,
@@ -839,7 +839,7 @@ export function BatchMonitorPanel({
             {last ? <span> · last run {last}</span> : null}
           </p>
           <p className="text-xs text-muted">
-            Checks each carrier&rsquo;s PROCESSED batches: the rate con&rsquo;s email domain against the broker&rsquo;s domain in the system. Everything
+            Checks each carrier&rsquo;s PROCESSED batches, and batches still Ready to purchase, Approval required, In-use or Verification required when their amount is above 0: the rate con&rsquo;s email domain against the broker&rsquo;s domain in the system. Everything
             else the reader finds is kept for learning and not shown. It runs only while this page is open; if several people have it open, one
             of them runs each 30 minutes.
           </p>

@@ -1,11 +1,12 @@
 /**
  * The daily check of purchased batches: when it runs (every 30 minutes inside a window in Macedonia time),
- * which batches it looks at (the day's PROCESSED ones, once each), and how a batch is judged from what the
+ * which batches it looks at (the day's PROCESSED ones, and ones still on their way that have an amount, once each), and how a batch is judged from what the
  * rate confirmations' email domains say about their brokers.
  */
 import type { BrokerCheck } from '@/lib/brokerKnowledge';
 import type { LoadJudgement } from '@/lib/loadNumbers';
 import { nameWords } from '@/lib/brokerAi';
+import { isCheckableBatch } from '@/lib/batchStatus';
 
 export const MONITOR_ZONE = 'Europe/Skopje';
 export const SLOT_MINUTES = 30;
@@ -315,7 +316,7 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
     }
     for (const batch of batches) {
       if (options.stopped()) break;
-      if (batch.status.trim().toUpperCase() !== 'PROCESSED') {
+      if (!isCheckableBatch(batch)) {
         summary.waiting += 1;
         options.onWaiting?.(account, batch);
         continue;

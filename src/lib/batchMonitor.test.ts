@@ -145,6 +145,25 @@ const accounts = [
 const base = { recheck: false, stopped: () => false };
 
 describe('running a day', () => {
+  it('also reads batches still on their way, but only with an amount above zero', async () => {
+    const withAmount = (no: number, status: string, amount: number): DayBatch => ({ ...batch(no, status), check_amount: amount });
+    const { steps, saved } = fake({
+      1: [
+        withAmount(10, 'Ready to purchase', 500),
+        withAmount(11, 'APPROVAL REQUIRED', 500),
+        withAmount(12, 'IN-USE', 500),
+        withAmount(13, 'Verification required', 500),
+        withAmount(14, 'Ready to purchase', 0),
+        withAmount(15, 'Verification required', 0),
+        withAmount(16, 'Pending', 500),
+      ],
+    });
+    const waiting: number[] = [];
+    await runDay([accounts[0]], '2026-12-10', steps, { ...base, checked: new Set(), onWaiting: (_a, b) => waiting.push(b.batch_no) });
+    expect(saved.map((r) => r.batchNo)).toEqual([10, 11, 12, 13]);
+    expect(waiting).toEqual([14, 15, 16]);
+  });
+
   it('checks only processed batches of every carrier and says which are waiting', async () => {
     const { steps, saved } = fake({ 1: [batch(10, 'PROCESSED'), batch(11, 'Pending')], 2: [batch(20, 'processed')], 3: [] });
     const waiting: number[] = [];

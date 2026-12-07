@@ -8,6 +8,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
 import { createRelayLink, seal, unseal } from '../../../src/lib/fileRelay.ts';
+import { isCheckableBatch } from '../../../src/lib/batchStatus.ts';
 import { MERGED_NOTE } from '../../../src/lib/portalDocuments.ts';
 import {
   createUploadTicket,
@@ -804,7 +805,7 @@ Deno.serve(async (req) => {
         }
       }
 
-      // The day's purchased batches. Only a PROCESSED batch's invoices are listed: the others are not bought yet.
+      // The day's purchased batches. Invoices are listed for PROCESSED batches and for ones still on their way that have an amount (see batchStatus.ts).
       if (action === 'day_batches') {
         const day = String(body.date ?? '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: 'Choose a date.' }, 400);
@@ -813,8 +814,8 @@ Deno.serve(async (req) => {
         const skip = new Set(Array.isArray(body.skip) ? (body.skip as unknown[]).map(Number) : []);
         const out = [];
         for (const b of batches) {
-          const processed = b.status.toUpperCase() === 'PROCESSED';
-          const invoices = processed && !skip.has(b.batchNo) ? await listBatchInvoices(session, b.transKey) : [];
+          const readable = isCheckableBatch({ status: b.status, check_amount: b.checkAmount });
+          const invoices = readable && !skip.has(b.batchNo) ? await listBatchInvoices(session, b.transKey) : [];
           out.push({
             trans_key: b.transKey,
             batch_no: b.batchNo,

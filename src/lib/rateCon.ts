@@ -106,6 +106,28 @@ export const isDeliveryPaper = (lines: string[]): boolean => {
 };
 
 /**
+ * A quick scan of one page: is it a rate confirmation (RC) or a bill of lading (BOL)? Headings, the file name
+ * and the wording each add to a score. Only a clear winner is named; a page that could be either is null, so a
+ * rate confirmation that merely tells the driver to bring the BOL is never taken for one.
+ */
+const BOL_HEADING = /bill\s+of\s+lading|straight\s+bill|\bB\/L\b|\bBOL\b/i;
+const BOL_FILE = /(^|[^a-z])(bol|b[._-]?o[._-]?l|bill[\s_-]*of[\s_-]*lading|pod)([^a-z]|$)/i;
+const BOL_WORDS = [/\bconsignee\b/i, /\bshipper\b/i, /\bnmfc\b|\bhazmat\b|\bhm\b/i, /no\.?\s*of\s*(pieces|pkgs|units|handling)|\bpallets?\b.*\bweight\b/i, /freight\s+charges?\s*(prepaid|collect)|\bprepaid\b|\bcollect\b/i, /carrier\s*signature|driver\s*signature|received\s+by/i];
+const RC_WORDS = [/total\s+(carrier\s+)?(rate|pay|cost)|agreed\s+(rate|amount)|carrier\s+pay|line\s*haul|flat\s+rate/i, /\bdispatch\b/i, /\bbroker\b.*\bcarrier\b|\bcarrier\b.*\bbroker\b/is, /\bMC\s*(#|no\.?)?\s*:?\s*\d{4,}/i, /pick\s*-?\s*up.*deliver/is, /rate\s*(con|confirmation)/i];
+export function scanKind(page: PdfPage): 'RC' | 'BOL' | null {
+  const text = page.lines.join('\n');
+  if (text.trim() === '') return null;
+  const head = page.lines.slice(0, 8).join(' ');
+  let rc = (TITLE.test(page.lines.slice(0, 6).join(' ')) ? 3 : 0) + (NAMED.test(page.file) ? 3 : 0);
+  rc += RC_WORDS.filter((m) => m.test(text)).length;
+  let bol = (BOL_HEADING.test(head) ? 3 : 0) + (BOL_FILE.test(page.file) ? 3 : 0);
+  bol += PAPER_MARKS.filter((m) => m.test(text)).length + BOL_WORDS.filter((m) => m.test(text)).length;
+  if (bol >= 3 && bol > rc) return 'BOL';
+  if (rc >= 3 && rc > bol) return 'RC';
+  return null;
+}
+
+/**
  * The pages in reading order, each with its document and place in it. The portal often splits one document
  * into a file per page ("name_1.pdf", "name_2.pdf"), so those are read as one document again.
  */
@@ -126,6 +148,9 @@ export function inReadingOrder(pages: PdfPage[]): { page: PdfPage; document: str
   });
 }
 
+/** The pages with any bill of lading moved to the end, for reading in the order that matters (the rate confirmation first). */
+export const rateConFirst = (pages: PdfPage[]): PdfPage[] => [...pages.filter((p) => scanKind(p) !== 'BOL'), ...pages.filter((p) => scanKind(p) === 'BOL')];
+
 /**
  * The rate confirmation: every page with text after the invoice. The first page of an invoice's documents is
  * always the invoice itself; a carrier with a longer invoice has its further pages flagged.
@@ -145,7 +170,7 @@ export function rateConPages(pages: PdfPage[]): PdfPage[] {
 function valueGroups(pages: PdfPage[]): [titled: PdfPage[], plain: PdfPage[], other: PdfPage[]] {
   const all = rateConPages(pages);
   const titled = new Set(titledPages(pages));
-  const other = (p: PdfPage) => isInvoiceCopy(p) || isDeliveryPaper(p.lines);
+  const other = (p: PdfPage) => isInvoiceCopy(p) || isDeliveryPaper(p.lines) || scanKind(p) === 'BOL';
   return [
     all.filter((p) => titled.has(p)),
     all.filter((p) => !titled.has(p) && !other(p)),
@@ -158,7 +183,9 @@ const valueAnswers = new WeakMap<PdfPage[], PdfPage[]>();
 export const valuePages = (pages: PdfPage[]): PdfPage[] => {
   let known = valueAnswers.get(pages);
   if (!known) {
-    known = valueGroups(pages).flat();
+    // A bill of lading is left out whenever anything else was found: its emails and figures are not the broker's.
+    const flat = valueGroups(pages).flat();
+    known = flat.some((p) => scanKind(p) !== 'BOL') ? flat.filter((p) => scanKind(p) !== 'BOL') : flat;
     valueAnswers.set(pages, known);
   }
   return known;
@@ -170,7 +197,7 @@ function titledPages(pages: PdfPage[]): PdfPage[] {
   let following: { document: string; position: number; left: number } | null = null;
   for (const { page, document, position } of inReadingOrder(pages)) {
     const text = page.lines.join('\n');
-    const usable = text.trim() !== '' && !isInvoiceCopy(page) && !isDeliveryPaper(page.lines);
+    const usable = text.trim() !== '' && !isInvoiceCopy(page) && !isDeliveryPaper(page.lines) && scanKind(page) !== 'BOL';
     // A page headed as a rate confirmation, or from a file named as one, counts even when its figures come
     // on a later page.
     const headed = TITLE.test(page.lines.slice(0, 6).join(' ')) || NAMED.test(page.file);
@@ -519,7 +546,8 @@ export function extractRateCon(pages: PdfPage[], carrierName: string): RateCon |
     broker: findBroker(read[0], carrier ?? carrierName),
     // Delivery papers list addresses of their own, so they give stops only when nothing else is there.
     stops: findStops(rateConOnly.length ? rateConOnly : read, carrier ?? carrierName, rateConOnly.length > 0),
-    domains: findDomains(read, carrierName),
+    // A bill of lading carries the shipper's and receiver's emails, not the broker's.
+    domains: findDomains(read.some((p) => scanKind(p) !== 'BOL') ? read.filter((p) => scanKind(p) !== 'BOL') : read, carrierName),
   };
 }
 

@@ -304,3 +304,25 @@ describe('isRateConComplete', () => {
     expect(isRateConComplete([invoice, page(2, '')])).toBe(false);
   });
 });
+
+describe('telling a bill of lading from a rate confirmation', () => {
+  const bol = page(2, ['BILL OF LADING', 'Shipper: Acme Foods', 'Consignee: Store 12', 'Seal number 4455', 'No. of pieces 20  Weight 12000', 'Freight charges prepaid', 'Contact: dock@acmefoods.com'].join('\n'), 'BOL.pdf');
+  const rc = page(3, ['Carrier Rate Confirmation', 'Broker: Fast Freight Brokers', 'Carrier: Blue Road Transport LLC MC# 123456', 'Total rate $1,500.00', 'Pickup: Dallas TX', 'Delivery: Miami FL', 'Contact: dispatch@fastfreightbrokers.com'].join('\n'), 'RC.pdf');
+  it('names each page by its wording', async () => {
+    const { scanKind } = await import('@/lib/rateCon');
+    expect(scanKind(bol)).toBe('BOL');
+    expect(scanKind(rc)).toBe('RC');
+  });
+  it('does not take a rate confirmation that mentions the BOL for one', async () => {
+    const { scanKind } = await import('@/lib/rateCon');
+    const mention = page(3, ['Rate Confirmation', 'Total rate $900.00', 'Driver must bring the BOL signed to the receiver', 'Broker and carrier agree to the terms'].join('\n'), 'LoadConfirmation.pdf');
+    expect(scanKind(mention)).toBe('RC');
+  });
+  it('reads the rate confirmation first when the BOL comes before it', () => {
+    const pages = valuePages([invoice, bol, rc]);
+    expect(pages).toEqual([rc]);
+    const read1 = extractRateCon([invoice, bol, rc], 'Blue Road Transport LLC')!;
+    expect(read1.domains.map((d) => d.domain)).toEqual(['fastfreightbrokers.com']);
+    expect(read1.amount).toBe(1500);
+  });
+});
