@@ -2,6 +2,7 @@
 import { getSupabase } from '@/lib/supabase';
 import type { BatchResult, InvoiceOutcome, Level } from '@/lib/batchMonitor';
 import type { BolReport } from '@/lib/bolCheck';
+import type { InvoiceFacts } from '@/lib/invoiceChecklist';
 
 export const BATCH_MONITOR_SQL_FILE = '20261205100000_batch_monitor.sql';
 
@@ -31,6 +32,7 @@ interface ResultRow {
   check_amount: number;
   problems: InvoiceOutcome[];
   bol_reports?: BolReport[];
+  invoice_checks?: InvoiceFacts[];
   checked_at: string;
 }
 
@@ -38,8 +40,10 @@ interface ResultRow {
 export async function loadResults(day: string): Promise<BatchResult[]> {
   const read = (columns: string) => client().from('batch_monitor_results').select(columns).eq('day', day).order('account_label').order('batch_no').limit(1000);
   const base = 'account_id, batch_no, day, trans_key, account_label, status, invoices, compared, check_amount, problems, checked_at';
-  let { data, error } = await read(`${base}, bol_reports`);
-  // The BOL column is added by 20261207100000_batch_monitor_bol.sql: until it is run, results load without BOL details.
+  let { data, error } = await read(`${base}, bol_reports, invoice_checks`);
+  // The BOL column is added by 20261207100000_batch_monitor_bol.sql and the checklist column by 20261208100000_batch_monitor_checks.sql:
+  // until they are run, results load without those details.
+  if (error && /invoice_checks/i.test(error.message)) ({ data, error } = await read(`${base}, bol_reports`));
   if (error && /bol_reports/i.test(error.message)) ({ data, error } = await read(base));
   if (error) throw explain(error);
   return ((data ?? []) as unknown as ResultRow[]).map((r) => ({
@@ -54,6 +58,7 @@ export async function loadResults(day: string): Promise<BatchResult[]> {
     checkAmount: Number(r.check_amount),
     problems: Array.isArray(r.problems) ? r.problems : [],
     bolReports: Array.isArray(r.bol_reports) ? r.bol_reports : [],
+    checks: Array.isArray(r.invoice_checks) ? r.invoice_checks : [],
     checkedAt: r.checked_at,
   }));
 }
@@ -73,8 +78,9 @@ export async function saveResult(result: BatchResult): Promise<void> {
     problems: result.problems,
   };
   const save = (values: object) => client().from('batch_monitor_results').upsert(values, { onConflict: 'account_id,batch_no' });
-  let { error } = await save({ ...row, bol_reports: result.bolReports ?? [] });
-  // Without the BOL column (its SQL not run yet) the result is still saved, only without the BOL details.
+  let { error } = await save({ ...row, bol_reports: result.bolReports ?? [], invoice_checks: result.checks ?? [] });
+  // Without the newer columns (their SQL not run yet) the result is still saved, only without those details.
+  if (error && /invoice_checks/i.test(error.message)) ({ error } = await save({ ...row, bol_reports: result.bolReports ?? [] }));
   if (error && /bol_reports/i.test(error.message)) ({ error } = await save(row));
   if (error) throw explain(error);
 }

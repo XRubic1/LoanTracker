@@ -865,7 +865,7 @@ export function BatchesPage() {
       {/* Always mounted, so the automatic check runs whenever this page is open, whichever tab is showing. */}
       <div hidden={tab !== 'daily'}>
         {accounts?.length ? (
-          <BatchMonitorPanel accounts={accounts} rules={rules} facts={facts} invoiceLengths={invoiceLengths} logos={logos} visible={tab === 'daily'} />
+          <BatchMonitorPanel accounts={accounts} rules={rules} facts={facts} invoiceLengths={invoiceLengths} logos={logos} visible={tab === 'daily'} onFactsChanged={() => void refreshFacts()} />
         ) : tab === 'daily' ? (
           <p className="panel-surface px-4 py-6 text-center text-sm text-muted">
             {accounts ? 'No client has a portal login yet. Set one up on the Clients tab.' : 'Loading the clients…'}

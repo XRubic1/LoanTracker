@@ -544,6 +544,8 @@ export interface PortalBatchInvoice {
   invoiceNo: string;
   customer: string;
   amount: number;
+  /** The load / PO number the system has on the invoice, when the batch listing carries it (empty when it does not). */
+  po: string;
 }
 
 async function scheduleRows(session: PortalSession, from: string, to: string): Promise<Record<string, unknown>[]> {
@@ -657,6 +659,8 @@ export async function listBatchInvoices(session: PortalSession, transKey: number
     invoiceNo: String(row.InvNo ?? '').trim(),
     customer: String(row.Name ?? '').trim(),
     amount: Number(row.Amt ?? 0),
+    // The listing's own name for the PO is not documented: take the first of the names the portal uses elsewhere.
+    po: String(row.PoId ?? row.PoNo ?? row.PONo ?? row.PoNumber ?? row.PO ?? row.PoNum ?? '').trim(),
   }));
 }
 

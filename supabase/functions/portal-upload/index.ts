@@ -827,7 +827,7 @@ Deno.serve(async (req) => {
             check_amount: b.checkAmount,
             status: b.status,
             invoice_count: b.invoiceCount,
-            invoices: invoices.map((i) => ({ invoice_key: i.invoiceKey, invoice_no: i.invoiceNo, customer: i.customer, amount: i.amount })),
+            invoices: invoices.map((i) => ({ invoice_key: i.invoiceKey, invoice_no: i.invoiceNo, customer: i.customer, amount: i.amount, po: i.po })),
           });
         }
         return json({ batches: out });

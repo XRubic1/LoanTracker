@@ -55,7 +55,7 @@ function Picture({ n, p }: { n: number; p: BolPicture }) {
   );
 }
 
-function Report({ r }: { r: BolReport }) {
+export function Report({ r }: { r: BolReport }) {
   return (
     <div className="space-y-2 border-t border-border bg-surface/50 px-6 py-2 text-[11px] leading-5">
       {r.note && <p className="text-yellow">{r.note}</p>}

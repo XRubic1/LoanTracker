@@ -45,7 +45,8 @@ import { applyIdentity, askIdentify, askIdentifyImages, checkIdentity, identityF
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
 import { fetchDayBatches, type PortalAccount } from '@/lib/portalUpload';
 import { rateConFirst, rateConPages, type RateCon } from '@/lib/rateCon';
-import { BolDetails } from '@/components/BolDetails';
+import { InvoiceChecks } from '@/components/InvoiceChecks';
+import type { InvoiceFacts } from '@/lib/invoiceChecklist';
 import { brokerKey } from '@/lib/rateConRules';
 import { readBatchInvoice, type Reading } from '@/lib/batchReading';
 import { autoConfirmLoadFormats, loadFacts, recordSightings, reviewFact } from '@/lib/brokerKnowledgeDb';
@@ -110,7 +111,10 @@ export function BatchMonitorPanel({
   logos = [],
   visible,
   preview,
+  onFactsChanged,
 }: {
+  /** Called after a domain was approved here, so the page reloads what has been learned. */
+  onFactsChanged?: () => void;
   /** The brokers' saved logos, for the deeper look. */
   logos?: BrokerLogo[];
   /** The Daily check tab is the one showing. */
@@ -176,6 +180,15 @@ export function BatchMonitorPanel({
   }, [accounts]);
   /** What people's clicks taught: pairs settled as fine, and pairs known to be mix-ups. Loaded when a run starts. */
   const pairs = useRef<Pairs>(new Map());
+  /** Changes when the decisions behind the pairs were read again, so the checklists redraw. */
+  const [pairsTick, setPairsTick] = useState(0);
+  const reloadPairs = useCallback(async () => {
+    pairs.current = await loadPairRows().then(buildPairs).catch(() => pairs.current);
+    setPairsTick((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    void reloadPairs();
+  }, [reloadPairs]);
   /** What is being read right now, so the screen can say which batch, which invoice and which step. */
   interface Activity {
     carrier: string;
@@ -272,6 +285,8 @@ export function BatchMonitorPanel({
       });
       show((a) => (a.phase = 'Reading the invoices'));
       const outcomes: InvoiceOutcome[] = new Array(batch.invoices.length);
+      /** Whether the batch listing carries the system's load number: when it does not, it is looked up per invoice. */
+      const listingHasPo = batch.invoices.some((i) => Boolean(i.po?.trim()));
       /** The load number each rate con showed, by invoice. */
       const rateLoad: string[] = [];
       /** What each invoice's reading taught, kept until the batch is done. Not shown anywhere. */
@@ -296,6 +311,9 @@ export function BatchMonitorPanel({
           }
           /** What was read from the RC, kept for the BOL check that follows. */
           let rcRead: { rateCon: Pick<RateCon, 'stops' | 'load'>; pages: ReadPage[]; load: string } | null = null;
+          /** For the invoice's checklist: how the documents were read, and the pages when they were. */
+          let rcState: InvoiceFacts['rc']['state'] = 'failed';
+          let docPages: ReadPage[] | null = null;
           const base = { invoiceNo: row.invoice_no, brokerName: row.customer };
           const who = { accountId: account.id, invoiceKey: row.invoice_key, brokerKey: brokerKey(row.customer), brokerName: row.customer };
           /** Shows the AI the page pictures of a scan text recognition could not read; says why when it does not. */
@@ -318,11 +336,14 @@ export function BatchMonitorPanel({
           };
           if (result.kind === 'failed') outcomes[index] = judgeInvoice({ ...base, documents: 'failed', check: null, reason: result.reason });
           else if (result.kind === 'skipped') {
+            rcState = 'scan';
             outcomes[index] = await byPicture(result.images, judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' }));
             learned.push({ invoiceKey: row.invoice_key, sightings: [], extraction: extractionOf(who, null), wording: [] });
           } else {
             const invoicePages = latest.current.invoiceLengths[carrierKey(account.label)] ?? 1;
             const pages = markInvoicePages(result.pages, invoicePages);
+            docPages = pages;
+            rcState = 'read';
             // Everything the reader can get out of the rate con is worked out as on Check a batch, but only learned from.
             const read: Reading | null = readBatchInvoice(pages, row.customer, account.label, latest.current.rules, '');
             learned.push({
@@ -334,6 +355,7 @@ export function BatchMonitorPanel({
             if (rateConPages(pages).filter((p) => hasBody(p.lines)).length === 0) {
               // Pages with no text are pictures: a scanned rate con, not a missing one.
               const pictures = pages.some((p) => !hasBody(p.lines));
+              rcState = pictures ? 'scan' : 'no_rate_con';
               outcomes[index] = pictures
                 ? judgeInvoice({ ...base, documents: 'scan', check: null, reason: reading ? 'text recognition could not read it' : 'Read scans is off' })
                 : judgeInvoice({ ...base, documents: 'no_rate_con', check: null });
@@ -446,6 +468,52 @@ export function BatchMonitorPanel({
             } catch {
               // Extra: without it the row stays as it was.
             }
+          }
+          // The checklist of this invoice: the system's broker, carrier, amount and load number against the rate con's.
+          if (outcomes[index]) {
+            let systemLoad = row.po?.trim() ?? '';
+            if (!systemLoad && rcState === 'read' && !listingHasPo) {
+              try {
+                const { invoices } = await searchPortalInvoices({ accountId: account.id, invoice: row.invoice_no });
+                systemLoad = invoices.find((i) => i.invoiceKey === row.invoice_key)?.poId?.trim() ?? '';
+              } catch {
+                // Without the system's load number that line of the checklist shows no data.
+              }
+            }
+            // Read again with the system's load and amount, only to compare them: nothing is learned from this reading.
+            const compared = rcState === 'read' && docPages ? readBatchInvoice(docPages, row.customer, account.label, latest.current.rules, systemLoad, row.amount) : null;
+            const o = outcomes[index];
+            outcomes[index] = {
+              ...o,
+              facts: {
+                invoiceNo: row.invoice_no,
+                broker: row.customer,
+                carrier: account.label,
+                billed: { amount: row.amount, load: systemLoad },
+                rc: {
+                  state: rcState,
+                  amount: compared?.rateCon.amount ?? null,
+                  load: compared?.rateCon.load ?? null,
+                  carrier: compared?.rateCon.carrier ?? null,
+                  broker: compared?.rateCon.broker ?? null,
+                  loadOk: compared?.loadOk ?? null,
+                  amountOk: compared?.amountOk ?? null,
+                  carrierOk: compared ? compared.carrierOk : null,
+                },
+                verdict: {
+                  level: o.level,
+                  label: o.label,
+                  message: o.message,
+                  compared: o.compared,
+                  expected: o.expected,
+                  found: o.found,
+                  aiNote: o.aiNote,
+                  kind: o.kind,
+                  otherName: o.otherName,
+                  ...(o.level !== 'ok' ? { audit: o.audit ?? basicAudit(o) } : {}),
+                },
+              },
+            };
           }
           // An invoice whose broker domain was verified shows what that broker's load numbers look like.
           const passed = outcomes[index];
@@ -722,6 +790,7 @@ export function BatchMonitorPanel({
     try {
       await saveVerdict({ accountId: batch.accountId, batchNo: batch.batchNo, invoiceNo: p.invoiceNo, day: batch.day, accountLabel: batch.accountLabel, broker: p.broker, source, kind: p.kind ?? null, level: p.level, aiChecked: Boolean(p.aiChecked), note: p.aiNote ?? p.message ?? null, verdict, brokerKey: brokerKey(p.broker), signature: p.pairSig ?? null });
       void refreshVerdicts();
+      void reloadPairs();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the decision');
     }
@@ -764,6 +833,17 @@ export function BatchMonitorPanel({
     try {
       await reviewFact({ brokerKey: brokerKey(p.broker), brokerName: p.broker, kind: 'domain', value: domain }, 'confirmed');
       await markOk(batch, [p.invoiceNo], true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not approve the domain');
+    }
+  };
+
+  /** One click on the checklist: this domain is the broker's own. The invoice is settled too when it was flagged. */
+  const approveFromChecklist = async (batch: BatchResult, facts: InvoiceFacts, domain: string) => {
+    try {
+      await reviewFact({ brokerKey: brokerKey(facts.broker), brokerName: facts.broker, kind: 'domain', value: domain }, 'confirmed');
+      onFactsChanged?.();
+      if (batch.problems.some((p) => p.invoiceNo === facts.invoiceNo && !p.markedOk)) await markOk(batch, [facts.invoiceNo], true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not approve the domain');
     }
@@ -1215,7 +1295,7 @@ export function BatchMonitorPanel({
                         )}
                       </div>
                     )}
-                    <BolDetails reports={b.bolReports ?? []} />
+                    <InvoiceChecks checks={b.checks ?? []} reports={b.bolReports ?? []} knowledge={{ facts, pairs: pairs.current }} version={pairsTick} onApprove={(f, domain) => approveFromChecklist(b, f, domain)} />
                   </div>
                 );
               })}

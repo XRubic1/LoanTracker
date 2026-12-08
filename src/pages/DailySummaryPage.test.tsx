@@ -62,7 +62,7 @@ describe('DailySummaryPage', () => {
     expect(html).toContain('Run now');
   });
 
-  it('shows a card per client with status, icon counts and the claim amount', () => {
+  it('shows a row per client with status, icon counts and the claim amount', () => {
     const html = renderToStaticMarkup(<DailySummaryView data={fixture} />);
     expect(html).toContain('Acme Trucking');
     expect(html).toContain('title="Claim"');

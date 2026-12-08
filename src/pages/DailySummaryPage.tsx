@@ -71,11 +71,11 @@ function Tile({ icon, value, sub, label, tone, active, onClick }: { icon: Summar
         <span className="text-xs font-medium uppercase tracking-wide text-muted">{label}</span>
         <SummaryIcon name={icon} className={`h-4 w-4 ${tone}`} />
       </div>
-      <div className="mt-2 text-2xl font-semibold tabular-nums text-ink">{value}</div>
-      <div className="mt-0.5 h-4 truncate text-xs text-muted">{sub ?? ''}</div>
+      <div className="mt-1 text-xl font-semibold tabular-nums text-ink">{value}</div>
+      <div className="h-4 truncate text-xs text-muted">{sub ?? ''}</div>
     </>
   );
-  const cls = `panel-surface block w-full px-4 py-3 text-left ${active ? 'ring-1 ring-ink' : ''}`;
+  const cls = `panel-surface block w-full px-3 py-2 text-left ${active ? 'ring-1 ring-ink' : ''}`;
   return onClick ? (
     <button type="button" onClick={onClick} className={`${cls} hover:bg-surface`}>
       {body}
@@ -260,44 +260,41 @@ function StatusDot() {
   );
 }
 
-function ClientCard({ day, findings, onOpen }: { day: DayRow; findings: FindingRow[]; onOpen: () => void }) {
+/** One client on one line: status, open A/R, aging bar, what is at risk and the counts. */
+function ClientRow({ day, findings, onOpen }: { day: DayRow; findings: FindingRow[]; onOpen: () => void }) {
   const status = statusOf(day, findings);
   const counts = countKinds(findings);
   const stake = stakeOf(findings);
   const s = STATUS_ICON[status];
   return (
-    <button type="button" onClick={onOpen} className="panel-surface flex flex-col gap-4 p-4 text-left transition-colors hover:bg-surface">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="truncate text-sm font-semibold text-ink">{day.account_label}</div>
-          <div className="mt-0.5 text-xs text-muted">{day.open_invoices} open</div>
-        </div>
-        <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${s.tone}`} title={s.label}>
+    <tr onClick={onOpen} className="cursor-pointer border-b border-divider hover:bg-surface">
+      <td className="w-6 py-1 pl-4 pr-1">
+        <span className={`inline-flex ${s.tone}`} title={s.label}>
           <StatusDot />
-          {s.label}
+          <span className="sr-only">{s.label}</span>
         </span>
-      </div>
-      <div className="flex items-end justify-between gap-3">
-        <div className="text-xl font-semibold tabular-nums text-ink">{compact(day.open_amount)}</div>
-        {stake > 0 && (
-          <div className="text-right">
-            <div className="text-sm font-semibold tabular-nums text-red">{compact(stake)}</div>
-            <div className="text-xs text-muted">at risk</div>
-          </div>
-        )}
-      </div>
-      <AgingBar day={day} />
-      <div className="flex min-h-[1rem] flex-wrap items-center gap-x-4 gap-y-1">
-        {CHIP_ORDER.filter((x) => counts[x]).map((x) => (
-          <Chip key={x} kind={x} count={counts[x] as number} />
-        ))}
-        {day.negative_risk && (
-          <span className="inline-flex items-center gap-1 text-xs text-red" title="Reserve could go negative">
-            <SummaryIcon name="down" className="h-3.5 w-3.5" />
-          </span>
-        )}
-      </div>
-    </button>
+      </td>
+      <td className="max-w-[260px] truncate px-2 py-1 font-semibold text-ink">{day.account_label}</td>
+      <td className="whitespace-nowrap px-2 py-1 text-right tabular-nums text-ink">
+        {compact(day.open_amount)} <span className="text-[11px] text-muted">· {day.open_invoices}</span>
+      </td>
+      <td className="w-28 px-2 py-1">
+        <AgingBar day={day} />
+      </td>
+      <td className={`whitespace-nowrap px-2 py-1 text-right tabular-nums ${stake > 0 ? 'font-semibold text-red' : 'text-muted'}`}>{stake > 0 ? compact(stake) : '—'}</td>
+      <td className="px-2 py-1 pr-4">
+        <div className="flex flex-wrap items-center gap-x-3">
+          {CHIP_ORDER.filter((x) => counts[x]).map((x) => (
+            <Chip key={x} kind={x} count={counts[x] as number} />
+          ))}
+          {day.negative_risk && (
+            <span className="inline-flex items-center text-xs text-red" title="Reserve could go negative">
+              <SummaryIcon name="down" className="h-3.5 w-3.5" />
+            </span>
+          )}
+        </div>
+      </td>
+    </tr>
   );
 }
 
@@ -620,12 +617,26 @@ export function DailySummaryView({ data, opened = null, startFocus = null }: { d
           </div>
         )
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {shownCards.map((c) => (
-            <ClientCard key={c.day.account_id} day={c.day} findings={c.findings} onOpen={() => setSelected(c.day.account_id)} />
-          ))}
-          {shownCards.length === 0 && <p className="panel-surface px-4 py-4 text-sm text-muted sm:col-span-2 xl:col-span-3">Nothing found.</p>}
-        </div>
+        <section className="panel-surface overflow-x-auto">
+          <table className="w-full min-w-[640px] border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-divider text-left text-[11px] text-muted">
+                <th className="py-1 pl-4 pr-1 font-normal"></th>
+                <th className="px-2 py-1 font-normal">Client</th>
+                <th className="px-2 py-1 text-right font-normal">Open</th>
+                <th className="px-2 py-1 font-normal">Aging</th>
+                <th className="px-2 py-1 text-right font-normal">At risk</th>
+                <th className="px-2 py-1 pr-4 font-normal">Findings</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shownCards.map((c) => (
+                <ClientRow key={c.day.account_id} day={c.day} findings={c.findings} onOpen={() => setSelected(c.day.account_id)} />
+              ))}
+            </tbody>
+          </table>
+          {shownCards.length === 0 && <p className="px-4 py-4 text-sm text-muted">Nothing found.</p>}
+        </section>
       )}
     </div>
   );

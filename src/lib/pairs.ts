@@ -49,6 +49,11 @@ export function buildPairs(rows: PairRow[]): Pairs {
   return out;
 }
 
+/** What has been decided about one broker and one thing its rate con showed (null when nothing yet). */
+export function pairStanding(pairs: Pairs, broker: string, signature: string): PairCounts | null {
+  return pairs.get(keyOf(brokerKey(broker), signature)) ?? null;
+}
+
 /** Marked fine this many times, and never confirmed wrong, and the pair is settled. One click is one person's guess. */
 export const ACCEPT_AFTER = 2;
 

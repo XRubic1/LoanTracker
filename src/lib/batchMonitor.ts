@@ -8,6 +8,7 @@ import type { LoadJudgement } from '@/lib/loadNumbers';
 import { nameWords } from '@/lib/brokerAi';
 import { isCheckableBatch } from '@/lib/batchStatus';
 import type { BolReport } from '@/lib/bolCheck';
+import type { InvoiceFacts } from '@/lib/invoiceChecklist';
 
 export const MONITOR_ZONE = 'Europe/Skopje';
 export const SLOT_MINUTES = 30;
@@ -117,6 +118,8 @@ export interface InvoiceOutcome {
   aiNote?: string;
   /** The BOL check of this invoice (when it was asked for): what was read, and how the BOL compares with the RC. */
   bolReport?: BolReport;
+  /** What the check found for the invoice, kept for every invoice (passed or not) so its checklist can be shown. */
+  facts?: InvoiceFacts;
 }
 
 /** What the documents allowed: a real check, or a reason there was none. */
@@ -219,6 +222,8 @@ export interface BatchResult {
   problems: InvoiceOutcome[];
   /** The BOL check of every invoice it was asked for, whatever its result. */
   bolReports?: BolReport[];
+  /** The facts behind every invoice's checklist, whatever its result. Absent on results saved before this existed. */
+  checks?: InvoiceFacts[];
   checkedAt?: string;
 }
 
@@ -232,9 +237,12 @@ export function withReread(target: BatchResult, rechecked: Set<string>, fresh: I
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, MOST_PROBLEMS);
   const before = target.problems.filter((p) => rechecked.has(p.invoiceNo) && p.compared).length;
+  // The checklists of the invoices read again are replaced by the new reading's.
+  const checks = [...(target.checks ?? []).filter((c) => !rechecked.has(c.invoiceNo)), ...fresh.flatMap((o) => (o.facts ? [o.facts] : []))];
   return {
     ...target,
     problems,
+    ...(checks.length ? { checks } : {}),
     status: judgeBatch(problems),
     compared: target.compared - before + fresh.filter((o) => o.compared).length,
   };
@@ -248,7 +256,7 @@ export interface DayBatch {
   status: string;
   check_amount: number;
   invoice_count: number;
-  invoices: { invoice_key: number; invoice_no: string; customer: string; amount: number }[];
+  invoices: { invoice_key: number; invoice_no: string; customer: string; amount: number; /** The load / PO the system has, when the listing carries it. */ po?: string }[];
 }
 
 export interface MonitorAccount {
@@ -345,11 +353,12 @@ export async function runDay(accounts: MonitorAccount[], day: string, steps: Mon
           compared: outcomes.filter((o) => o.compared).length,
           checkAmount: batch.check_amount,
           bolReports: outcomes.flatMap((o) => (o.bolReport ? [o.bolReport] : [])),
+          checks: outcomes.flatMap((o) => (o.facts ? [o.facts] : [])),
           problems: outcomes
             .filter((o) => o.level !== 'ok')
             .sort((a, b) => worst(a) - worst(b))
             .slice(0, MOST_PROBLEMS)
-            .map(({ bolReport: _kept, ...o }) => o),
+            .map(({ bolReport: _kept, facts: _facts, ...o }) => o),
         };
         await steps.save(result);
         options.checked.add(batchKey(account.id, batch.batch_no));
