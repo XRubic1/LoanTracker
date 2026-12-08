@@ -13,6 +13,7 @@ import {
   loadAnalysis,
   loadBatches,
   loadOpenInvoices,
+  refreshAnalysis,
   reviewOldInvoices,
   type AgingReview,
   type AnalysisAccount,
@@ -278,6 +279,23 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const [review, setReview] = useState<AgingReview | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  /** Pulling the latest figures from the portal; `tick` re-reads everything afterwards. */
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const refresh = async () => {
+    if (accountId == null || refreshing) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      await refreshAnalysis(accountId);
+      setTick((n) => n + 1);
+    } catch (err) {
+      setRefreshError(err instanceof Error ? err.message : 'Could not pull the latest data');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -312,7 +330,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     return () => {
       live = false;
     };
-  }, [name, client]);
+  }, [name, client, tick]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -461,6 +479,16 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {refreshError && <span className="max-w-[16rem] truncate text-xs text-red" title={refreshError}>{refreshError}</span>}
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={accountId == null || refreshing}
+              className="rounded-lg border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface disabled:opacity-60"
+              title="Reads this client's latest balances, sales and invoices from the portal"
+            >
+              {refreshing ? 'Pulling latest…' : '↻ Refresh data'}
+            </button>
             <button
               type="button"
               onClick={print}

@@ -286,6 +286,7 @@ export interface ReserveReport {
 }
 
 export interface OpenInvoice {
+  invoiceKey: number;
   invoiceNo: string;
   broker: string;
   balance: number;
@@ -335,4 +336,42 @@ export async function loadOpenInvoices(accountId: number): Promise<OpenInvoice[]
 export async function generateReserveReport(accountId: number): Promise<ReserveReport> {
   const raw = await call<{ ok: true; report: ReserveReport }>({ action: 'reserve_report', accountId });
   return raw.report;
+}
+
+export interface InvoiceDetail {
+  invoiceKey: number;
+  invoiceNo: string;
+  broker: string;
+  balance: number;
+  date: string;
+  days: number;
+  category: string;
+  label: string;
+  problem: boolean;
+  /** Who is working on it, from the notes ('' when nobody is named). */
+  workingOn: string;
+  payDate: string | null;
+  /** Dollars the claim, deduction or dispute is about. */
+  amount: number | null;
+  /** Past the promised pay date. */
+  overdue: boolean;
+  summary: string;
+  next: string;
+  missing: string;
+  notes: { date: string | null; note: string; response: string; by: string }[];
+  aiUnavailable: boolean;
+}
+
+/** One invoice read live: its notes, who is on it, the expected pay date and what is wrong. Takes a few seconds. */
+export async function loadInvoiceDetail(accountId: number, inv: OpenInvoice): Promise<InvoiceDetail> {
+  const raw = await call<{ ok: true; detail: InvoiceDetail }>({
+    action: 'invoice_detail',
+    accountId,
+    invoiceKey: inv.invoiceKey,
+    invoiceNo: inv.invoiceNo,
+    broker: inv.broker,
+    balance: inv.balance,
+    date: inv.date,
+  });
+  return raw.detail;
 }

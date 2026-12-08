@@ -1033,6 +1033,8 @@ export interface PortalInvoiceNote {
   date: string | null;
   note: string;
   response: string;
+  /** Who wrote the note, when the portal says (its field name is a guess, so this may be empty). */
+  by: string;
 }
 
 /** The notes written on an invoice in the portal (the Notes tab of its details page), oldest first. */
@@ -1049,6 +1051,7 @@ export async function getInvoiceNotes(session: PortalSession, invoiceKey: number
       date: portalDate(row.WhenDate),
       note: String(row.Notes ?? '').trim(),
       response: String(row.Response ?? '').trim(),
+      by: String(row.EnteredBy ?? row.UserName ?? row.CreatedBy ?? row.AddedBy ?? row.WhoName ?? row.User ?? row.NoteBy ?? '').trim(),
     }))
     .filter((n) => n.note || n.response)
     .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));

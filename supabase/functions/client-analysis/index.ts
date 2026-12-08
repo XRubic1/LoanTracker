@@ -8,6 +8,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
 import { buildAgingReview } from './agingReview.ts';
+import { buildInvoiceDetail } from './invoiceDetail.ts';
 import { buildReserveReport } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
@@ -653,6 +654,18 @@ Deno.serve(async (req) => {
         return json({ ok: true, review: await buildAgingReview(session, todayEt()) });
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : 'Could not check the old invoices.' }, 502);
+      }
+    }
+
+    // One invoice: its notes, who is on it, when it should be paid and what is wrong, read by the model.
+    if (action === 'invoice_detail') {
+      try {
+        const key = Number(body.invoiceKey);
+        if (!Number.isFinite(key)) return json({ error: 'Missing invoice.' }, 400);
+        const session = await login(account);
+        return json({ ok: true, detail: await buildInvoiceDetail(session, key, String(body.invoiceNo ?? ''), String(body.broker ?? ''), Number(body.balance) || 0, String(body.date ?? ''), todayEt()) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the invoice.' }, 502);
       }
     }
 
