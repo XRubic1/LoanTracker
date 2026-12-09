@@ -28,7 +28,7 @@ export const isReadable = (file: { file_name: string }) => isPdf(file) || isTiff
 const TIFF_TIME_LIMIT_MS = 60_000;
 
 /** A TIFF as a PDF of its pages (pictures, no text), which the rest of the reading then treats as any scan. */
-async function tiffAsPdf(file: { file_name: string; blob: Blob | null }): Promise<{ file_name: string; blob: Blob | null }> {
+export async function tiffAsPdf(file: { file_name: string; blob: Blob | null }): Promise<{ file_name: string; blob: Blob | null }> {
   if (!file.blob) return file;
   const { mergeIntoOnePdf } = await import('@/lib/mergeInvoicePdf');
   const limit = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The TIFF took too long to open')), TIFF_TIME_LIMIT_MS));

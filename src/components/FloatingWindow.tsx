@@ -33,9 +33,12 @@ export function FloatingWindow({
   title,
   storageKey,
   onClose,
+  wide,
   children,
 }: {
   title: string;
+  /** Opens nearly as large as the screen. */
+  wide?: boolean;
   /** Under which the position and size are remembered. */
   storageKey: string;
   onClose: () => void;
@@ -43,7 +46,7 @@ export function FloatingWindow({
   children: React.ReactNode;
 }) {
   const titleId = useId();
-  const [rect, setRect] = useState<Rect>(() => fitRect(remembered(storageKey) ?? openingRect(screenSize()), screenSize()));
+  const [rect, setRect] = useState<Rect>(() => fitRect(remembered(storageKey) ?? (wide ? { x: 16, y: 16, w: window.innerWidth - 32, h: window.innerHeight - 32 } : openingRect(screenSize())), screenSize()));
   const drag = useRef<{ part: Edge | 'move'; pointer: number; x: number; y: number; start: Rect } | null>(null);
 
   useEffect(() => {
