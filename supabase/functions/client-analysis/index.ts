@@ -9,6 +9,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../_shared/portalAccess.ts';
 import { buildAgingReview } from './agingReview.ts';
 import { buildInvoiceDetail } from './invoiceDetail.ts';
+import { collectBrokerHistory } from './brokerCollect.ts';
 import { buildReserveReport } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
@@ -451,6 +452,13 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Broker Credit: every broker's invoices per month across all of this team's clients (billed, paid, days to pay, open, over 45).
+    if (action === 'broker_credit') {
+      const { data, error } = await admin.rpc('broker_credit_monthly', { p_owner: caller.ownerId, p_today: todayEt() });
+      if (error) return json({ error: error.message }, 500);
+      return json({ ok: true, today: todayEt(), rows: data ?? [] });
+    }
+
     // Every client's reserves from its newest real snapshot (history days have no reserves, so they are skipped).
     if (action === 'reserves') {
       const { data: list } = await admin
@@ -654,6 +662,16 @@ Deno.serve(async (req) => {
         return json({ ok: true, review: await buildAgingReview(session, todayEt()) });
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : 'Could not check the old invoices.' }, 502);
+      }
+    }
+
+    // Broker Credit: read this client's last 12 months of invoices and broker payment dates into broker_credit_invoices.
+    if (action === 'broker_collect') {
+      try {
+        const session = await login(account);
+        return json({ ok: true, ...(await collectBrokerHistory(admin, session, account.id)) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the broker history.' }, 502);
       }
     }
 

@@ -212,7 +212,7 @@ function AgingBlock({ aging, onOpen }: { aging: NonNullable<ReturnType<typeof bu
 }
 
 /** The client profile for another team's client: portal calls are made on that team's behalf while it is open. */
-function AdminClientProfile({ ownerId, onClose, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
+export function AdminClientProfile({ ownerId, onClose, ...props }: { ownerId: string | null } & React.ComponentProps<typeof ClientProfile>) {
   // Set while rendering so it is in place before the profile starts loading. It is cleared when the profile is
   // closed (not in an effect cleanup, which React runs early in development and would drop it mid-load).
   useState(() => {

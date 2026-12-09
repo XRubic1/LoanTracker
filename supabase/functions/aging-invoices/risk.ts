@@ -1,0 +1,434 @@
+/**
+ * Broker risk scoring backend: the saved scoring configuration (versioned, changed only by the team owner or a platform
+ * admin) and the broker scores calculated from the database. Pure database figures; no AI is called here.
+ */
+import type { Admin } from '../_shared/portalAccess.ts';
+import { forAccounts, inScope, writeAudit } from './sync.ts';
+import { isStatus, shouldRecord, type BrokerStatus } from '../../../src/lib/brokerStatus.ts';
+import { DEFAULT_CONFIG, PARAM_KEYS, scoreBroker, validateConfig, type AgingInvoice, type BrokerInputs, type BrokerScore, type HistoryInvoice, type RiskConfig } from '../../../src/lib/riskScoring.ts';
+
+type Page<T> = (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>;
+
+export interface RiskCtx {
+  admin: Admin;
+  ownerId: string;
+  actor: { ownerId: string; actorId: string; actorLabel: string };
+  /** The team owner or a platform admin: the only people who may change the scoring. */
+  canManage: boolean;
+  /** Source data (clients, invoices, history) is pooled across every team; true only for platform admins. */
+  scopeAll: boolean;
+  today: string;
+  fetchAll: <T>(page: Page<T>) => Promise<T[]>;
+}
+
+export interface RiskReply {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/** A stored configuration with anything newer than it (a parameter added later) filled in from the defaults. */
+function merge(stored: Partial<RiskConfig> | null): RiskConfig {
+  const base = JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as RiskConfig;
+  if (!stored) return base;
+  for (const k of PARAM_KEYS) {
+    const s = stored.params?.[k];
+    if (s) base.params[k] = { enabled: !!s.enabled, weight: Number(s.weight), thresholds: { ...base.params[k].thresholds, ...s.thresholds } };
+  }
+  return {
+    params: base.params,
+    classifications: stored.classifications?.length ? stored.classifications : base.classifications,
+    minCoverage: stored.minCoverage ?? base.minCoverage,
+    volumeWindowDays: stored.volumeWindowDays ?? base.volumeWindowDays,
+    claimCategories: stored.claimCategories ?? base.claimCategories,
+  };
+}
+
+async function latestConfig(admin: Admin, ownerId: string) {
+  const { data } = await admin.from('risk_scoring_configs').select('version, config, created_at, created_by_label').eq('owner_id', ownerId).order('version', { ascending: false }).limit(1).maybeSingle();
+  return data;
+}
+
+/** The team's active configuration; the first read saves the built-in defaults as version 1. */
+async function activeConfig(admin: Admin, ownerId: string): Promise<{ version: number; config: RiskConfig }> {
+  let row = await latestConfig(admin, ownerId);
+  if (!row) {
+    await admin.from('risk_scoring_configs').insert({ owner_id: ownerId, version: 1, config: DEFAULT_CONFIG, note: 'Default settings', created_by_label: 'system default' });
+    row = await latestConfig(admin, ownerId);
+  }
+  if (!row) throw new Error('Could not read the scoring settings.');
+  return { version: Number(row.version), config: merge(row.config as Partial<RiskConfig>) };
+}
+
+async function saveConfig(ctx: RiskCtx, config: RiskConfig, action: 'risk_config_changed' | 'risk_config_reset', note: string): Promise<RiskReply> {
+  const errors = validateConfig(config);
+  if (errors.length) return { status: 400, body: { error: errors[0], errors } };
+  const before = await activeConfig(ctx.admin, ctx.ownerId);
+  const { error } = await ctx.admin.from('risk_scoring_configs').insert({
+    owner_id: ctx.ownerId,
+    version: before.version + 1,
+    config,
+    note,
+    created_by: ctx.actor.actorId,
+    created_by_label: ctx.actor.actorLabel,
+  });
+  if (error) return { status: 409, body: { error: 'The settings changed while you were editing. Reload and try again.' } };
+  await writeAudit(ctx.admin, { ...ctx.actor, action, entityType: 'risk_scoring_config', entityId: before.version + 1, previous: { version: before.version, config: before.config }, next: { version: before.version + 1, config } });
+  return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
+}
+
+async function configReply(ctx: RiskCtx) {
+  const { version, config } = await activeConfig(ctx.admin, ctx.ownerId);
+  const { data } = await ctx.admin.from('risk_scoring_configs').select('version, note, created_at, created_by_label').eq('owner_id', ctx.ownerId).order('version', { ascending: false }).limit(15);
+  return {
+    version,
+    config,
+    canManage: ctx.canManage,
+    versions: (data ?? []).map((v) => ({ version: Number(v.version), note: v.note ?? '', createdAt: String(v.created_at), by: String(v.created_by_label ?? '') })),
+  };
+}
+
+/** Scores every broker (or one) from the database as it is now. Nothing is saved here. */
+async function computeScores(ctx: RiskCtx, brokerKey: string | null): Promise<{ version: number; scored: BrokerScore[]; purchaseDateMissing: number }> {
+  const { admin, ownerId, today } = ctx;
+  const { version, config } = await activeConfig(admin, ownerId);
+  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ownerId)(admin.from('portal_upload_accounts').select('id')).order('id').range(from, to));
+  const ids = accounts.map((a) => Number(a.id));
+  if (!ids.length) return { version, scored: [], purchaseDateMissing: 0 };
+
+  const [cats, agingRows, allLinks, historyRows, missing] = await Promise.all([
+    admin.from('invoice_categories').select('id, name').eq('owner_id', ownerId).is('archived_at', null),
+    ctx.fetchAll<Record<string, unknown>>((from, to) => {
+      const q = inScope(ctx.scopeAll, ownerId)(admin.from('aging_invoices').select('broker_key, broker_name, account_id, invoice_key, balance, purchase_date')).order('account_id').order('invoice_key');
+      return (brokerKey ? q.eq('broker_key', brokerKey) : q).range(from, to);
+    }),
+    brokerKey ? Promise.resolve([] as Record<string, unknown>[]) : ctx.fetchAll<Record<string, unknown>>((from, to) => forAccounts(ctx.scopeAll, ids)(admin.from('invoice_category_links').select('account_id, invoice_key, category_id')).order('account_id').order('invoice_key').range(from, to)),
+    ctx.fetchAll<Record<string, unknown>>((from, to) => {
+      const q = forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('broker_key, broker_name, amount, balance, purchase_date, paid_date')).not('purchase_date', 'is', null).order('account_id').order('invoice_key');
+      return (brokerKey ? q.eq('broker_key', brokerKey) : q).range(from, to);
+    }),
+    forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null),
+  ]);
+
+  // One broker: read only the category links of its own invoices.
+  const accountsOfBroker = [...new Set(agingRows.map((r) => Number(r.account_id)))];
+  const links = brokerKey && accountsOfBroker.length
+    ? await ctx.fetchAll<Record<string, unknown>>((from, to) => admin.from('invoice_category_links').select('account_id, invoice_key, category_id').in('account_id', accountsOfBroker).order('account_id').order('invoice_key').range(from, to))
+    : allLinks;
+
+  const catName = new Map<number, string>((cats.data ?? []).map((c) => [Number(c.id), String(c.name)]));
+  const namesOf = new Map<string, string[]>();
+  for (const l of links) {
+    const name = catName.get(Number(l.category_id));
+    if (name) namesOf.set(`${l.account_id}:${l.invoice_key}`, [...(namesOf.get(`${l.account_id}:${l.invoice_key}`) ?? []), name]);
+  }
+
+  const brokers = new Map<string, BrokerInputs>();
+  const get = (key: string, name: string) => {
+    let b = brokers.get(key);
+    if (!b) brokers.set(key, (b = { brokerKey: key, brokerName: name, history: [], aging: [] }));
+    return b;
+  };
+  for (const r of historyRows) {
+    get(String(r.broker_key), String(r.broker_name)).history.push({ amount: Number(r.amount), balance: Number(r.balance), purchaseDate: String(r.purchase_date), paidDate: r.paid_date ? String(r.paid_date) : null } satisfies HistoryInvoice);
+  }
+  for (const r of agingRows) {
+    get(String(r.broker_key), String(r.broker_name)).aging.push({ balance: Number(r.balance), purchaseDate: String(r.purchase_date), categoryNames: namesOf.get(`${r.account_id}:${r.invoice_key}`) ?? [] } satisfies AgingInvoice);
+  }
+
+  const scored = [...brokers.values()].map((b) => scoreBroker(b, config, today));
+  // Riskiest first; brokers that could not be scored last.
+  scored.sort((a, b) => (a.score ?? 1e9) - (b.score ?? 1e9) || a.brokerName.localeCompare(b.brokerName));
+  return { version, scored, purchaseDateMissing: missing.count ?? 0 };
+}
+
+interface ProfileRow {
+  broker_key: string;
+  status: string;
+  status_note: string | null;
+  status_changed_at: string | null;
+  status_changed_by: string | null;
+  last_score: number | null;
+  previous_score: number | null;
+  last_classification: string | null;
+  last_config_version: number | null;
+  last_calculated_at: string | null;
+}
+
+const profileOut = (p: ProfileRow | undefined) => ({
+  status: (p?.status as BrokerStatus | undefined) ?? 'normal',
+  statusNote: p?.status_note ?? '',
+  statusChangedAt: p?.status_changed_at ?? null,
+  statusChangedBy: p?.status_changed_by ?? '',
+  lastSavedScore: p?.last_score == null ? null : Number(p.last_score),
+  previousScore: p?.previous_score == null ? null : Number(p.previous_score),
+  lastCalculatedAt: p?.last_calculated_at ?? null,
+});
+
+async function loadProfiles(ctx: RiskCtx): Promise<Map<string, ProfileRow>> {
+  const rows = await ctx.fetchAll<ProfileRow>((from, to) => ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId).range(from, to));
+  return new Map(rows.map((r) => [r.broker_key, r]));
+}
+
+/** The scores as they are now, with each broker's operational status and saved score movement. Saves nothing. */
+async function brokerScores(ctx: RiskCtx, brokerKey: string | null): Promise<RiskReply> {
+  const [{ version, scored, purchaseDateMissing }, profiles] = await Promise.all([computeScores(ctx, brokerKey), loadProfiles(ctx)]);
+  return { status: 200, body: { ok: true, today: ctx.today, scope: ctx.scopeAll ? 'all' : 'team', version, purchaseDateMissing, canManage: ctx.canManage, brokers: scored.map((b) => ({ ...b, ...(brokerKey ? {} : { parameters: [] }), profile: profileOut(profiles.get(b.brokerKey)) })) } };
+}
+
+const SORTS: Record<string, string> = { score: 'score', balance: 'aging_balance', volume: 'volume', name: 'broker_name', invoices: 'aging_count' };
+const escapeLike = (v: string) => v.replace(/[%_,()]/g, ' ').trim();
+
+/** One page of brokers from the saved summary: filtered, sorted and counted by the database. Reads no invoices. */
+async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
+  const scope = ctx.scopeAll ? 'all' : 'team';
+  const size = Math.min(100, Math.max(10, Math.floor(Number(body.pageSize) || 50)));
+  const page = Math.max(0, Math.floor(Number(body.page) || 0));
+  const sortCol = SORTS[String(body.sort ?? 'score')] ?? 'score';
+  const asc = body.dir ? body.dir === 'asc' : sortCol === 'score' || sortCol === 'broker_name';
+  let q = ctx.admin.from('broker_risk_summary').select('*', { count: 'exact' }).eq('owner_id', ctx.ownerId).eq('scope', scope);
+  const search = escapeLike(String(body.search ?? ''));
+  if (search) q = q.ilike('broker_name', '%' + search + '%');
+  const cls = String(body.classification ?? '');
+  if (cls === 'unscored') q = q.is('score', null);
+  else if (cls) q = q.eq('class_key', cls);
+  const status = String(body.status ?? '');
+  if (isStatus(status)) q = q.eq('status', status);
+  if (body.exposureOnly === true) q = q.gt('aging_count', 0);
+  const { data, count, error } = await q.order(sortCol, { ascending: asc, nullsFirst: false }).order('broker_key').range(page * size, page * size + size - 1);
+  if (error) return { status: 500, body: { error: error.message } };
+  const keys = (data ?? []).map((r) => String(r.broker_key));
+  const profiles = new Map<string, ProfileRow>();
+  if (keys.length) {
+    const { data: ps } = await ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId).in('broker_key', keys);
+    for (const p of (ps ?? []) as ProfileRow[]) profiles.set(p.broker_key, p);
+  }
+  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('calculated_at, config_version').eq('owner_id', ctx.ownerId).eq('scope', scope).order('calculated_at', { ascending: false }).limit(1).maybeSingle();
+  const { count: total } = await ctx.admin.from('broker_risk_summary').select('broker_key', { count: 'exact', head: true }).eq('owner_id', ctx.ownerId).eq('scope', scope);
+  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ctx.ownerId)(ctx.admin.from('portal_upload_accounts').select('id')).order('id').range(from, to));
+  const ids = accounts.map((a) => Number(a.id));
+  const missing = ids.length ? await forAccounts(ctx.scopeAll, ids)(ctx.admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null) : { count: 0 };
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      scope,
+      canManage: ctx.canManage,
+      today: ctx.today,
+      total: count ?? 0,
+      all: total ?? 0,
+      pageSize: size,
+      calculatedAt: latest?.calculated_at ?? null,
+      version: latest?.config_version ?? null,
+      purchaseDateMissing: missing.count ?? 0,
+      brokers: (data ?? []).map((r) => ({
+        brokerKey: String(r.broker_key),
+        brokerName: String(r.broker_name),
+        score: r.score == null ? null : Number(r.score),
+        classification: r.class_key ? { key: String(r.class_key), label: String(r.class_label ?? '') } : null,
+        coverage: Number(r.coverage),
+        exposure: { agingBalance: Number(r.aging_balance), agingCount: Number(r.aging_count), volume: Number(r.volume), volumeCount: 0 },
+        parameters: [],
+        note: null,
+        profile: profileOut(profiles.get(String(r.broker_key))),
+      })),
+    },
+  };
+}
+
+/**
+ * Recalculates the scores and saves a history row for every broker whose score, class or scoring settings changed
+ * (nothing is overwritten). Also notes when each broker was last calculated. Never touches a broker's status.
+ */
+export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | null, trigger: 'manual' | 'cron' | 'refresh'): Promise<{ brokers: number; changed: number; version: number }> {
+  const { version, scored } = await computeScores(ctx, brokerKey);
+  const profiles = await loadProfiles(ctx);
+  const now = new Date().toISOString();
+  const history: Record<string, unknown>[] = [];
+  const profileRows: Record<string, unknown>[] = [];
+  const summaryRows: Record<string, unknown>[] = [];
+  const scope = ctx.scopeAll ? 'all' : 'team';
+  for (const b of scored) {
+    const last = profiles.get(b.brokerKey);
+    const lastState = last ? { score: last.last_score == null ? null : Number(last.last_score), classification: last.last_classification, configVersion: last.last_config_version } : null;
+    const next = { score: b.score, classification: b.classification?.key ?? null, configVersion: version };
+    const record = shouldRecord(lastState, next);
+    if (record) {
+      history.push({
+        owner_id: ctx.ownerId,
+        broker_key: b.brokerKey,
+        broker_name: b.brokerName,
+        score: b.score,
+        previous_score: lastState?.score ?? null,
+        classification: next.classification,
+        coverage: b.coverage,
+        config_version: version,
+        parameters: b.parameters,
+        exposure: b.exposure,
+        trigger,
+        calculated_by: trigger === 'cron' ? null : ctx.actor.actorId,
+      });
+    }
+    // The same columns on every row (a bulk upsert needs that); a broker whose score did not change keeps its saved values.
+    profileRows.push({
+      owner_id: ctx.ownerId,
+      broker_key: b.brokerKey,
+      broker_name: b.brokerName,
+      last_calculated_at: now,
+      last_score: record ? b.score : last?.last_score ?? null,
+      previous_score: record ? lastState?.score ?? null : last?.previous_score ?? null,
+      last_classification: record ? next.classification : last?.last_classification ?? null,
+      last_config_version: record ? version : last?.last_config_version ?? null,
+    });
+    summaryRows.push({
+      owner_id: ctx.ownerId,
+      scope,
+      broker_key: b.brokerKey,
+      broker_name: b.brokerName,
+      score: b.score,
+      class_key: b.classification?.key ?? null,
+      class_label: b.classification?.label ?? null,
+      coverage: b.coverage,
+      aging_balance: b.exposure.agingBalance,
+      aging_count: b.exposure.agingCount,
+      volume: b.exposure.volume,
+      status: last?.status ?? 'normal',
+      config_version: version,
+      calculated_at: now,
+    });
+  }
+  const changed = history.length;
+  const chunks = <T,>(rows: T[]) => Array.from({ length: Math.ceil(rows.length / 400) }, (_, i) => rows.slice(i * 400, i * 400 + 400));
+  for (const c of chunks(history)) {
+    const { error } = await ctx.admin.from('broker_risk_scores').insert(c);
+    if (error) throw new Error(error.message);
+  }
+  for (const c of chunks(profileRows)) {
+    const { error } = await ctx.admin.from('broker_profiles').upsert(c, { onConflict: 'owner_id,broker_key' });
+    if (error) throw new Error(error.message);
+  }
+  for (const c of chunks(summaryRows)) {
+    const { error } = await ctx.admin.from('broker_risk_summary').upsert(c, { onConflict: 'owner_id,scope,broker_key' });
+    if (error) throw new Error(error.message);
+  }
+  // A full recalculation also drops brokers that no longer have any data.
+  if (!brokerKey) await ctx.admin.from('broker_risk_summary').delete().eq('owner_id', ctx.ownerId).eq('scope', scope).lt('calculated_at', now);
+  await writeAudit(ctx.admin, { ...ctx.actor, actorId: trigger === 'cron' ? null : ctx.actor.actorId, actorLabel: trigger === 'cron' ? 'system' : ctx.actor.actorLabel, action: 'risk_scores_recalculated', entityType: brokerKey ? 'broker' : 'team', entityId: brokerKey ?? ctx.ownerId, next: { brokers: scored.length, changed, configVersion: version, trigger } });
+  return { brokers: scored.length, changed, version };
+}
+
+async function scoreHistory(ctx: RiskCtx, brokerKey: string): Promise<RiskReply> {
+  const { data, error } = await ctx.admin
+    .from('broker_risk_scores')
+    .select('id, score, previous_score, classification, coverage, config_version, trigger, calculated_at, parameters')
+    .eq('owner_id', ctx.ownerId)
+    .eq('broker_key', brokerKey)
+    .order('calculated_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(60);
+  if (error) return { status: 500, body: { error: error.message } };
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      entries: (data ?? []).map((r) => ({
+        id: Number(r.id),
+        score: r.score == null ? null : Number(r.score),
+        previousScore: r.previous_score == null ? null : Number(r.previous_score),
+        classification: r.classification ?? null,
+        coverage: r.coverage == null ? null : Number(r.coverage),
+        configVersion: Number(r.config_version),
+        trigger: String(r.trigger),
+        calculatedAt: String(r.calculated_at),
+        parameters: r.parameters,
+      })),
+    },
+  };
+}
+
+async function setStatus(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
+  if (!ctx.canManage) return { status: 403, body: { error: 'Only the team owner can change a broker’s status.' } };
+  const brokerKey = String(body.brokerKey ?? '');
+  const status = body.status;
+  if (!brokerKey || !isStatus(status)) return { status: 400, body: { error: 'Choose a valid status.' } };
+  const note = String(body.note ?? '').trim().slice(0, 500);
+  const { data: before } = await ctx.admin.from('broker_profiles').select('status, broker_name').eq('owner_id', ctx.ownerId).eq('broker_key', brokerKey).maybeSingle();
+  const previous = (before?.status as BrokerStatus | undefined) ?? 'normal';
+  if (previous === status && !note) return { status: 200, body: { ok: true, unchanged: true } };
+  const name = String(body.brokerName ?? before?.broker_name ?? brokerKey);
+  const now = new Date().toISOString();
+  const { error } = await ctx.admin.from('broker_profiles').upsert(
+    { owner_id: ctx.ownerId, broker_key: brokerKey, broker_name: name, status, status_note: note || null, status_changed_at: now, status_changed_by: ctx.actor.actorLabel },
+    { onConflict: 'owner_id,broker_key' }
+  );
+  if (error) return { status: 500, body: { error: error.message } };
+  await ctx.admin.from('broker_risk_summary').update({ status }).eq('owner_id', ctx.ownerId).eq('broker_key', brokerKey);
+  await ctx.admin.from('broker_status_history').insert({ owner_id: ctx.ownerId, broker_key: brokerKey, previous_status: previous, new_status: status, note: note || null, changed_by: ctx.actor.actorId, changed_by_label: ctx.actor.actorLabel });
+  await writeAudit(ctx.admin, { ...ctx.actor, action: 'broker_status_changed', entityType: 'broker', entityId: brokerKey, previous: { status: previous }, next: { status, note: note || null } });
+  return { status: 200, body: { ok: true, unchanged: false } };
+}
+
+async function statusHistory(ctx: RiskCtx, brokerKey: string): Promise<RiskReply> {
+  const { data, error } = await ctx.admin.from('broker_status_history').select('previous_status, new_status, note, changed_by_label, changed_at').eq('owner_id', ctx.ownerId).eq('broker_key', brokerKey).order('changed_at', { ascending: false }).limit(30);
+  if (error) return { status: 500, body: { error: error.message } };
+  return { status: 200, body: { ok: true, entries: (data ?? []).map((r) => ({ previous: String(r.previous_status), status: String(r.new_status), note: r.note ?? '', by: String(r.changed_by_label ?? ''), at: String(r.changed_at) })) } };
+}
+
+/** Every invoice of one broker with its purchase and payment dates, for the payment analytics and the six-month chart. */
+async function brokerHistory(ctx: RiskCtx, brokerKey: string): Promise<RiskReply> {
+  const { admin, ownerId } = ctx;
+  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ownerId)(admin.from('portal_upload_accounts').select('id, label')).order('id').range(from, to));
+  const ids = accounts.map((a) => Number(a.id));
+  if (!ids.length) return { status: 200, body: { ok: true, today: ctx.today, rows: [], withoutPurchaseDate: 0 } };
+  const labels = new Map<number, string>(accounts.map((a) => [Number(a.id), String(a.label ?? '')]));
+  const [rows, missing] = await Promise.all([
+    ctx.fetchAll<Record<string, unknown>>((from, to) =>
+      forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('account_id, invoice_key, invoice_no, amount, balance, purchase_date, paid_date')).eq('broker_key', brokerKey).not('purchase_date', 'is', null).order('purchase_date', { ascending: false }).order('account_id').order('invoice_key').range(from, to)
+    ),
+    forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).eq('broker_key', brokerKey).is('purchase_date', null),
+  ]);
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      today: ctx.today,
+      withoutPurchaseDate: missing.count ?? 0,
+      rows: rows.map((r) => ({
+        accountId: Number(r.account_id),
+        invoiceKey: Number(r.invoice_key),
+        invoiceNo: String(r.invoice_no ?? ''),
+        clientLabel: labels.get(Number(r.account_id)) ?? '',
+        amount: Number(r.amount),
+        balance: Number(r.balance),
+        purchaseDate: String(r.purchase_date),
+        paidDate: r.paid_date ? String(r.paid_date) : null,
+      })),
+    },
+  };
+}
+
+/** Returns a reply for the risk actions, or null when `action` is not one of them. */
+export async function handleRisk(action: string, body: Record<string, unknown>, ctx: RiskCtx): Promise<RiskReply | null> {
+  if (action === 'risk_config') return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
+  if (action === 'risk_config_save' || action === 'risk_config_reset') {
+    if (!ctx.canManage) return { status: 403, body: { error: 'Only the team owner can change the scoring settings.' } };
+    if (action === 'risk_config_reset') return await saveConfig(ctx, merge(null), 'risk_config_reset', 'Restored default settings');
+    return await saveConfig(ctx, merge(body.config as Partial<RiskConfig>), 'risk_config_changed', String(body.note ?? '').slice(0, 200));
+  }
+  if (action === 'broker_history') {
+    const key = String(body.brokerKey ?? '');
+    return key ? await brokerHistory(ctx, key) : { status: 400, body: { error: 'Missing broker.' } };
+  }
+  if (action === 'risk_recalculate') {
+    const key = typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null;
+    return { status: 200, body: { ok: true, ...(await recalculateAndSave(ctx, key, 'manual')) } };
+  }
+  if (action === 'broker_score_history' || action === 'broker_status_history') {
+    const key = String(body.brokerKey ?? '');
+    if (!key) return { status: 400, body: { error: 'Missing broker.' } };
+    return action === 'broker_score_history' ? await scoreHistory(ctx, key) : await statusHistory(ctx, key);
+  }
+  if (action === 'broker_status_set') return await setStatus(ctx, body);
+  if (action === 'broker_list') return await brokerList(ctx, body);
+  if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
+  return null;
+}

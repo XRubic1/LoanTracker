@@ -32,3 +32,11 @@ verify_jwt = false
 # Daily client summary. Runs from pg_cron (see migration 20261207100000) or a signed-in person; auth is checked inside.
 [functions.client-daily]
 verify_jwt = false
+
+# Broker MC lookup (Compass, TruFunding, Factors Network). Auth is checked inside.
+[functions.mc-lookup]
+verify_jwt = false
+
+# Aging Invoices (broker risk module). Auth is checked inside.
+[functions.aging-invoices]
+verify_jwt = false

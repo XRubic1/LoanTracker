@@ -1,3 +1,4 @@
+import type { BrokerMonthRow } from '@/lib/brokerRisk';
 import type { BatchRow } from '@/lib/batchPattern';
 import { getSupabase } from '@/lib/supabase';
 import type { ConcentrationClient } from '@/lib/brokerConcentration';
@@ -375,3 +376,32 @@ export async function loadInvoiceDetail(accountId: number, inv: OpenInvoice): Pr
   });
   return raw.detail;
 }
+
+/** Every broker's invoices per month across all clients, from the saved Broker Credit history. */
+export async function loadBrokerCredit(): Promise<{ today: string; rows: BrokerMonthRow[] }> {
+  const raw = await call<{ today: string; rows: Record<string, unknown>[] }>({ action: 'broker_credit' });
+  const n = (v: unknown) => Number(v ?? 0);
+  return {
+    today: raw.today,
+    rows: raw.rows.map((r) => ({
+      broker_key: String(r.broker_key),
+      broker_name: String(r.broker_name),
+      month: String(r.month),
+      billed_count: n(r.billed_count),
+      billed_amount: n(r.billed_amount),
+      paid_count: n(r.paid_count),
+      paid_amount: n(r.paid_amount),
+      days_sum: n(r.days_sum),
+      days_count: n(r.days_count),
+      late_count: n(r.late_count),
+      open_count: n(r.open_count),
+      open_amount: n(r.open_amount),
+      open45_count: n(r.open45_count),
+      open45_amount: n(r.open45_amount),
+      clients: n(r.clients),
+    })),
+  };
+}
+
+/** Reads one client's last 12 months of invoices and broker payment dates into the Broker Credit history. Takes a while. */
+export const collectBrokerHistory = (accountId: number) => call<{ ok: true; invoices: number; withPaidDate: number }>({ action: 'broker_collect', accountId });

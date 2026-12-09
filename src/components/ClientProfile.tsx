@@ -258,10 +258,12 @@ interface Props {
   onEdit?: (clientId: number) => void;
   /** Opens the client details (expenses and the new-client review). */
   onDetails?: (clientId: number) => void;
+  /** Extra buttons in the header (Super Admin adds the broker-risk recalculation). */
+  extraActions?: ReactNode;
 }
 
 /** One client on one page: money, A/R trend, batches, brokers, loans, reserves, fuel, insurance and accidents. */
-export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientInsurance, onClose, onEdit, onDetails }: Props) {
+export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientInsurance, onClose, onEdit, onDetails, extraActions }: Props) {
   const client = useMemo(() => clients.find((c) => nameKey(c.name) === nameKey(name)) ?? null, [clients, name]);
   const facts = useMemo(() => profileFacts(name, { loans, reserves, aaaDues, clientInsurance }), [name, loans, reserves, aaaDues, clientInsurance]);
   const motus = useMotusAutoCheckContext();
@@ -480,6 +482,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           </div>
           <div className="flex items-center gap-2">
             {refreshError && <span className="max-w-[16rem] truncate text-xs text-red" title={refreshError}>{refreshError}</span>}
+            {extraActions}
             <button
               type="button"
               onClick={() => void refresh()}

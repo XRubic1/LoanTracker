@@ -30,7 +30,8 @@ const tidyNote = (t: string) =>
 
 const niceDate = (iso: string | null) => (iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(2, 4)}` : '');
 
-function Modal({ accountId, inv, onClose }: { accountId: number; inv: OpenInvoice; onClose: () => void }) {
+/** The invoice opened under its row: the quick facts, the AI summary and the notes. */
+function InvoicePanel({ accountId, inv }: { accountId: number; inv: OpenInvoice }) {
   const [d, setD] = useState<InvoiceDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const today = todayEt();
@@ -50,18 +51,10 @@ function Modal({ accountId, inv, onClose }: { accountId: number; inv: OpenInvoic
   );
   const notes = d ? [...d.notes].reverse() : [];
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
-      <div className="max-h-[85vh] w-full max-w-xl overflow-auto rounded-xl border border-border bg-panel p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-base font-semibold text-ink">Invoice #{inv.invoiceNo}</div>
-            <div className="truncate text-xs text-muted">{inv.broker}</div>
-          </div>
-          <button type="button" onClick={onClose} className="rounded px-2 text-lg leading-none text-muted hover:text-ink" aria-label="Close">×</button>
-        </div>
-
+    <div className="rounded-lg border border-border bg-panel p-3">
+      <div className="max-w-xl">
         {d && (
-          <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+          <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
             <span className={`rounded px-2 py-0.5 ${d.payDate ? (d.overdue ? 'bg-red/15 text-red' : 'bg-green/15 text-green') : 'bg-border text-muted'}`}>
               {d.payDate ? (d.overdue ? `Pay date passed ${niceDate(d.payDate)}` : `Will pay ${niceDate(d.payDate)}`) : 'No pay date'}
             </span>
@@ -126,7 +119,8 @@ function Modal({ accountId, inv, onClose }: { accountId: number; inv: OpenInvoic
   );
 }
 
-function Invoices({ list, bucket, today, onPick }: { list: OpenInvoice[]; bucket: Bucket; today: string; onPick: (i: OpenInvoice) => void }) {
+function Invoices({ list, bucket, today, accountId }: { list: OpenInvoice[]; bucket: Bucket; today: string; accountId: number }) {
+  const [openKey, setOpenKey] = useState<number | null>(null);
   const [by, setBy] = useState<'days' | 'balance' | 'broker' | 'invoiceNo'>('days');
   const [dir, setDir] = useState<1 | -1>(-1);
   const rows = list
@@ -146,16 +140,26 @@ function Invoices({ list, bucket, today, onPick }: { list: OpenInvoice[]; bucket
   return (
     <table className="w-full text-[11px] leading-5">
       <thead className="text-[10px] text-muted">
-        <tr>{head('invoiceNo', 'Invoice')}{head('broker', 'Broker')}{head('days', 'Days', true)}{head('balance', 'Balance', true)}</tr>
+        <tr><th className="w-4" />{head('invoiceNo', 'Invoice')}{head('broker', 'Broker')}{head('days', 'Days', true)}{head('balance', 'Balance', true)}</tr>
       </thead>
       <tbody>
         {rows.map(({ i, days }) => (
-          <tr key={i.invoiceKey} onClick={() => onPick(i)} className={`cursor-pointer border-t ${FAINT} hover:bg-surface`}>
-            <td className="w-20 px-2 font-semibold tabular-nums text-accent">#{i.invoiceNo}</td>
-            <td className="max-w-0 truncate px-2 text-ink" title={i.broker}>{i.broker}</td>
-            <td className={`w-14 px-2 text-right tabular-nums ${days > 60 ? 'text-red' : 'text-muted'}`}>{days}d</td>
-            <td className="w-24 px-2 text-right tabular-nums text-ink">{formatMoney(i.balance)}</td>
-          </tr>
+          <Fragment key={i.invoiceKey}>
+            <tr onClick={() => setOpenKey((k) => (k === i.invoiceKey ? null : i.invoiceKey))} className={`cursor-pointer border-t ${FAINT} hover:bg-surface`}>
+              <td className="w-4 pl-1 text-muted">{openKey === i.invoiceKey ? '▾' : '▸'}</td>
+              <td className="w-20 px-2 font-semibold tabular-nums text-accent">#{i.invoiceNo}</td>
+              <td className="max-w-0 truncate px-2 text-ink" title={i.broker}>{i.broker}</td>
+              <td className={`w-14 px-2 text-right tabular-nums ${days > 60 ? 'text-red' : 'text-muted'}`}>{days}d</td>
+              <td className="w-24 px-2 text-right tabular-nums text-ink">{formatMoney(i.balance)}</td>
+            </tr>
+            {openKey === i.invoiceKey && (
+              <tr>
+                <td colSpan={5} className="pb-2 pt-1">
+                  <InvoicePanel accountId={accountId} inv={i} />
+                </td>
+              </tr>
+            )}
+          </Fragment>
         ))}
       </tbody>
     </table>
@@ -169,7 +173,6 @@ export function AgingPage() {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'over45', dir: -1 });
   const [openId, setOpenId] = useState<number | null>(null);
   const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
-  const [picked, setPicked] = useState<{ id: number; inv: OpenInvoice } | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const today = todayEt();
   const started = useRef(false);
@@ -298,7 +301,7 @@ export function AgingPage() {
                         ) : !b || !Array.isArray(inv) ? (
                           <span className="text-muted">Loading aging…</span>
                         ) : (
-                          <div className="max-w-md overflow-hidden rounded-lg border border-border bg-panel">
+                          <div className="max-w-2xl overflow-hidden rounded-lg border border-border bg-panel">
                             {BUCKETS.map((k, n) => {
                               const total = Object.values(b).reduce((t, x) => t + x.amount, 0);
                               const pct = total > 0 ? (b[k].amount / total) * 100 : 0;
@@ -320,7 +323,7 @@ export function AgingPage() {
                                   </button>
                                   {openBucket === k && (
                                     <div className={`border-t ${FAINT} bg-surface/40 px-3 py-1.5`}>
-                                      <Invoices list={inv} bucket={k} today={today} onPick={(i) => setPicked({ id: c.id, inv: i })} />
+                                      <Invoices list={inv} bucket={k} today={today} accountId={c.id} />
                                     </div>
                                   )}
                                 </div>
@@ -337,7 +340,6 @@ export function AgingPage() {
           </tbody>
         </table>
       </div>
-      {picked && <Modal accountId={picked.id} inv={picked.inv} onClose={() => setPicked(null)} />}
     </div>
   );
 }

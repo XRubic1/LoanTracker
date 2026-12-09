@@ -9,6 +9,8 @@ import {
   type AdminClientRow,
   type AdminInsuranceRow,
   type AdminLoanRow,
+  fetchAdminDashboardData,
+  type AdminDashboardData,
 } from '@/lib/supabase-db';
 import {
   getClientInsuranceStatusLabel,
@@ -16,21 +18,18 @@ import {
 } from '@/lib/clientInsuranceUtils';
 import {
   fmt,
-  fmtDate,
   getLoanOverdueCount,
-  getLoanOverdueStatusLabel,
-  getLoanProviderDisplay,
   getLoanRemaining,
-  isDueThisWeek,
 } from '@/lib/utils';
-import { Modal } from '@/components/Modal';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
 import { MergeClientsModal, WebSetupModal } from '@/components/superAdmin/AdminClientTools';
 import { findDuplicateClients, type MergeCandidate } from '@/lib/clientMerge';
 import { nameKey } from '@/lib/watchList';
 import { refreshAnalysis } from '@/lib/clientAnalysisApi';
-import { Badge } from '@/components/Badge';
 import type { Loan } from '@/types';
+import { SyncAllButton } from '@/components/superAdmin/SyncAllButton';
+import { ClientRecalc } from '@/components/superAdmin/ClientRecalc';
+import { AdminClientProfile } from '@/components/superAdmin/AdminDashboardTab';
 
 type ViewFilter = 'all' | 'risky' | 'noweb';
 type WebState = 'none' | 'login' | 'data';
@@ -49,24 +48,6 @@ function isInsuranceRisky(row: AdminInsuranceRow): boolean {
   if (s === 'inactive' || s === 'out') return true;
   if (s.includes('cancellation') || s.includes('cancelled') || s.includes('canceled')) return true;
   return isClientInsuranceCancellationWithDate(row.insurance);
-}
-
-/** Status badge for a loan in the client detail modal. */
-function getLoanStatus(loan: Loan): {
-  variant: 'due' | 'overdue' | 'ok' | 'closed';
-  label: string;
-} {
-  if (isLoanClosed(loan)) return { variant: 'closed', label: 'Closed' };
-  try {
-    const overdueLabel = getLoanOverdueStatusLabel(loan);
-    if (overdueLabel) {
-      return { variant: 'overdue', label: overdueLabel };
-    }
-    if (isDueThisWeek(loan)) return { variant: 'due', label: 'Open' };
-  } catch {
-    // ignore
-  }
-  return { variant: 'ok', label: 'Pending' };
 }
 
 interface ClientLoanSummary {
@@ -101,12 +82,14 @@ function findByClientName<T extends { companyId: number | null }>(
 }
 
 /**
- * Build per-client loan + risk summaries for clients that have (or had) loans.
+ * Build per-client loan + risk summaries: every client that has (or had) loans, plus every other known client
+ * (the Clients registry and clients with a portal login) shown with zero loans.
  * Risk = overdue loans or insurance cancellation/inactive (not user notes).
  */
 function buildClientSummaries(
   loans: AdminLoanRow[],
-  insurance: AdminInsuranceRow[]
+  insurance: AdminInsuranceRow[],
+  others: { name: string; companyId: number | null; companyName: string | null }[] = []
 ): ClientLoanSummary[] {
   const map = new Map<string, ClientLoanSummary>();
 
@@ -153,7 +136,16 @@ function buildClientSummaries(
     }
   }
 
-  const withLoans = [...map.values()].filter((r) => r.totalLoans > 0);
+  // Clients without any loan: added once per name, and only when no loan row already carries that name (a login may sit
+  // under another team than the loans do).
+  const seen = new Set([...map.values()].map((r) => normName(r.clientName)));
+  for (const o of others) {
+    const n = normName(o.name);
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    ensure(o.name, o.companyId, o.companyName);
+  }
+  const withLoans = [...map.values()];
 
   for (const row of withLoans) {
     const risks: string[] = [];
@@ -190,7 +182,7 @@ function buildClientSummaries(
 }
 
 /**
- * Super Admin view: clients who have had loans, loan counts, and risk signals.
+ * Super Admin view: every client (with or without loans), loan counts, and risk signals.
  */
 export function AdminClientsTab() {
   const [loans, setLoans] = useState<AdminLoanRow[]>([]);
@@ -239,10 +231,14 @@ export function AdminClientsTab() {
     void load();
   }, [load]);
 
-  const summaries = useMemo(
-    () => buildClientSummaries(loans, insurance),
-    [loans, insurance]
-  );
+  const summaries = useMemo(() => {
+    const inFilter = (id: number | null) => companyFilter === 'all' || id === companyFilter;
+    const others = [
+      ...registry.filter((c) => inFilter(c.companyId)).map((c) => ({ name: c.client.name, companyId: c.companyId, companyName: c.companyName })),
+      ...portal.filter((a) => inFilter(a.companyId)).map((a) => ({ name: a.label, companyId: a.companyId, companyName: a.companyName })),
+    ];
+    return buildClientSummaries(loans, insurance, others);
+  }, [loans, insurance, registry, portal, companyFilter]);
 
   /**
    * Web (portal) state per client name. A login belongs to a client by the registry client it is linked to, and by its
@@ -327,22 +323,28 @@ export function AdminClientsTab() {
     return { clients: summaries.length, risky, openLoans, outstanding, web };
   }, [summaries, webOf]);
 
-  /** Loans for the selected client (same team + name), newest first. */
-  const selectedLoans = useMemo(() => {
+  /** Everything the client profile needs (reserves, dues, all clients), read once when the first client is opened. */
+  const [full, setFull] = useState<AdminDashboardData | null>(null);
+  const [fullError, setFullError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selected || full) return;
+    let live = true;
+    fetchAdminDashboardData().then(
+      (d) => live && setFull(d),
+      (e) => live && setFullError(e instanceof Error ? e.message : 'Could not open the client.')
+    );
+    return () => {
+      live = false;
+    };
+  }, [selected, full]);
+
+  /** The portal logins that belong to the opened client (by name, or by the registry client they are linked to). */
+  const selectedAccounts = useMemo(() => {
     if (!selected) return [];
-    return loans
-      .filter(
-        (r) =>
-          r.companyId === selected.companyId &&
-          normName(r.loan.client) === normName(selected.clientName)
-      )
-      .sort((a, b) => {
-        const aStart = a.loan.startDate || '';
-        const bStart = b.loan.startDate || '';
-        if (aStart !== bStart) return bStart.localeCompare(aStart);
-        return Number(b.loan.id) - Number(a.loan.id);
-      });
-  }, [loans, selected]);
+    return portal
+      .filter((a) => nameKey(a.label) === nameKey(selected.clientName) || (a.clientId != null && registry.some((c) => c.client.id === a.clientId && nameKey(c.client.name) === nameKey(selected.clientName))))
+      .map((a) => ({ id: a.accountId, label: a.label }));
+  }, [selected, portal, registry]);
 
   return (
     <div className="h-full min-h-0 flex flex-col gap-2">
@@ -352,11 +354,15 @@ export function AdminClientsTab() {
         </div>
       )}
 
+      <div className="flex-shrink-0">
+        <SyncAllButton />
+      </div>
+
       <div className="flex-shrink-0 flex flex-wrap gap-2 items-center">
         {!loading && (
           <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted2 tabular-nums">
             <span>
-              <span className="text-ink font-medium">{stats.clients}</span> with loans
+              <span className="text-ink font-medium">{stats.clients}</span> clients
             </span>
             <span className={stats.risky > 0 ? 'text-red' : undefined}>
               <span className="font-medium">{stats.risky}</span> risky
@@ -460,7 +466,7 @@ export function AdminClientsTab() {
           <p className="text-muted2 text-[12px]">
             {viewFilter === 'risky'
               ? 'No risky clients with loans.'
-              : 'No clients with loans match filters.'}
+              : 'No clients match filters.'}
           </p>
         </div>
       ) : (
@@ -546,96 +552,25 @@ export function AdminClientsTab() {
         </div>
       )}
 
-      <Modal
-        open={selected != null}
-        onClose={() => setSelected(null)}
-        title={
-          selected
-            ? `${selected.clientName}${selected.companyName ? ` · ${selected.companyName}` : ''}`
-            : 'Client loans'
-        }
-        panelClassName="panel-surface rounded-xl p-5 w-[820px] max-w-[95vw] max-h-[85vh] flex flex-col"
-      >
-        {selected && (
-          <>
-            <p className="text-[11px] text-muted2 mb-3 tabular-nums">
-              {selected.totalLoans} loan{selected.totalLoans === 1 ? '' : 's'}
-              {' · '}
-              {selected.openLoans} open
-              {' · '}
-              <span className={selected.outstanding > 0 ? 'text-ink' : undefined}>
-                {fmt(selected.outstanding)} outstanding
-              </span>
-            </p>
-            <div className="overflow-auto admin-table-scroll min-h-0 flex-1 -mx-1">
-              <table className="w-full border-collapse text-[12px] min-w-[700px]">
-                <thead className="sticky top-0 z-[1]">
-                  <tr className="border-b border-border bg-[var(--color-panel)] text-[10px] uppercase tracking-wider text-label">
-                    <th className="text-left font-normal px-3 py-1.5">Loan #</th>
-                    <th className="text-left font-normal px-3 py-1.5">Provider</th>
-                    <th className="text-left font-normal px-3 py-1.5">Given out</th>
-                    <th className="text-right font-normal px-3 py-1.5">Installment</th>
-                    <th className="text-right font-normal px-3 py-1.5">Balance</th>
-                    <th className="text-center font-normal px-3 py-1.5">Deducted</th>
-                    <th className="text-left font-normal px-3 py-1.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedLoans.map(({ loan }) => {
-                    const status = getLoanStatus(loan);
-                    const remaining = getLoanRemaining(loan);
-                    return (
-                      <tr
-                        key={loan.id}
-                        className="border-b border-border last:border-b-0 row-hover"
-                      >
-                        <td className="px-3 py-1.5 text-muted2 tabular-nums font-mono text-[11px]">
-                          {loan.ref || '—'}
-                        </td>
-                        <td className="px-3 py-1.5 text-muted2">
-                          {getLoanProviderDisplay(loan)}
-                        </td>
-                        <td
-                          className="px-3 py-1.5 tabular-nums text-ink"
-                          title="First installment / loan start date"
-                        >
-                          {fmtDate(loan.startDate)}
-                        </td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-ink">
-                          {fmt(loan.installment)}
-                        </td>
-                        <td
-                          className={`px-3 py-1.5 text-right tabular-nums font-medium ${
-                            remaining > 0 ? 'text-ink' : 'text-muted2'
-                          }`}
-                        >
-                          {fmt(remaining)}
-                        </td>
-                        <td className="px-3 py-1.5 text-center tabular-nums">
-                          <span className="text-ink font-medium">{loan.paidCount}</span>
-                          <span className="text-muted2">/{loan.totalInstallments}</span>
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <Badge variant={status.variant}>{status.label}</Badge>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex justify-end pt-3">
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="py-1.5 px-3.5 rounded-lg border border-border text-muted2 text-xs font-medium hover:border-accent hover:text-accent"
-              >
-                Close
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
+      {selected && !full && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-ink" onClick={() => setSelected(null)}>
+          <div className="panel-surface rounded-xl px-5 py-3">{fullError ?? 'Opening the client…'}</div>
+        </div>
+      )}
+      {selected && full && (
+        <AdminClientProfile
+          key={selected.key}
+          ownerId={full.companies.find((c) => c.id === selected.companyId)?.ownerId ?? null}
+          name={selected.clientName}
+          clients={full.clients.filter((r) => r.companyId === selected.companyId).map((r) => r.client)}
+          loans={full.loans.filter((r) => r.companyId === selected.companyId).map((r) => r.loan)}
+          reserves={full.reserves.filter((r) => r.companyId === selected.companyId).map((r) => r.reserve)}
+          aaaDues={full.dues.filter((r) => r.companyId === selected.companyId).map((r) => r.due)}
+          clientInsurance={full.insurance.filter((r) => r.companyId === selected.companyId).map((r) => r.insurance)}
+          extraActions={<ClientRecalc accounts={selectedAccounts} />}
+          onClose={() => setSelected(null)}
+        />
+      )}
       {setup && (
         <WebSetupModal
           clientName={setup.clientName}

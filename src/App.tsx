@@ -19,6 +19,9 @@ import { BrokerConcentrationPage } from '@/pages/BrokerConcentrationPage';
 import { BatchesPage } from '@/pages/BatchesPage';
 import { ClientsPage } from '@/pages/ClientsPage';
 import { AgingPage } from '@/pages/AgingPage';
+import { AgingInvoicesPage } from '@/pages/AgingInvoicesPage';
+import { BrokerRiskPage } from '@/pages/BrokerRiskPage';
+import { BrokerCreditPage } from '@/pages/BrokerCreditPage';
 import { WorksheetPage } from '@/pages/WorksheetPage';
 import { UserActivityPage } from '@/pages/UserActivityPage';
 import { ApiMonitoringPage } from '@/pages/ApiMonitoringPage';
@@ -713,6 +716,9 @@ export default function App() {
         {page === 'concentration' && <BrokerConcentrationPage />}
         {page === 'clientReserves' && <ClientReservesPage />}
         {page === 'aging' && <AgingPage />}
+        {page === 'agingInvoices' && <AgingInvoicesPage />}
+        {page === 'brokerRisk' && <BrokerRiskPage />}
+        {page === 'brokerCredit' && <BrokerCreditPage />}
         {page === 'dailySummary' && <DailySummaryPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (

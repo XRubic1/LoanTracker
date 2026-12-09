@@ -28,11 +28,11 @@ export function paperworkRecipients(brokerEmails: string): string {
 /** Whether anyone besides the archive would get the email. */
 export const hasBrokerAddress = (addresses: string[]) => addresses.some((a) => a.toLowerCase() !== ARCHIVE_EMAIL);
 
-/** Subject and text of the paperwork email; the load number is left out when the invoice has none. */
+/** Subject and text of the paperwork email. The subject is only the load number (the invoice number when it has none). */
 export function paperworkEmail(invoiceNo: string, loadNo: string): { subject: string; body: string } {
   const load = loadNo.trim() ? ` Load# ${loadNo.trim()}` : '';
   return {
-    subject: `Inv# ${invoiceNo}${load} Paperwork Packet`,
+    subject: load ? load.trim() : `Inv# ${invoiceNo}`,
     body: [
       'Hi,',
       '',

@@ -72,7 +72,7 @@ export async function buildInvoiceDetail(session: PortalSession, invoiceKey: num
       category,
       label: LABEL[category],
       problem: PROBLEMS.includes(category),
-      workingOn: lastBy || clean(p.workingOn, 120),
+      workingOn: lastBy,
       payDate,
       amount: Number.isFinite(Number(p.amount)) && Number(p.amount) > 0 ? Number(p.amount) : null,
       overdue: payDate != null && payDate < today,

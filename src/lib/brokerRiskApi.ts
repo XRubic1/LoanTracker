@@ -1,0 +1,143 @@
+import { call } from '@/lib/agingInvoicesApi';
+import type { HistoryRow } from '@/lib/brokerAnalytics';
+import type { BrokerStatus } from '@/lib/brokerStatus';
+import type { BrokerScore, RiskConfig } from '@/lib/riskScoring';
+
+export interface ConfigReply {
+  version: number;
+  config: RiskConfig;
+  /** Only the team owner may save changes. */
+  canManage: boolean;
+  versions: { version: number; note: string; createdAt: string; by: string }[];
+}
+
+export interface BrokerProfile {
+  status: BrokerStatus;
+  statusNote: string;
+  statusChangedAt: string | null;
+  statusChangedBy: string;
+  /** The latest saved score and the one before it, for movement. */
+  lastSavedScore: number | null;
+  previousScore: number | null;
+  lastCalculatedAt: string | null;
+}
+
+export type ScoredBroker = BrokerScore & { profile: BrokerProfile };
+
+export interface ScoresReply {
+  scope: 'all' | 'team';
+  today: string;
+  version: number;
+  canManage: boolean;
+  brokers: ScoredBroker[];
+  /** Invoices in the broker history that have no purchase date yet (the history needs a refresh). */
+  purchaseDateMissing: number;
+}
+
+export const loadRiskConfig = () => call<ConfigReply>({ action: 'risk_config' });
+export const saveRiskConfig = (config: RiskConfig, note: string) => call<ConfigReply>({ action: 'risk_config_save', config, note });
+export const resetRiskConfig = () => call<ConfigReply>({ action: 'risk_config_reset' });
+/** Without a broker key the list comes back without each broker's parameter breakdown (it is large); ask for one broker to get it. */
+export const loadBrokerScores = (brokerKey?: string) => call<ScoresReply>({ action: 'broker_scores', brokerKey });
+
+export interface HistoryReply {
+  today: string;
+  rows: HistoryRow[];
+  /** Invoices of this broker that have no purchase date yet and are left out. */
+  withoutPurchaseDate: number;
+}
+export const loadBrokerHistory = (brokerKey: string) => call<HistoryReply>({ action: 'broker_history', brokerKey });
+
+export interface ScoreHistoryEntry {
+  id: number;
+  score: number | null;
+  previousScore: number | null;
+  classification: string | null;
+  coverage: number | null;
+  configVersion: number;
+  trigger: string;
+  calculatedAt: string;
+}
+export interface StatusHistoryEntry {
+  previous: BrokerStatus;
+  status: BrokerStatus;
+  note: string;
+  by: string;
+  at: string;
+}
+
+/** Recalculates and saves the scores (a history row only where something changed). */
+export const recalculateScores = (brokerKey?: string) => call<{ brokers: number; changed: number; version: number }>({ action: 'risk_recalculate', brokerKey });
+export const loadScoreHistory = (brokerKey: string) => call<{ entries: ScoreHistoryEntry[] }>({ action: 'broker_score_history', brokerKey });
+export const loadStatusHistory = (brokerKey: string) => call<{ entries: StatusHistoryEntry[] }>({ action: 'broker_status_history', brokerKey });
+export const setBrokerStatus = (brokerKey: string, brokerName: string, status: BrokerStatus, note: string) => call<{ unchanged: boolean }>({ action: 'broker_status_set', brokerKey, brokerName, status, note });
+
+export interface RefreshStart {
+  token: string;
+  accounts: { id: number; label: string }[];
+}
+export const startBrokerRefresh = (brokerKey: string) => call<RefreshStart>({ action: 'broker_refresh_start', brokerKey });
+export const refreshBrokerAccount = (brokerKey: string, token: string, accountId: number) =>
+  call<{ result: { added: number; updated: number; removed: number; historyWarning: string | null } }>({ action: 'broker_refresh_account', brokerKey, token, accountId });
+export const finishBrokerRefresh = (brokerKey: string, token: string, failed: boolean, error?: string) =>
+  call<{ recalculated: boolean }>({ action: 'broker_refresh_finish', brokerKey, token, failed, error });
+
+export interface SyncRun {
+  id: number;
+  client: string;
+  trigger: string;
+  startedAt: string;
+  finishedAt: string | null;
+  status: string;
+  processed: number;
+  added: number;
+  updated: number;
+  removed: number;
+  noPurchaseDate: number;
+  error: string | null;
+}
+export interface SyncStatus {
+  nightlyEnabled: boolean;
+  lastSuccess: string | null;
+  recent: SyncRun[];
+  problems: SyncRun[];
+}
+export const loadSyncStatus = () => call<SyncStatus>({ action: 'sync_status' });
+
+export interface AuditEntry {
+  id: number;
+  who: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  previous: unknown;
+  next: unknown;
+  at: string;
+}
+export const loadAudit = (page: number, entityType: string) => call<{ total: number; pageSize: number; entries: AuditEntry[] }>({ action: 'audit_list', page, entityType });
+
+export interface ListQuery {
+  page: number;
+  search: string;
+  classification: string;
+  status: string;
+  sort: 'score' | 'balance' | 'volume' | 'name' | 'invoices';
+  dir: 'asc' | 'desc';
+  exposureOnly: boolean;
+}
+export interface ListReply {
+  scope: 'all' | 'team';
+  canManage: boolean;
+  today: string;
+  /** Brokers matching the filters, and all saved brokers. */
+  total: number;
+  all: number;
+  pageSize: number;
+  /** When the saved scores were last calculated (null = never). */
+  calculatedAt: string | null;
+  version: number | null;
+  purchaseDateMissing: number;
+  brokers: ScoredBroker[];
+}
+/** One page of the saved scores, filtered and sorted by the database. Fast: it reads no invoices. */
+export const loadBrokerList = (q: ListQuery) => call<ListReply>({ action: 'broker_list', ...q, pageSize: 50 });

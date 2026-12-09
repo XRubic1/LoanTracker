@@ -234,6 +234,11 @@ export async function listOpenInvoices(session: PortalSession): Promise<OpenInvo
     .map((i) => ({ invoiceKey: i.invoiceKey, invoiceNo: i.invoiceNo, broker: i.debtorName, amount: i.amount, balance: i.balance, date: i.invoiceDate as string }));
 }
 
+/** Every invoice of the last year (paid and open) with the dates, balance and broker filled in. */
+export async function listLastYearInvoices(session: PortalSession): Promise<PortalInvoice[]> {
+  return await lastYearRows(session);
+}
+
 /** The portal may cap one list at about this many rows (see findBatch). */
 const PORTAL_CAP = 1000;
 
@@ -1037,6 +1042,16 @@ export interface PortalInvoiceNote {
   by: string;
 }
 
+/** Who wrote a note (the portal's "By" column); only the field names the portal is known to use, never a guess. */
+function noteAuthor(row: Record<string, unknown>): string {
+  const known = ['UserKey', 'By', 'EnteredBy', 'UserName', 'CreatedBy', 'AddedBy', 'WhoName', 'User', 'NoteBy', 'NoteUser', 'ByUser', 'Author'];
+  for (const k of known) {
+    const v = String(row[k] ?? '').trim();
+    if (v && !/^\d+$/.test(v)) return v;
+  }
+  return '';
+}
+
 /** The notes written on an invoice in the portal (the Notes tab of its details page), oldest first. */
 export async function getInvoiceNotes(session: PortalSession, invoiceKey: number): Promise<PortalInvoiceNote[]> {
   const data = await portalGet(session, 'invoicesdetailsNotesUrl_trufunding', 'invoicedetailsnotes', {
@@ -1051,7 +1066,7 @@ export async function getInvoiceNotes(session: PortalSession, invoiceKey: number
       date: portalDate(row.WhenDate),
       note: String(row.Notes ?? '').trim(),
       response: String(row.Response ?? '').trim(),
-      by: String(row.EnteredBy ?? row.UserName ?? row.CreatedBy ?? row.AddedBy ?? row.WhoName ?? row.User ?? row.NoteBy ?? '').trim(),
+      by: noteAuthor(row),
     }))
     .filter((n) => n.note || n.response)
     .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
