@@ -11,6 +11,8 @@ export interface InvoiceFields {
   debtorAddress: string;
   loadNumber: string;
   amount: number;
+  /** Printed at the bottom; the amount when left out. */
+  total?: number;
 }
 
 /** Where each value sits on the template page (PDF points), copied from the invoice generator. */
@@ -30,6 +32,12 @@ const POS = {
 export function lineAmount(value: number): string {
   const [whole, cents] = value.toFixed(2).split('.');
   return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${cents}`;
+}
+
+/** "2,250.00", "$2250" → 2250; NaN when it is not a number. */
+export function parseMoney(text: string): number {
+  const n = Number(text.replace(/[$,\s]/g, ''));
+  return text.trim() && Number.isFinite(n) ? n : NaN;
 }
 
 /** The total is US style ($2,250.00). */
@@ -73,7 +81,7 @@ export async function buildInvoicePdf(fields: InvoiceFields): Promise<Uint8Array
     { text: line1, pos: POS.addressLine1 },
     { text: line2, pos: POS.addressLine2 },
     { text: lineAmount(fields.amount), pos: POS.amount },
-    { text: totalAmount(fields.amount), pos: POS.total },
+    { text: totalAmount(fields.total ?? fields.amount), pos: POS.total },
   ];
   for (const { text, pos, bold: isBold } of items) {
     if (!text.trim()) continue;
