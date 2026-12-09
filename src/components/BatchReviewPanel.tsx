@@ -577,8 +577,10 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
     setReviewed((s) => new Set(s).add(invoice.invoice_key));
     go(index + 1);
   };
-  const left = useMemo(() => (loaded && loaded?.pages.some((p) => p.kind === 'rc') ? 'rc' : loaded?.pages.some((p) => p.kind === 'other') ? 'other' : 'all') as PageKind | 'all', [loaded]);
-  const right = useMemo(() => (loaded ? (loaded.pages.some((p) => p.kind === 'bol') ? 'bol' : loaded.pages.some((p) => p.kind === 'other') ? 'other' : 'all') : 'all') as PageKind | 'all', [loaded]);
+  // Where each pane starts is decided once, when the invoice opens, and never changed afterwards: pages stay where they are
+  // while scanned pages are read. While scans are still being read the left pane shows every page in document order.
+  const left = useMemo(() => (!loaded ? 'all' : loaded.scanning > 0 ? 'all' : loaded.pages.some((p) => p.kind === 'rc') ? 'rc' : loaded.pages.some((p) => p.kind === 'other') ? 'other' : 'all') as PageKind | 'all', [loaded]);
+  const right = useMemo(() => (!loaded ? 'all' : loaded.pages.some((p) => p.kind === 'bol') ? 'bol' : loaded.scanning > 0 ? 'all' : loaded.pages.some((p) => p.kind === 'other') ? 'other' : 'all') as PageKind | 'all', [loaded]);
 
   const last = rows.length - 1;
   const nav = 'flex h-8 w-8 items-center justify-center rounded-md border border-border text-ink hover:border-accent disabled:opacity-30';
@@ -664,8 +666,8 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
             <p className="p-6 text-sm text-muted">Downloading the documents…</p>
           ) : (
             <div className="flex min-h-0 flex-1 divide-x divide-border">
-              <Pane key={`l${invoice.invoice_key}-${loaded.scanning}`} title="Rate con" pages={loaded.pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={left} segments={loaded.segments} />
-              <Pane key={`r${invoice.invoice_key}-${loaded.scanning}`} title="BOL & other documents" pages={loaded.pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={right} segments={loaded.segments} />
+              <Pane key={`l${invoice.invoice_key}`} title="Rate con" pages={loaded.pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={left} segments={loaded.segments} />
+              <Pane key={`r${invoice.invoice_key}`} title="BOL & other documents" pages={loaded.pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={right} segments={loaded.segments} />
             </div>
           )}
         </div>
