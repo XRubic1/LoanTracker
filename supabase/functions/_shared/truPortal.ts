@@ -716,7 +716,7 @@ async function portalGet(session: PortalSession, path: string, source: string, q
 }
 
 /** The client's own details, as the create-invoice page loads them. */
-async function clientDetails(session: PortalSession): Promise<{ clientKey: number; name: string }> {
+export async function clientDetails(session: PortalSession): Promise<{ clientKey: number; name: string }> {
   const data = await portalGet(session, 'ClientInfo_trufunding', 'GETCLIENIFO', {
     username: session.username,
     token: session.token,
@@ -728,7 +728,7 @@ async function clientDetails(session: PortalSession): Promise<{ clientKey: numbe
 }
 
 /** The broker's address, as the create-invoice page builds it. */
-async function debtorAddress(session: PortalSession, debtorKey: number): Promise<{ name: string; addr1: string; addr2: string }> {
+export async function debtorAddress(session: PortalSession, debtorKey: number): Promise<{ name: string; addr1: string; addr2: string }> {
   const data = await portalGet(session, 'debtorinfo_trufunding', 'getdebtorinfo', {
     DebtorKey: debtorKey,
     username: session.username,

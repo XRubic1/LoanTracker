@@ -104,6 +104,12 @@ Deno.serve(async (req) => {
     const actor = { ownerId, actorId: caller.userId, actorLabel: caller.email || caller.userId };
     const action = String(body.action ?? '');
 
+    // Just the client list in scope, with none of the heavy aggregation 'list' does: used to loop over clients for a sync.
+    if (action === 'accounts') {
+      const accounts = await fetchAll((from, to) => scoped(admin.from('portal_upload_accounts').select('id, label')).order('id').range(from, to));
+      return json({ ok: true, scope: scopeAll ? 'all' : 'team', accounts });
+    }
+
     if (action === 'list') {
       const today = todayEt();
       const [categories, accounts, invoices] = await Promise.all([

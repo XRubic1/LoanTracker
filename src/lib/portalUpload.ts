@@ -135,6 +135,21 @@ export const searchPortalInvoices = (input: {
   lastYear?: boolean;
 }) => call<{ invoices: PortalInvoice[] }>({ action: 'invoice_search', ...input });
 
+export interface InvoiceHeader {
+  carrierName: string;
+  debtorName: string;
+  debtorAddress: string;
+}
+
+/** The client's name and the broker's address for one invoice, for the generated invoice PDF. Needs the updated function. */
+export const fetchInvoiceHeader = (input: { accountId: number; invoice: PortalInvoice }) =>
+  call<InvoiceHeader>({
+    action: 'invoice_header',
+    accountId: input.accountId,
+    invoiceKey: input.invoice.invoiceKey,
+    invoiceNo: input.invoice.invoiceNo,
+  });
+
 export interface CarrierBroker {
   name: string;
   invoices: number;

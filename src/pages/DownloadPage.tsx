@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Section } from '@/components/Section';
 import { BatchDownloadPanel } from '@/components/BatchDownloadPanel';
 import { NoaDownloadPanel } from '@/components/NoaDownloadPanel';
+import { InvoiceGeneratePanel } from '@/components/InvoiceGeneratePanel';
 import { BrokerEmailPanel } from '@/components/BrokerEmailPanel';
 import { StampModal } from '@/components/StampModal';
 import { loadStampPlacement, saveStampPlacement, type StampPlacement } from '@/lib/stamp';
@@ -416,7 +417,7 @@ function InvoiceDownloadPanel({ accounts, onDownloaded }: { accounts: PortalAcco
 export function DownloadPage() {
   const [overview, setOverview] = useState<PortalUploadOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'invoice' | 'batch' | 'send' | 'noa'>('invoice');
+  const [tab, setTab] = useState<'invoice' | 'make' | 'batch' | 'send' | 'noa'>('invoice');
 
   const load = useCallback(async () => {
     try {
@@ -451,6 +452,7 @@ export function DownloadPage() {
         {(
           [
             ['invoice', 'Invoice documents'],
+            ['make', 'Invoice'],
             ['batch', 'Batch download'],
             ['send', 'Batch stamp & email'],
             ['noa', 'NOA'],
@@ -474,6 +476,10 @@ export function DownloadPage() {
       {tab === 'invoice' ? (
         <Section title="Download invoice documents" noPadding>
           <InvoiceDownloadPanel accounts={accounts} onDownloaded={() => void load()} />
+        </Section>
+      ) : tab === 'make' ? (
+        <Section title="Make an invoice PDF" noPadding>
+          <InvoiceGeneratePanel accounts={accounts} />
         </Section>
       ) : tab === 'send' ? (
         <Section title="Stamp and email a batch" noPadding>

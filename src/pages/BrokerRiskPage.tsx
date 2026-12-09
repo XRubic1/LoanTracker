@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { loadBrokerList, loadBrokerScores, loadRiskConfig, recalculateScores, type ConfigReply, type ListQuery, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { BrokerProfileTop, MOVE_TEXT, MOVE_TONE, STATUS_TONE } from '@/components/BrokerProfileTop';
 import { movement, STATUS_LABEL } from '@/lib/brokerStatus';
-import { listAgingInvoices, syncAgingAccount } from '@/lib/agingInvoicesApi';
+import { listAgingAccounts, syncAgingAccount } from '@/lib/agingInvoicesApi';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import type { BrokerScore } from '@/lib/riskScoring';
 import { RiskSettings } from '@/components/RiskSettings';
@@ -112,7 +112,7 @@ export function BrokerRiskPage() {
   /** Reads every client from the portal: the aging list (balance, invoices) AND the 12-month payment history with purchase dates. No AI tokens. */
   const refreshHistory = async () => {
     // The same client list the Aging Invoices page uses: every team's clients for a platform admin.
-    const { accounts } = await listAgingInvoices({ pageSize: 1 });
+    const { accounts } = await listAgingAccounts();
     setCollecting({ done: 0, total: accounts.length, failed: 0 });
     setSyncNote(null);
     let cursor = 0;

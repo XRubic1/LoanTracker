@@ -2,7 +2,7 @@
  * Reads every client's portal (aging invoices + 12-month payment history with purchase dates), then recalculates and
  * saves the broker risk scores. For a platform admin this covers the clients of every team. No AI tokens are used.
  */
-import { listAgingInvoices, syncAgingAccount } from '@/lib/agingInvoicesApi';
+import { listAgingAccounts, syncAgingAccount } from '@/lib/agingInvoicesApi';
 import { recalculateScores } from '@/lib/brokerRiskApi';
 
 export interface SyncAllProgress {
@@ -25,7 +25,7 @@ export interface SyncAllResult {
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
 export async function syncAllAgingAndRisk(onProgress: (p: SyncAllProgress) => void): Promise<SyncAllResult> {
-  const { accounts } = await listAgingInvoices({ pageSize: 1 });
+  const { accounts } = await listAgingAccounts();
   const out: SyncAllResult = { clients: accounts.length, failed: 0, firstError: '', agingFound: 0, noPurchaseDate: 0, historyWarnings: 0, brokersScored: 0 };
   let cursor = 0;
   let done = 0;

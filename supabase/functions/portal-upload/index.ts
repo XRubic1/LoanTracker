@@ -20,6 +20,8 @@ import {
 } from '../../../src/lib/relayUpload.ts';
 import {
   base64,
+  clientDetails,
+  debtorAddress,
   createBatch,
   createRevisedInvoice,
   createSchedule,
@@ -359,6 +361,7 @@ Deno.serve(async (req) => {
       action === 'carrier_brokers' ||
       action === 'invoice_upload' ||
       action === 'invoice_files' ||
+      action === 'invoice_header' ||
       action === 'invoice_download' ||
       action === 'invoice_download_log' ||
       action === 'invoice_package' ||
@@ -441,6 +444,24 @@ Deno.serve(async (req) => {
           customer: found.debtorName,
           broker: match ?? null,
           candidates: match ? [] : brokers.filter((b) => b.email).slice(0, 10),
+        });
+      }
+
+      // The carrier name and the broker's address, for the generated invoice PDF.
+      if (action === 'invoice_header') {
+        const invoiceKey = Number(body.invoiceKey);
+        const invoiceNo = String(body.invoiceNo ?? '').trim();
+        if (!invoiceKey || !invoiceNo) return json({ error: 'Find the invoice first.' }, 400);
+        const found = (await searchInvoices(session, { invoice: invoiceNo })).find((i) => i.invoiceKey === invoiceKey);
+        if (!found) return json({ error: `Invoice ${invoiceNo} was not found for ${acct.label}.` }, 404);
+        const [client, debtor] = await Promise.all([
+          clientDetails(session),
+          found.debtorKey ? debtorAddress(session, found.debtorKey).catch(() => null) : Promise.resolve(null),
+        ]);
+        return json({
+          carrierName: client.name,
+          debtorName: debtor?.name || found.debtorName,
+          debtorAddress: debtor ? [debtor.addr1, debtor.addr2].filter((x) => x.replace(/[\s,]/g, '')).join(', ') : '',
         });
       }
 

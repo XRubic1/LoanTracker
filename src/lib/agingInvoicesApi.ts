@@ -64,6 +64,8 @@ export async function call<T>(body: Record<string, unknown>): Promise<T> {
 }
 
 export const listAgingInvoices = (query: ListQuery) => call<AgingListResult>({ action: 'list', query });
+/** Just the client list in scope (no invoices, categories or summaries read): for looping over clients to sync. */
+export const listAgingAccounts = () => call<{ scope: 'all' | 'team'; accounts: { id: number; label: string }[] }>({ action: 'accounts' });
 export const createCategory = (name: string) => call<{ categories: InvoiceCategory[] }>({ action: 'category_create', name });
 export const renameCategory = (categoryId: number, name: string) => call<{ categories: InvoiceCategory[] }>({ action: 'category_rename', categoryId, name });
 export const removeCategory = (categoryId: number) => call<{ categories: InvoiceCategory[] }>({ action: 'category_remove', categoryId });
