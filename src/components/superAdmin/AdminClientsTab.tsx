@@ -227,6 +227,13 @@ export function AdminClientsTab() {
     }
   }, [companyFilter]);
 
+  /** Only the portal logins, without reloading every loan, client and company (which flashes the whole list). */
+  const reloadPortalAccounts = useCallback(async () => {
+    const portalRows = await fetchAdminPortalAccounts();
+    setPortal(portalRows.accounts);
+    setOwners(portalRows.owners);
+  }, []);
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -580,7 +587,7 @@ export function AdminClientsTab() {
           onClose={() => setSetup(null)}
           onSaved={() => {
             setSetup(null);
-            void load();
+            void reloadPortalAccounts();
           }}
         />
       )}
