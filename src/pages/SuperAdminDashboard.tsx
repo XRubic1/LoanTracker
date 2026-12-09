@@ -7,6 +7,7 @@ import { ClientInsuranceTab } from '@/components/superAdmin/ClientInsuranceTab';
 import { MotusInsurancePage } from '@/pages/MotusInsurancePage';
 import { DeductedInstallmentsTab } from '@/components/superAdmin/DeductedInstallmentsTab';
 import { AdminClientsTab } from '@/components/superAdmin/AdminClientsTab';
+import { AdminRunsTab } from '@/components/superAdmin/AdminRunsTab';
 import { PlatformAdminsTab } from '@/components/superAdmin/PlatformAdminsTab';
 import { useAuth } from '@/contexts/AuthContext';
 import type { ClientInsurance } from '@/types';
@@ -46,6 +47,7 @@ export function SuperAdminDashboard({ tab, clientInsurance, onUpdateCancellation
       {tab === 'companies' && <CompaniesTab createdBy={user?.id ?? null} />}
       {tab === 'activity' && <AllActivityTab />}
       {tab === 'groups' && <CompanyGroupsTab />}
+      {tab === 'runs' && <AdminRunsTab />}
       {tab === 'superAdmins' && <PlatformAdminsTab />}
     </div>
   );

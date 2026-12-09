@@ -36,7 +36,7 @@ export function paperworkEmail(invoiceNo: string, loadNo: string): { subject: st
     body: [
       'Hi,',
       '',
-      `Please find attached paperwork for ${load ? load.trim() : `Inv# ${invoiceNo}`}.`,
+      `Please find attached paperwork for Inv# ${invoiceNo}${load}.`,
       'Please let us know if everything is in order and the paperwork is received.',
       '',
       'Thank you!',

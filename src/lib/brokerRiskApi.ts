@@ -141,3 +141,16 @@ export interface ListReply {
 }
 /** One page of the saved scores, filtered and sorted by the database. Fast: it reads no invoices. */
 export const loadBrokerList = (q: ListQuery) => call<ListReply>({ action: 'broker_list', ...q, pageSize: 50 });
+
+export interface AdminRunsRun { id: number; client: string; team: string; trigger: string; startedAt: string; finishedAt: string | null; status: string; read: number; added: number; updated: number; removed: number; noPurchaseDate: number; error: string | null }
+export interface AdminRunsReply {
+  nightlyEnabled: boolean;
+  cron: { id: number; name: string; schedule: string; active: boolean; lastStart: string | null; lastEnd: string | null; lastStatus: string | null; lastMessage: string | null; runs24h: number; failed24h: number }[] | null;
+  cronError: string | null;
+  pooled: { clients: number; neverSynced: number; agingInvoices: number; historyInvoices: number; missingPurchaseDate: number; brokersScored: number };
+  days: { day: string; auto: number; manual: number; ok: number; failed: number; read: number; added: number; updated: number; removed: number }[];
+  total: number;
+  pageSize: number;
+  runs: AdminRunsRun[];
+}
+export const loadAdminRuns = (page: number, trigger: string, status: string) => call<AdminRunsReply>({ action: 'admin_runs', page, trigger, status });

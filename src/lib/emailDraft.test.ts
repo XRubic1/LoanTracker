@@ -24,7 +24,7 @@ describe('paperworkEmail', () => {
     const email = paperworkEmail('18384', '125109');
     expect(email.subject).toBe('Load# 125109');
     expect(email.body).toBe(
-      'Hi,\n\nPlease find attached paperwork for Load# 125109.\n' +
+      'Hi,\n\nPlease find attached paperwork for Inv# 18384 Load# 125109.\n' +
         'Please let us know if everything is in order and the paperwork is received.\n\nThank you!'
     );
   });

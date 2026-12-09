@@ -9,6 +9,7 @@ export type SuperAdminTab =
   | 'companies'
   | 'activity'
   | 'groups'
+  | 'runs'
   | 'superAdmins';
 
 export const SUPER_ADMIN_BASE_TABS: { id: SuperAdminTab; label: string }[] = [
@@ -21,6 +22,7 @@ export const SUPER_ADMIN_BASE_TABS: { id: SuperAdminTab; label: string }[] = [
   { id: 'companies', label: 'Companies' },
   { id: 'activity', label: 'Activity' },
   { id: 'groups', label: 'Client groups' },
+  { id: 'runs', label: 'Automatic runs' },
   { id: 'superAdmins', label: 'Super admins' },
 ];
 

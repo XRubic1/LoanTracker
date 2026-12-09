@@ -317,6 +317,51 @@ Deno.serve(async (req) => {
     }
 
     // How the synchronisation is doing: the last good run, recent runs, failures, and whether the nightly run is on.
+    // Super Admin: every automatic and manual run across all teams, the schedule, and what has been pooled so far.
+    if (action === 'admin_runs') {
+      if (!platformAdmin) return json({ error: 'Only platform admins can see all runs.' }, 403);
+      const size = 50;
+      const page = Math.max(0, Math.floor(Number(body.page) || 0));
+      const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+      const [accounts, companies, recent, settings, cron] = await Promise.all([
+        fetchAll((from, to) => admin.from('portal_upload_accounts').select('id, label, owner_id').order('id').range(from, to)),
+        admin.from('companies').select('owner_id, name'),
+        fetchAll((from, to) => admin.from('aging_sync_runs').select('account_id, trigger, started_at, status, processed, added, updated, removed').gte('started_at', since).order('started_at', { ascending: false }).range(from, to)),
+        admin.from('risk_sync_settings').select('daily_enabled').eq('id', 1).maybeSingle(),
+        admin.rpc('admin_cron_overview'),
+      ]);
+      const label = new Map<number, { label: string; owner: string | null }>(accounts.map((a) => [Number(a.id), { label: String(a.label ?? ''), owner: (a.owner_id as string | null) ?? null }]));
+      const team = new Map<string, string>((companies.data ?? []).map((c) => [String(c.owner_id), String(c.name)]));
+      const days = new Map<string, { day: string; auto: number; manual: number; ok: number; failed: number; read: number; added: number; updated: number; removed: number }>();
+      for (const r of recent) {
+        const day = String(r.started_at).slice(0, 10);
+        const d = days.get(day) ?? { day, auto: 0, manual: 0, ok: 0, failed: 0, read: 0, added: 0, updated: 0, removed: 0 };
+        if (r.trigger === 'cron') d.auto += 1; else d.manual += 1;
+        if (r.status === 'ok') d.ok += 1;
+        if (r.status === 'failed') d.failed += 1;
+        d.read += Number(r.processed) || 0; d.added += Number(r.added) || 0; d.updated += Number(r.updated) || 0; d.removed += Number(r.removed) || 0;
+        days.set(day, d);
+      }
+      let q = admin.from('aging_sync_runs').select('id, account_id, trigger, started_at, finished_at, status, processed, added, updated, removed, no_purchase_date, error', { count: 'exact' });
+      if (body.trigger === 'cron' || body.trigger === 'manual' || body.trigger === 'refresh') q = q.eq('trigger', body.trigger);
+      if (body.status === 'ok' || body.status === 'failed' || body.status === 'running') q = q.eq('status', body.status);
+      const { data: runs, count } = await q.order('started_at', { ascending: false }).order('id', { ascending: false }).range(page * size, page * size + size - 1);
+      const okAccounts = new Set((await fetchAll((from, to) => admin.from('aging_sync_runs').select('account_id').eq('status', 'ok').order('id').range(from, to))).map((r) => Number(r.account_id)));
+      const head = (t: string) => admin.from(t).select('*', { count: 'exact', head: true });
+      const [aging, history, noDate, scored] = await Promise.all([head('aging_invoices'), head('broker_credit_invoices'), head('broker_credit_invoices').is('purchase_date', null), head('broker_risk_summary').eq('scope', 'all')]);
+      return json({
+        ok: true,
+        nightlyEnabled: !!settings.data?.daily_enabled,
+        cron: cron.error ? null : (cron.data ?? []).map((c: Record<string, unknown>) => ({ id: Number(c.jobid), name: String(c.jobname ?? ''), schedule: String(c.schedule ?? ''), active: !!c.active, lastStart: c.last_start ?? null, lastEnd: c.last_end ?? null, lastStatus: c.last_status ?? null, lastMessage: c.last_message ?? null, runs24h: Number(c.runs_24h) || 0, failed24h: Number(c.failed_24h) || 0 })),
+        cronError: cron.error ? cron.error.message : null,
+        pooled: { clients: accounts.length, neverSynced: accounts.filter((a) => !okAccounts.has(Number(a.id))).length, agingInvoices: aging.count ?? 0, historyInvoices: history.count ?? 0, missingPurchaseDate: noDate.count ?? 0, brokersScored: scored.count ?? 0 },
+        days: [...days.values()].sort((a, b) => b.day.localeCompare(a.day)),
+        total: count ?? 0,
+        pageSize: size,
+        runs: (runs ?? []).map((r) => ({ id: Number(r.id), client: label.get(Number(r.account_id))?.label ?? '', team: team.get(label.get(Number(r.account_id))?.owner ?? '') ?? '', trigger: String(r.trigger), startedAt: String(r.started_at), finishedAt: (r.finished_at as string | null) ?? null, status: String(r.status), read: Number(r.processed), added: Number(r.added), updated: Number(r.updated), removed: Number(r.removed), noPurchaseDate: Number(r.no_purchase_date), error: (r.error as string | null) ?? null })),
+      });
+    }
+
     // The audit trail: who changed what. Team owners and platform admins only; a platform admin sees every team.
     if (action === 'audit_list') {
       if (!canManage) return json({ error: 'Only the team owner can read the audit log.' }, 403);
