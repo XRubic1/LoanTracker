@@ -362,14 +362,14 @@ Deno.serve(async (req) => {
       for (const r of recent) {
         const day = String(r.started_at).slice(0, 10);
         const d = days.get(day) ?? { day, auto: 0, manual: 0, ok: 0, failed: 0, read: 0, added: 0, updated: 0, removed: 0 };
-        if (r.trigger === 'cron') d.auto += 1; else d.manual += 1;
+        if (r.trigger === 'cron' || r.trigger === 'hourly') d.auto += 1; else d.manual += 1;
         if (r.status === 'ok') d.ok += 1;
         if (r.status === 'failed') d.failed += 1;
         d.read += Number(r.processed) || 0; d.added += Number(r.added) || 0; d.updated += Number(r.updated) || 0; d.removed += Number(r.removed) || 0;
         days.set(day, d);
       }
       let q = admin.from('aging_sync_runs').select('id, account_id, trigger, started_at, finished_at, status, processed, added, updated, removed, no_purchase_date, error', { count: 'exact' });
-      if (body.trigger === 'cron' || body.trigger === 'manual' || body.trigger === 'refresh') q = q.eq('trigger', body.trigger);
+      q = body.trigger === 'cron' || body.trigger === 'manual' || body.trigger === 'refresh' ? q.eq('trigger', body.trigger) : q.neq('trigger', 'hourly');
       if (body.status === 'ok' || body.status === 'failed' || body.status === 'running') q = q.eq('status', body.status);
       const { data: runs, count } = await q.order('started_at', { ascending: false }).order('id', { ascending: false }).range(page * size, page * size + size - 1);
       const okAccounts = new Set((await fetchAll((from, to) => admin.from('aging_sync_runs').select('account_id').eq('status', 'ok').order('id').range(from, to))).map((r) => Number(r.account_id)));
@@ -385,6 +385,46 @@ Deno.serve(async (req) => {
         total: count ?? 0,
         pageSize: size,
         runs: (runs ?? []).map((r) => ({ id: Number(r.id), client: label.get(Number(r.account_id))?.label ?? '', team: team.get(label.get(Number(r.account_id))?.owner ?? '') ?? '', trigger: String(r.trigger), startedAt: String(r.started_at), finishedAt: (r.finished_at as string | null) ?? null, status: String(r.status), read: Number(r.processed), added: Number(r.added), updated: Number(r.updated), removed: Number(r.removed), noPurchaseDate: Number(r.no_purchase_date), error: (r.error as string | null) ?? null })),
+      });
+    }
+
+    // Super Admin: the hourly checks, one row per client per check, with what was read and what changed.
+    if (action === 'admin_hourly_runs') {
+      if (!platformAdmin) return json({ error: 'Only platform admins can see all runs.' }, 403);
+      const size = 50;
+      const page = Math.max(0, Math.floor(Number(body.page) || 0));
+      const [accounts, companies, settings] = await Promise.all([
+        fetchAll((from, to) => admin.from('portal_upload_accounts').select('id, label, owner_id').order('id').range(from, to)),
+        admin.from('companies').select('owner_id, name'),
+        admin.from('risk_sync_settings').select('hourly_enabled').eq('id', 1).maybeSingle(),
+      ]);
+      const label = new Map<number, { label: string; owner: string | null }>(accounts.map((a) => [Number(a.id), { label: String(a.label ?? ''), owner: (a.owner_id as string | null) ?? null }]));
+      const team = new Map<string, string>((companies.data ?? []).map((c) => [String(c.owner_id), String(c.name)]));
+      let q = admin.from('aging_hourly_runs').select('*', { count: 'exact' });
+      if (body.status === 'ok' || body.status === 'failed') q = q.eq('status', body.status);
+      // Only checks where something happened (a payment moved, a new batch, a sync or an error).
+      if (body.onlyChanges === true) q = q.or('paid.gt.0,balance_changed.gt.0,synced.eq.true,status.eq.failed,new_batches.gt.0');
+      const { data: rows, count, error } = await q.order('started_at', { ascending: false }).order('id', { ascending: false }).range(page * size, page * size + size - 1);
+      if (error) return json({ error: error.message }, 500);
+      const since = new Date(Date.now() - 24 * 3_600_000).toISOString();
+      const { data: day } = await admin.from('aging_hourly_runs').select('status, paid, balance_changed, synced').gte('started_at', since).limit(5000);
+      const last24 = { checks: (day ?? []).length, failed: (day ?? []).filter((r) => r.status === 'failed').length, paid: (day ?? []).reduce((n, r) => n + Number(r.paid), 0), balanceChanged: (day ?? []).reduce((n, r) => n + Number(r.balance_changed), 0), synced: (day ?? []).filter((r) => r.synced).length };
+      return json({
+        ok: true,
+        hourlyEnabled: !!settings.data?.hourly_enabled,
+        last24,
+        total: count ?? 0,
+        pageSize: size,
+        runs: (rows ?? []).map((r) => {
+          const d = (r.details ?? {}) as { invoices?: unknown[]; newBatches?: number[] };
+          return {
+            id: Number(r.id), client: label.get(Number(r.account_id))?.label ?? '', team: team.get(label.get(Number(r.account_id))?.owner ?? '') ?? '',
+            startedAt: String(r.started_at), finishedAt: (r.finished_at as string | null) ?? null, status: String(r.status),
+            reportRows: Number(r.report_rows), invoicesMoved: Number(r.invoices_moved), reread: Number(r.reread), paid: Number(r.paid), balanceChanged: Number(r.balance_changed), unchanged: Number(r.unchanged), notOpen: Number(r.not_open),
+            batchesListed: Number(r.batches_listed), newBatches: Number(r.new_batches), firstCheck: !!r.first_check, synced: !!r.synced, syncRead: Number(r.sync_read), syncAdded: Number(r.sync_added), syncUpdated: Number(r.sync_updated), syncRemoved: Number(r.sync_removed),
+            error: (r.error as string | null) ?? null, invoices: d.invoices ?? [], newBatchNos: d.newBatches ?? [],
+          };
+        }),
       });
     }
 

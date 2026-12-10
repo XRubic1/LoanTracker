@@ -153,4 +153,13 @@ export interface AdminRunsReply {
   pageSize: number;
   runs: AdminRunsRun[];
 }
+export interface HourlyInvoice { invoiceKey: number; invoiceNo: string; broker: string; kind: 'paid' | 'balance' | 'unchanged' | 'not_open' | 'not_found' | 'skipped'; before: number | null; after: number | null; paidDate: string | null; chargeback: boolean }
+export interface HourlyRun {
+  id: number; client: string; team: string; startedAt: string; finishedAt: string | null; status: string;
+  reportRows: number; invoicesMoved: number; reread: number; paid: number; balanceChanged: number; unchanged: number; notOpen: number;
+  batchesListed: number; newBatches: number; firstCheck: boolean; synced: boolean; syncRead: number; syncAdded: number; syncUpdated: number; syncRemoved: number;
+  error: string | null; invoices: HourlyInvoice[]; newBatchNos: number[];
+}
+export interface HourlyRunsReply { hourlyEnabled: boolean; last24: { checks: number; failed: number; paid: number; balanceChanged: number; synced: number }; total: number; pageSize: number; runs: HourlyRun[] }
+export const loadHourlyRuns = (page: number, status: string, onlyChanges: boolean) => call<HourlyRunsReply>({ action: 'admin_hourly_runs', page, status, onlyChanges });
 export const loadAdminRuns = (page: number, trigger: string, status: string) => call<AdminRunsReply>({ action: 'admin_runs', page, trigger, status });

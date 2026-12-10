@@ -1,6 +1,7 @@
 /** Super Admin: what the automatic runs have done: the schedule, the last 14 days, every run, and what is pooled so far. */
 import { useCallback, useEffect, useState } from 'react';
 import { loadAdminRuns, type AdminRunsReply } from '@/lib/brokerRiskApi';
+import { HourlyRunsTable } from './HourlyRunsTable';
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '–');
 const num = (n: number) => n.toLocaleString('en-US');
@@ -108,6 +109,8 @@ export function AdminRunsTab() {
               </table>
             </div>
           </section>
+
+          <HourlyRunsTable />
 
           <section>
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted">
