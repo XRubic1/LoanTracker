@@ -2,11 +2,12 @@
  * Review window helpers: which kind of document each page of an invoice's packet is (invoice, rate con, BOL, other),
  * and which words on a page are what the batch check looks at (amount, load number, domains, stops, broker).
  */
-import { inReadingOrder, isDeliveryPaper, isInvoiceCopy, scanKind, type PdfPage, type RateCon } from '@/lib/rateCon';
+import { inReadingOrder, isDeliveryPaper, isInvoiceCopy, scanKind, TITLE, type PdfPage, type RateCon } from '@/lib/rateCon';
 
 export type PageKind = 'invoice' | 'rc' | 'bol' | 'other';
 
 const BOL_FILE = /(^|[^a-z])(bol|b[._-]?o[._-]?l|bill[\s_-]*of[\s_-]*lading|pod)([^a-z]|$)/i;
+const BOL_HEAD = /bill\s+of\s+lading|straight\s+bill|\bB\/L\b|\bBOL\b|proof\s+of\s+delivery/i;
 const RC_FILE = /(load|rate)[\s_-]*conf|rate[\s_-]*con(?![a-z])/i;
 
 /** The kind of each page, in the order the pages were given. The first `invoiceLength` pages of the packet are the carrier's invoice. */
@@ -19,6 +20,8 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
     const hasText = page.lines.some((l) => l.trim() !== '');
     if (index < Math.max(1, invoiceLength) || page.invoice) kind = 'invoice';
     else if (hasText && isInvoiceCopy(page)) kind = 'invoice';
+    // A page headed "Rate Confirmation" / "Load Confirmation" is the rate con, even when it also has shipper and consignee lines.
+    else if (hasText && TITLE.test(page.lines.slice(0, 10).join(' ')) && !BOL_HEAD.test(page.lines.slice(0, 10).join(' '))) kind = 'rc';
     else {
       const scan = hasText ? scanKind(page) : null;
       if (scan === 'BOL' || (hasText && isDeliveryPaper(page.lines))) kind = 'bol';
@@ -35,9 +38,10 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
   return pages.map((p) => kinds.get(p) ?? 'other');
 }
 
-export type MarkKind = 'amount' | 'billed' | 'load' | 'domain' | 'stop' | 'broker' | 'invoice';
+export type MarkKind = 'carrier' | 'amount' | 'billed' | 'load' | 'domain' | 'stop' | 'broker' | 'invoice';
 
 export const MARKS: Record<MarkKind, { label: string; color: string }> = {
+  carrier: { label: 'Carrier', color: 'rgba(20,184,166,0.45)' },
   amount: { label: 'Rate con amount', color: 'rgba(250,204,21,0.6)' },
   billed: { label: 'Billed amount', color: 'rgba(34,197,94,0.5)' },
   load: { label: 'Load #', color: 'rgba(59,130,246,0.5)' },
@@ -87,6 +91,7 @@ export function termsFor(input: { rateCon: RateCon | null; billedAmount: number;
     add('stop', s.zip, 5);
   }
   add('broker', rc?.broker, 5);
+  add('carrier', rc?.carrier, 5);
   return out;
 }
 
