@@ -27,7 +27,7 @@ export function TeamAdminWelcome({ onGoToUsers }: { onGoToUsers?: () => void }) 
   };
 
   return (
-    <div className="mb-5 rounded-xl border border-accent/25 bg-accent/5 px-4 py-4 animate-fade-in">
+    <div className="v2-welcome mb-5 rounded-xl border border-accent/25 bg-accent/5 px-4 py-4 animate-fade-in">
       <p className="text-[14px] font-medium text-ink mb-1">Welcome to {company.name}</p>
       <p className="text-[13px] text-muted2 mb-3">
         Your workspace is ready. Invite team members under Users and choose which tabs they can

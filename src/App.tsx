@@ -1,9 +1,11 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react';
 import type { PageId } from '@/types';
-import { Sidebar } from '@/components/Sidebar';
+import { Spinner } from '@/components/Spinner';
+import { Sidebar, pageLabel } from '@/components/Sidebar';
 import { AppNotifications } from '@/components/AppNotifications';
 import { getWeekRange } from '@/lib/utils';
 import { OverviewPage } from '@/pages/OverviewPage';
+import { OverviewV2 } from '@/pages/OverviewV2';
 import { LoansPage } from '@/pages/LoansPage';
 import { ReservesPage } from '@/pages/ReservesPage';
 import { ClientReservesPage } from '@/pages/ClientReservesPage';
@@ -16,6 +18,7 @@ import { UploadPage } from '@/pages/UploadPage';
 import { DownloadPage } from '@/pages/DownloadPage';
 import { ClientAnalysisPage } from '@/pages/ClientAnalysisPage';
 import { BrokerConcentrationPage } from '@/pages/BrokerConcentrationPage';
+import { BrokerGrowthPage } from '@/pages/BrokerGrowthPage';
 import { BatchesPage } from '@/pages/BatchesPage';
 import { ClientsPage } from '@/pages/ClientsPage';
 import { AgingPage } from '@/pages/AgingPage';
@@ -25,6 +28,8 @@ import { BrokerCreditPage } from '@/pages/BrokerCreditPage';
 import { WorksheetPage } from '@/pages/WorksheetPage';
 import { UserActivityPage } from '@/pages/UserActivityPage';
 import { ApiMonitoringPage } from '@/pages/ApiMonitoringPage';
+import { V2Header } from '@/components/v2/V2Header';
+import { useUiV2 } from '@/lib/uiV2';
 import { SuperAdminDashboard } from '@/pages/SuperAdminDashboard';
 import { CompanySuspendedBanner } from '@/components/CompanySuspendedBanner';
 import { TeamAdminWelcome } from '@/components/TeamAdminWelcome';
@@ -81,6 +86,11 @@ export default function App() {
     signOut,
   } = useAuth();
   const [page, setPage] = useState<PageId>('overview');
+  const [uiV2] = useUiV2();
+  useEffect(() => {
+    document.documentElement.classList.toggle('ui-v2', uiV2);
+    return () => document.documentElement.classList.remove('ui-v2');
+  }, [uiV2]);
   const [adminTab, setAdminTab] = useState<SuperAdminTab>('dashboard');
   const [loanDetailId, setLoanDetailId] = useState<number | null>(null);
   const [reserveDetailId, setReserveDetailId] = useState<number | null>(null);
@@ -519,7 +529,7 @@ export default function App() {
     return (
       <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
         <div className="text-center">
-          <div className="w-8 h-8 border-2 border-accent/30 border-t-accent rounded-full animate-spin mx-auto mb-3" />
+          <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
         </div>
       </div>
@@ -539,7 +549,7 @@ export default function App() {
     return (
       <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
         <div className="text-center">
-          <div className="w-8 h-8 border-2 border-accent/30 border-t-accent rounded-full animate-spin mx-auto mb-3" />
+          <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
         </div>
       </div>
@@ -557,6 +567,33 @@ export default function App() {
         onRefreshInsurance: () => void refetch(),
       }}
     >
+        {uiV2 && (
+          <V2Header
+            title={pageLabel(page) ?? (page === 'admin' ? 'Super Admin' : 'OpsDesk')}
+            subtitle={getWeekRange()}
+            loading={loading && !configMissing}
+            onSignOut={signOut}
+            notifications={
+              !notificationsHidden && !(page === 'admin' && showAdminNav) ? (
+                <AppNotifications
+                  compact
+                  loans={loans}
+                  clientInsurance={clientInsurance}
+                  clients={clients}
+                  motusIssueCount={motusIssueCount}
+                  motusLastRun={motusAuto.data.runs[0]?.started_at ?? null}
+                  aaaNotReceived={aaaPayments.filter((p) => p.notReceivedAt && !p.notReceivedAckAt)}
+                  onOpenAaaPayments={() => setPage('aaaPayments')}
+                  onDismissAaaNotReceived={(ids) => void dismissAaaNotReceived(ids)}
+                  onOpenMotusAutoCheck={() => {
+                    setMotusTab('auto');
+                    setPage('motus');
+                  }}
+                />
+              ) : null
+            }
+          />
+        )}
       <Sidebar
         page={page}
         onPage={setPage}
@@ -584,7 +621,7 @@ export default function App() {
       {/* Right-hand column: notifications banner stacked above the scrollable page content.
           Super Admin fills the viewport — skip banners so they don't push the layout down. */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-        {!notificationsHidden && !(page === 'admin' && showAdminNav) && (
+        {!uiV2 && !notificationsHidden && !(page === 'admin' && showAdminNav) && (
           <AppNotifications
             loans={loans}
             clientInsurance={clientInsurance}
@@ -607,6 +644,7 @@ export default function App() {
               : 'overflow-y-auto py-4'
           }`}
           data-tour="main-content"
+          data-v2-page={uiV2 ? page : undefined}
         >
         {configMissing && (
           <div className="mb-3 py-2 px-3 rounded-lg text-xs flex items-center justify-between gap-2 bg-alert-warn border border-red/30 text-alert-warn-fg">
@@ -628,7 +666,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {loading && !configMissing && (
+        {loading && !configMissing && !uiV2 && (
           <div className="mb-3 py-2 px-3 rounded-lg text-xs bg-alert-info border border-accent/25 text-alert-info-fg">
             Loading…
           </div>
@@ -639,7 +677,25 @@ export default function App() {
           <TeamAdminWelcome onGoToUsers={() => setPage('users')} />
         )}
 
-        {page === 'overview' && (
+        {page === 'overview' && uiV2 && (
+          <OverviewV2
+            loans={loans}
+            clients={clients}
+            reserves={reserves}
+            clientInsurance={clientInsurance}
+            insuranceVerification={insuranceVerification}
+            addAaaPayment={addAaaPayment}
+            aaaDues={aaaDues}
+            addAaaDue={addAaaDue}
+            postAaaDeduction={postAaaDeduction}
+            onDeleteAaaDue={isOwner ? removeAaaDue : undefined}
+            onUpdateClientInsurance={updateClientInsuranceById}
+            onOpenCloseInstallment={setOverviewCloseInstallmentLoanId}
+            onOpenCloseDeduction={setOverviewCloseDeductionReserveId}
+            onOpenClient={setProfileName}
+          />
+        )}
+        {page === 'overview' && !uiV2 && (
           <OverviewPage
             loans={loans}
             reserves={reserves}
@@ -714,6 +770,7 @@ export default function App() {
         {page === 'download' && <DownloadPage />}
         {page === 'analysis' && <ClientAnalysisPage />}
         {page === 'concentration' && <BrokerConcentrationPage />}
+        {page === 'brokerGrowth' && <BrokerGrowthPage />}
         {page === 'clientReserves' && <ClientReservesPage />}
         {page === 'aging' && <AgingPage />}
         {page === 'agingInvoices' && <AgingInvoicesPage />}

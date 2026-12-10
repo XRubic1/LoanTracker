@@ -5,13 +5,14 @@
 import { getDaysUntilCancellation, isInsuranceCancellationStatus } from './clientInsuranceUtils';
 import type { ProfileFacts } from './clientProfile';
 import type { Client } from '@/types';
+import { getRiskWeights } from './clientRiskWeights';
 
 /** Sales in the last 30 days up this much (percent) on the usual 30 days lowers the score. */
 const RISING_PERCENT = 20;
 
 export interface RiskInput {
   client: Pick<Client, 'warning_note'>;
-  facts: Pick<ProfileFacts, 'insurance' | 'loansPastDue' | 'fuelOwed'>;
+  facts: Pick<ProfileFacts, 'insurance' | 'loansPastDue' | 'fuelOwed'> & { loanOwed?: number };
   fatalAccident: boolean;
   /** In the verification period and not yet reviewed. */
   needsReview: boolean;
@@ -32,7 +33,25 @@ export interface Risk {
   reasons: string[];
 }
 
+/**
+ * Batch and sales inputs for a client that has a portal account. A client that has sent nothing for 14+ days (or
+ * never) counts as quiet, and with nothing in 30 days sales are down 100%. New clients are left alone: they have
+ * not had time to send anything.
+ */
+export function riskActivity(
+  batch: { kind: 'quiet' | 'slowed' | null; daysSince: number | null },
+  sales: { falling: boolean; percent: number | null } | null,
+  newClient: boolean
+): { batches: NonNullable<RiskInput['batches']>; sales: RiskInput['sales'] } {
+  const stalled = !newClient && (batch.daysSince == null || batch.daysSince >= 14);
+  return {
+    batches: stalled ? { kind: 'quiet', daysSince: batch.daysSince ?? 14 } : { kind: batch.kind, daysSince: batch.daysSince },
+    sales: !newClient && (batch.daysSince == null || batch.daysSince > 30) ? { falling: true, percent: -100 } : sales,
+  };
+}
+
 export function riskScore(input: RiskInput): Risk {
+  const w = getRiskWeights();
   const reasons: string[] = [];
   let score = 0;
   const add = (points: number, why: string) => {
@@ -42,23 +61,33 @@ export function riskScore(input: RiskInput): Risk {
   const cancelling = input.facts.insurance.filter((c) => isInsuranceCancellationStatus(c.status));
   if (cancelling.length) {
     const days = cancelling.map(getDaysUntilCancellation).filter((d): d is number => d != null);
-    if (days.length === 0 || Math.min(...days) <= 7) add(35, days.length && Math.min(...days) < 0 ? 'insurance cancelled' : 'insurance cancels within a week');
-    else add(20, 'insurance cancellation coming');
+    if (days.length === 0 || Math.min(...days) <= 7) add(w.insuranceUrgent, days.length && Math.min(...days) < 0 ? 'insurance cancelled' : 'insurance cancels within a week');
+    else add(w.insuranceSoon, 'insurance cancellation coming');
   }
-  if (input.fatalAccident) add(25, 'fatal accident in the last 6 months');
-  if (input.facts.loansPastDue > 0) add(20, `${input.facts.loansPastDue} loan${input.facts.loansPastDue === 1 ? '' : 's'} past due`);
-  if (input.facts.fuelOwed > 0) add(10, 'fuel / AAA payment open');
-  if (input.aging && input.aging.over60 > 0) add(15, `${input.aging.over60} invoice${input.aging.over60 === 1 ? '' : 's'} over 60 days`);
-  else if (input.aging && input.aging.over45 > 0) add(5, `${input.aging.over45} invoice${input.aging.over45 === 1 ? '' : 's'} over 45 days`);
-  if (input.batches?.kind === 'quiet') add((input.batches.daysSince ?? 0) >= 14 ? 25 : 20, `no batch for ${input.batches.daysSince} days`);
-  else if (input.batches?.kind === 'slowed') add(10, 'batches slowed down');
-  if (input.sales?.falling) add(input.sales.percent != null && input.sales.percent <= -60 ? 20 : 15, `sales down ${Math.abs(Math.round(input.sales.percent ?? 0))}%`);
+  // Policies are on file but every one is inactive / out: nothing is covering the client.
+  const lapsed = (st: string | null) => ['inactive', 'out'].includes((st ?? '').trim().toLowerCase());
+  if (input.facts.insurance.length > 0 && cancelling.length === 0 && input.facts.insurance.every((c) => lapsed(c.status))) add(w.noInsurance, 'no active insurance');
+  if (input.fatalAccident) add(w.fatalAccident, 'fatal accident in the last 6 months');
+  if (input.facts.loansPastDue === 0 && (input.facts.loanOwed ?? 0) > 0) add(w.owesLoan, 'owes us on a loan');
+  if (input.facts.loansPastDue > 0) add(w.loanPastDue, `${input.facts.loansPastDue} loan${input.facts.loansPastDue === 1 ? '' : 's'} past due`);
+  if (input.facts.fuelOwed > 0) add(w.fuelOpen, 'fuel / AAA payment open');
+  // Money out with nothing coming in to collect it from is the clearest warning.
+  if (
+    (input.facts.fuelOwed > 0 || (input.facts.loanOwed ?? 0) > 0) &&
+    input.batches?.kind === 'quiet' &&
+    (input.batches.daysSince ?? 0) >= 14
+  )
+    add(w.owesWhileQuiet, 'owes us and sends no batches');
+  if (input.aging && input.aging.over60 > 0) add(w.aging60, `${input.aging.over60} invoice${input.aging.over60 === 1 ? '' : 's'} over 60 days`);
+  else if (input.aging && input.aging.over45 > 0) add(w.aging45, `${input.aging.over45} invoice${input.aging.over45 === 1 ? '' : 's'} over 45 days`);
+  if (input.batches?.kind === 'quiet') add((input.batches.daysSince ?? 0) >= 14 ? w.batchesQuietLong : w.batchesQuiet, `no batch for ${input.batches.daysSince} days`);
+  if (input.sales?.falling) add(input.sales.percent != null && input.sales.percent <= -60 ? w.salesDownBig : w.salesDown, `sales down ${Math.abs(Math.round(input.sales.percent ?? 0))}%`);
   // Sales climbing is a good sign: it takes a little off.
-  else if (input.sales?.percent != null && input.sales.percent >= RISING_PERCENT) add(input.sales.percent >= RISING_PERCENT * 2 ? -10 : -5, `sales up ${Math.round(input.sales.percent)}%`);
-  if (input.client.warning_note?.trim()) add(10, 'warning note');
-  if (input.needsReview) add(15, 'new client needs review');
-  else if (input.newClient) add(10, 'new client in verification period');
-  if (input.alwaysVerified) add(10, 'always verified');
+  else if (input.sales?.percent != null && input.sales.percent >= RISING_PERCENT) add(input.sales.percent >= RISING_PERCENT * 2 ? w.salesUpBig : w.salesUp, `sales up ${Math.round(input.sales.percent)}%`);
+  if (input.client.warning_note?.trim()) add(w.warningNote, 'warning note');
+  if (input.needsReview) add(w.needsReview, 'new client needs review');
+  else if (input.newClient) add(w.newClient, 'new client in verification period');
+  if (input.alwaysVerified) add(w.alwaysVerified, 'always verified');
   score = Math.max(0, Math.min(100, score));
-  return { score, level: score >= 50 ? 'high' : score >= 20 ? 'medium' : 'low', reasons };
+  return { score, level: score >= w.highAt ? 'high' : score >= w.mediumAt ? 'medium' : 'low', reasons };
 }

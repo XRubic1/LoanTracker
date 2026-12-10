@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/contexts/ThemeContext';
 import App from './App';
 import { AaaFuelPortal } from '@/pages/AaaFuelPortal';
 import './index.css';
+import './styles/ui-v2.css';
 import { installTableSort } from '@/lib/tableSort';
 
 installTableSort();

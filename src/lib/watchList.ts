@@ -109,6 +109,9 @@ export interface WatchRow {
   /** Sales (batch dollars) in the last 30 days against the usual 30 days: dollars change, negative when it fell. */
   salesLoss: number;
   salesFalling: boolean;
+  /** Sales change in percent over the usual 30 days (null when there is not enough history), and whether it is a real fall. */
+  salesPercent: number | null;
+  salesDown: boolean;
   batch: BatchChange;
   insurance: Flag | null;
   accident: Flag | null;
@@ -203,6 +206,8 @@ export function buildWatchList(input: {
       balance: r.balance,
       salesLoss: sales.amount,
       salesFalling,
+      salesPercent: sales.percent,
+      salesDown: sales.falling,
       batch,
       insurance,
       accident,

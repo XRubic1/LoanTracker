@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { riskScore, type RiskInput } from './clientRisk';
+import { DEFAULT_RISK_WEIGHTS, resetRiskWeights, saveRiskWeights } from './clientRiskWeights';
+
+// These tests check the scoring maths with a fixed set of points, whatever the current defaults are.
+const FIXED = { ...DEFAULT_RISK_WEIGHTS, insuranceUrgent: 35, insuranceSoon: 20, fatalAccident: 25, loanPastDue: 20, fuelOpen: 10, aging60: 15, aging45: 5, batchesQuietLong: 25, batchesQuiet: 20, salesDownBig: 20, salesDown: 15, salesUpBig: -10, salesUp: -5, warningNote: 10, needsReview: 15, newClient: 10, alwaysVerified: 10, mediumAt: 20, highAt: 50 };
+beforeEach(() => saveRiskWeights(FIXED));
+afterEach(() => resetRiskWeights());
 
 const base: RiskInput = {
   client: { warning_note: null },
@@ -35,7 +41,7 @@ describe('risk from batches and sales', () => {
   it('counts a client that stopped sending, longer being worse', () => {
     expect(riskScore({ ...base, batches: { kind: 'quiet', daysSince: 9 } }).score).toBe(20);
     expect(riskScore({ ...base, batches: { kind: 'quiet', daysSince: 20 } }).score).toBe(25);
-    expect(riskScore({ ...base, batches: { kind: 'slowed', daysSince: 3 } }).score).toBe(10);
+    expect(riskScore({ ...base, batches: { kind: 'slowed', daysSince: 3 } }).score).toBe(0);
   });
   it('counts falling sales, a big fall more', () => {
     expect(riskScore({ ...base, sales: { falling: true, percent: -40 } }).reasons).toEqual(['+15 sales down 40%']);

@@ -221,6 +221,7 @@ export type PageId =
   | 'download'
   | 'analysis'
   | 'concentration'
+  | 'brokerGrowth'
   | 'clientReserves'
   | 'aging'
   | 'agingInvoices'

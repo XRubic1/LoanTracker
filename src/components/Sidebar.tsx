@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { PageId } from '@/types';
 import { canAccessPage } from '@/lib/tabPermissions';
 import { BrandLogo, BrandWordmark } from '@/components/BrandLogo';
+import { useUiV2, setUiV2 } from '@/lib/uiV2';
 import { NotificationsToggle } from '@/components/NotificationsToggle';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { ReplayTourButton } from '@/components/OnboardingTutorial';
@@ -25,6 +26,11 @@ function getInitialCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Human label for a page (used by the v2 header). */
+export function pageLabel(id: PageId): string | undefined {
+  return navItems.find((n) => n.id === id)?.label;
 }
 
 interface SidebarProps {
@@ -255,6 +261,17 @@ const navItems: NavItem[] = [
     ),
   },
   {
+    id: 'brokerGrowth',
+    label: 'Broker Growth',
+    section: 'workspace',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+        <path d="M3 17l6-6 4 4 8-8" />
+        <path d="M15 7h6v6" />
+      </svg>
+    ),
+  },
+  {
     id: 'concentration',
     label: 'Broker Concentration',
     section: 'workspace',
@@ -319,6 +336,16 @@ const SECTION_LABELS: Record<NavItem['section'], string> = {
 
 const SECTION_ORDER: NavItem['section'][] = ['platform', 'workspace', 'account'];
 
+/** New look: the long Workspace list is split into task-based categories. */
+const V2_GROUPS: { label: string; ids: PageId[] }[] = [
+  { label: 'Dashboard', ids: ['overview', 'dailySummary'] },
+  { label: 'Lending', ids: ['worksheet', 'loans', 'reserves', 'closed', 'aaaPayments', 'clients'] },
+  { label: 'Insurance', ids: ['clientInsurance', 'motus'] },
+  { label: 'Risk & analysis', ids: ['analysis', 'clientReserves', 'brokerCredit', 'brokerRisk', 'concentration', 'brokerGrowth', 'agingInvoices', 'aging'] },
+  { label: 'Operations', ids: ['batches', 'upload', 'download', 'api'] },
+  { label: 'Admin', ids: ['userActivity', 'users'] },
+];
+
 export function Sidebar({
   page,
   onPage,
@@ -342,16 +369,31 @@ export function Sidebar({
     return canAccessPage(item.id, accessOptions);
   });
 
+  const [isV2] = useUiV2();
   const sections = useMemo(() => {
+    if (isV2) {
+      const used = new Set<PageId>();
+      const groups = V2_GROUPS.map((g) => {
+        const items = g.ids
+          .map((id) => visibleNav.find((n) => n.id === id))
+          .filter((n): n is NavItem => n != null);
+        items.forEach((n) => used.add(n.id));
+        return { section: g.label as NavItem['section'], label: g.label, items };
+      });
+      const rest = visibleNav.filter((n) => !used.has(n.id));
+      if (rest.length > 0) groups.push({ section: 'More' as NavItem['section'], label: 'More', items: rest });
+      return groups.filter((g) => g.items.length > 0);
+    }
     return SECTION_ORDER.map((section) => ({
       section,
       label: SECTION_LABELS[section],
       items: visibleNav.filter((item) => item.section === section),
     })).filter((s) => s.items.length > 0);
-  }, [visibleNav]);
+  }, [visibleNav, isV2]);
 
   const superAdminTabs = useMemo(() => getSuperAdminNavTabs(), []);
 
+  const [uiV2] = useUiV2();
   const [collapsed, setCollapsed] = useState<boolean>(getInitialCollapsed);
 
   useEffect(() => {
@@ -383,12 +425,12 @@ export function Sidebar({
       data-tour={useSuperAdminNav ? 'nav-admin' : undefined}
     >
       <div
-        className={`flex items-center h-9 mb-3 flex-shrink-0 ${
+        className={`v2-side-top flex items-center h-9 mb-3 flex-shrink-0 ${
           collapsed ? 'justify-center' : 'justify-between px-1'
         }`}
       >
         {!collapsed && (
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="v2-side-brand flex items-center gap-1.5 min-w-0">
             <BrandLogo size="xs" />
             <BrandWordmark className="text-[13px] font-medium text-ink truncate" />
           </div>
@@ -398,7 +440,7 @@ export function Sidebar({
           onClick={toggleCollapsed}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-ink hover:bg-[var(--color-row-hover)] transition-colors flex-shrink-0"
+          className="v2-side-toggle flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-ink hover:bg-[var(--color-row-hover)] transition-colors flex-shrink-0"
         >
           <svg
             className={`w-[16px] h-[16px] transition-transform duration-200 ${collapsed ? 'rotate-180' : ''}`}
@@ -522,6 +564,11 @@ export function Sidebar({
             hidden={notificationsHidden}
             onToggle={onToggleNotificationsHidden}
           />
+        )}
+        {!uiV2 && !collapsed && (
+          <button type="button" onClick={() => setUiV2(true)} className="theme-toggle flex-shrink-0" title="Try the new look">
+            New look (beta)
+          </button>
         )}
         <ThemeToggle />
         {weekRange && !collapsed && !useSuperAdminNav && (

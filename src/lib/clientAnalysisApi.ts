@@ -1,3 +1,4 @@
+import type { GrowthInput } from '@/lib/brokerGrowth';
 import type { BrokerMonthRow } from '@/lib/brokerRisk';
 import type { BatchRow } from '@/lib/batchPattern';
 import { getSupabase } from '@/lib/supabase';
@@ -375,6 +376,25 @@ export async function loadInvoiceDetail(accountId: number, inv: OpenInvoice): Pr
     date: inv.date,
   });
   return raw.detail;
+}
+
+/** What each client bought from each broker in the last N days and the N days before (for broker growth). */
+export async function loadBrokerGrowth(days: number): Promise<GrowthInput[]> {
+  const raw = await call<{ rows: Record<string, unknown>[] }>({ action: 'broker_growth', days });
+  return raw.rows.map((r) => ({
+    accountId: Number(r.accountId),
+    client: String(r.client),
+    broker: String(r.broker),
+    current: Number(r.current ?? 0),
+    previous: Number(r.previous ?? 0),
+    currentCount: Number(r.currentCount ?? 0),
+  }));
+}
+
+/** One client's purchases per week for the last 26 weeks, per broker. */
+export async function loadBrokerGrowthSeries(accountId: number): Promise<{ weeks: string[]; totals: number[]; brokers: { broker: string; amounts: number[] }[] }> {
+  const raw = await call<{ weeks: string[]; totals: unknown[]; brokers: { broker: string; amounts: unknown[] }[] }>({ action: 'broker_growth_series', accountId });
+  return { weeks: raw.weeks, totals: raw.totals.map(Number), brokers: raw.brokers.map((b) => ({ broker: b.broker, amounts: b.amounts.map(Number) })) };
 }
 
 /** Every broker's invoices per month across all clients, from the saved Broker Credit history. */

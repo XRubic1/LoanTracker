@@ -459,6 +459,81 @@ Deno.serve(async (req) => {
       return json({ ok: true, today: todayEt(), rows: data ?? [] });
     }
 
+    // Growth with each broker: what every client bought from a broker in the last N days against the N days before.
+    if (action === 'broker_growth') {
+      const days = [14, 30, 60].includes(Number(body.days)) ? Number(body.days) : 30;
+      const { data: list } = await admin.from('portal_upload_accounts').select('id, label').eq('owner_id', caller.ownerId);
+      const accounts = (list ?? []) as { id: number; label: string }[];
+      if (accounts.length === 0) return json({ ok: true, days, rows: [] });
+      const label = new Map(accounts.map((a) => [a.id, a.label]));
+      const DAY = 24 * 60 * 60 * 1000;
+      const today = todayEt();
+      const iso = (back: number) => new Date(Date.parse(today + 'T00:00:00Z') - back * DAY).toISOString().slice(0, 10);
+      const split = iso(days - 1); // the last N days include today
+      const from = iso(days * 2 - 1);
+      type Acc = { accountId: number; broker: string; current: number; previous: number; currentCount: number };
+      const groups = new Map<string, Acc>();
+      for (let at = 0; ; at += 1000) {
+        const { data: page, error } = await admin
+          .from('broker_credit_invoices')
+          .select('account_id, broker_key, broker_name, amount, purchase_date')
+          .in('account_id', accounts.map((a) => a.id))
+          .gte('purchase_date', from)
+          .lte('purchase_date', today)
+          .order('account_id')
+          .order('invoice_key')
+          .range(at, at + 999);
+        if (error) return json({ error: error.message }, 500);
+        for (const r of (page ?? []) as { account_id: number; broker_key: string; broker_name: string; amount: number | string; purchase_date: string }[]) {
+          const key = r.account_id + '|' + r.broker_key;
+          const g = groups.get(key) ?? { accountId: Number(r.account_id), broker: r.broker_name, current: 0, previous: 0, currentCount: 0 };
+          if (r.purchase_date >= split) {
+            g.current += Number(r.amount);
+            g.currentCount += 1;
+          } else g.previous += Number(r.amount);
+          groups.set(key, g);
+        }
+        if ((page ?? []).length < 1000) break;
+      }
+      return json({ ok: true, days, rows: [...groups.values()].map((g) => ({ ...g, client: label.get(g.accountId) ?? '' })) });
+    }
+
+    // One client's purchases per week (Monday start) for the last 26 weeks, split by broker.
+    if (action === 'broker_growth_series') {
+      const accountId = Number(body.accountId);
+      const { data: acc } = await admin.from('portal_upload_accounts').select('id').eq('id', accountId).eq('owner_id', caller.ownerId).maybeSingle();
+      if (!acc) return json({ error: 'Client not found' }, 404);
+      const DAY = 24 * 60 * 60 * 1000;
+      const today = Date.parse(todayEt() + 'T00:00:00Z');
+      const monday = (ms: number) => new Date(ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY).toISOString().slice(0, 10);
+      const firstWeek = Date.parse(monday(today)) - 25 * 7 * DAY;
+      const from = new Date(firstWeek).toISOString().slice(0, 10);
+      const weeks: string[] = [];
+      for (let i = 0; i < 26; i += 1) weeks.push(new Date(firstWeek + i * 7 * DAY).toISOString().slice(0, 10));
+      const byBroker = new Map<string, { broker: string; amounts: number[] }>();
+      const totals: number[] = weeks.map(() => 0);
+      for (let at = 0; ; at += 1000) {
+        const { data: page, error } = await admin
+          .from('broker_credit_invoices')
+          .select('broker_key, broker_name, amount, purchase_date')
+          .eq('account_id', accountId)
+          .gte('purchase_date', from)
+          .order('invoice_key')
+          .range(at, at + 999);
+        if (error) return json({ error: error.message }, 500);
+        for (const r of (page ?? []) as { broker_key: string; broker_name: string; amount: number | string; purchase_date: string }[]) {
+          const idx = weeks.indexOf(monday(Date.parse(r.purchase_date + 'T00:00:00Z')));
+          if (idx < 0) continue;
+          const b = byBroker.get(r.broker_key) ?? { broker: r.broker_name, amounts: weeks.map(() => 0) };
+          b.amounts[idx] += Number(r.amount);
+          totals[idx] += Number(r.amount);
+          byBroker.set(r.broker_key, b);
+        }
+        if ((page ?? []).length < 1000) break;
+      }
+      return json({ ok: true, weeks, totals, brokers: [...byBroker.values()] });
+    }
+
     // Every client's reserves from its newest real snapshot (history days have no reserves, so they are skipped).
     if (action === 'reserves') {
       const { data: list } = await admin

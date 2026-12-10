@@ -22,7 +22,9 @@ import { fatalClients } from '@/lib/motusAutoCheck';
 import { profileFacts } from '@/lib/clientProfile';
 import { batchChange, nameKey, salesChange } from '@/lib/watchList';
 import type { BatchRow } from '@/lib/batchPattern';
-import { riskScore } from '@/lib/clientRisk';
+import { riskActivity, riskScore } from '@/lib/clientRisk';
+import { useRiskWeights } from '@/lib/clientRiskWeights';
+import { ClientRiskSettings } from '@/components/ClientRiskSettings';
 import { buildAging } from '@/lib/arAging';
 import { listAnalysisAccounts, loadBatches, loadOpenInvoices } from '@/lib/clientAnalysisApi';
 import { matchAccount } from '@/lib/clientProfile';
@@ -84,6 +86,8 @@ export function ClientsPage({
 }: ClientsPageProps) {
   const motus = useMotusAutoCheckContext();
   const fatalNames = new Set((motus ? fatalClients(motus.data, clientInsurance) : []).map((f) => nameKey(f.client)));
+  useRiskWeights(); // re-score when the points change
+  const [riskOpen, setRiskOpen] = useState(false);
   const [aging, setAging] = useState<Map<number, ClientAging>>(() => new Map(agingCache));
   const [agingProgress, setAgingProgress] = useState<{ done: number; total: number } | null>(null);
   const [batchData, setBatchData] = useState<{ accounts: { id: number; label: string }[]; batches: BatchRow[] } | null>(null);
@@ -229,6 +233,7 @@ export function ClientsPage({
 
   return (
     <>
+      <ClientRiskSettings open={riskOpen} onClose={() => setRiskOpen(false)} />
       {newClientsNeedingReview.length > 0 && (
         <div className="mb-4 rounded-xl border border-accent/40 bg-accent/5 px-4 py-3 text-[13px] text-ink">
           <strong className="text-accent">{newClientsNeedingReview.length}</strong> new client
@@ -247,6 +252,14 @@ export function ClientsPage({
             className="inline-flex items-center gap-1.5 py-1.5 px-3.5 rounded-lg border border-border text-xs font-medium text-muted2 bg-transparent transition-all hover:border-accent hover:text-accent hover:bg-accent/5 disabled:opacity-50"
           >
             {agingProgress ? `Reading A/R… ${agingProgress.done}/${agingProgress.total}` : aging.size ? 'Refresh A/R aging' : 'Load A/R aging'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRiskOpen(true)}
+            title="Change how many points each risk signal adds"
+            className="inline-flex items-center gap-1.5 py-1.5 px-3.5 rounded-lg border border-border text-xs font-medium text-muted2 bg-transparent transition-all hover:border-accent hover:text-accent hover:bg-accent/5"
+          >
+            Risk points
           </button>
           <button
             type="button"
@@ -318,6 +331,8 @@ export function ClientsPage({
                 const account = batchData ? matchAccount(batchData.accounts.map((a) => ({ ...a, client_id: null as number | null })), c, c.name) : null;
                 const rows = account ? (batchesByAccount.get(account.id) ?? []) : null;
                 const today = todayEt();
+                const newClientNow = isNewClientInVerificationPeriod(c);
+                const activity = rows ? riskActivity(batchChange(rows, today), salesChange(rows, today), newClientNow) : null;
                 const risk = riskScore({
                   client: c,
                   facts: profileFacts(c.name, { loans, reserves, aaaDues, clientInsurance }),
@@ -325,8 +340,8 @@ export function ClientsPage({
                   needsReview,
                   newClient: isNewClientInVerificationPeriod(c),
                   alwaysVerified: isClientVerificationAlways(c),
-                  batches: rows ? batchChange(rows, today) : null,
-                  sales: rows ? salesChange(rows, today) : null,
+                  batches: activity?.batches ?? null,
+                  sales: activity?.sales ?? null,
                   aging: typeof clientAging === 'object' ? { over45: clientAging.over45.count, over60: clientAging.over60.count } : null,
                 });
                 return (

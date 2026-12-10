@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ClientInsurance, Loan } from '@/types';
 import { Modal } from '@/components/Modal';
 import { fmt, getDateWeekLabel } from '@/lib/utils';
@@ -25,6 +25,8 @@ interface AppNotificationsProps {
   aaaNotReceived?: AaaPayment[];
   onOpenAaaPayments?: () => void;
   onDismissAaaNotReceived?: (ids: number[]) => void;
+  /** New look: collapse the banners into a header bell with a popover. */
+  compact?: boolean;
 }
 
 export function AppNotifications({
@@ -37,6 +39,7 @@ export function AppNotifications({
   aaaNotReceived = [],
   onOpenAaaPayments,
   onDismissAaaNotReceived,
+  compact = false,
 }: AppNotificationsProps) {
   const { isPlatformAdmin } = useAuth();
   const [cancellationPopupOpen, setCancellationPopupOpen] = useState(false);
@@ -70,9 +73,9 @@ export function AppNotifications({
   const showNewLoans = newLoans.length > 0;
   const showNewClientReview = newClientsNeedingReview.length > 0;
 
-  return (
+  const inner = (
     <>
-      <div className="w-full flex-shrink-0 flex flex-col gap-[6px] px-6 py-[10px] bg-page border-b border-divider">
+      <div className={compact ? 'v2-notif-list' : 'w-full flex-shrink-0 flex flex-col gap-[6px] px-6 py-[10px] bg-page border-b border-divider'}>
         {aaaNotReceived.length > 0 && (
           <div className="alert-banner-warn" role="alert">
             <svg className="h-[14px] w-[14px] flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -301,5 +304,39 @@ export function AppNotifications({
         </Modal>
       )}
     </>
+  );
+  return compact ? <BellShell>{inner}</BellShell> : inner;
+}
+
+/** Bell button with an unread count; opens the banner list in a rounded popover. */
+function BellShell({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const n = root.current?.querySelector('.v2-notif-list')?.querySelectorAll(':scope > [role="alert"], :scope > .alert-banner-info').length ?? 0;
+    setCount(n);
+  });
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <div className="v2-notif" ref={root}>
+      <button type="button" className="v2-bell" aria-label="Notifications" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 01-3.4 0" /></svg>
+        {count > 0 && <span className="v2-bell__count">{count}</span>}
+      </button>
+      <div className="v2-notif-pop" data-open={open ? '1' : '0'}>{children}</div>
+    </div>
   );
 }
