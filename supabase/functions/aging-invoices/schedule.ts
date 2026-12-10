@@ -2,7 +2,7 @@
  * The teams whose owner is a platform admin: their scores cover every team's clients, so they are recalculated whenever any
  * client in any team was refreshed. (Same owner resolution as a signed-in call: a team member's team owner, else themselves.)
  */
-async function platformAdminOwners(admin: Admin): Promise<Set<string>> {
+export async function platformAdminOwners(admin: Admin): Promise<Set<string>> {
   const { data: rows } = await admin.from('platform_admins').select('email');
   const emails = new Set((rows ?? []).map((r) => String(r.email).trim().toLowerCase()));
   const owners = new Set<string>();

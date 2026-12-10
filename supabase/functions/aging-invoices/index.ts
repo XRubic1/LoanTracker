@@ -10,6 +10,7 @@ import { getInvoiceNotes, normalizePortalUrl, portalLogin } from '../_shared/tru
 import { ask } from '../_shared/ai.ts';
 import { forAccounts, inScope, syncAccount, writeAudit } from './sync.ts';
 import { handleRisk } from './risk.ts';
+import { runHourly } from './hourly.ts';
 import { handleRefresh } from './refresh.ts';
 import { runScheduled } from './schedule.ts';
 import { buildUserMessage, emptySummary, parseSummary, SUMMARY_PROMPT, type SummaryFacts } from '../../../src/lib/invoiceSummary.ts';
@@ -83,11 +84,11 @@ Deno.serve(async (req) => {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     // The schedule (pg_cron) calls with no sign-in; it answers with counts only.
     const signedIn = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
-    if (body.trigger === 'cron' && !signedIn) {
+    if ((body.trigger === 'cron' || body.trigger === 'hourly') && !signedIn) {
       // Only the database's own schedule knows the secret.
       const { data: cfg } = await admin.from('risk_sync_settings').select('cron_secret').eq('id', 1).maybeSingle();
       if (!cfg?.cron_secret || body.secret !== cfg.cron_secret) return json({ error: 'Not allowed.' }, 401);
-      return json(await runScheduled(admin, todayEt(), fetchAll));
+      return json(body.trigger === 'hourly' ? await runHourly(admin, todayEt(), fetchAll) : await runScheduled(admin, todayEt(), fetchAll));
     }
 
     let caller = await resolveCaller(req, admin);
@@ -103,6 +104,25 @@ Deno.serve(async (req) => {
     const scoped = inScope(scopeAll, ownerId);
     const actor = { ownerId, actorId: caller.userId, actorLabel: caller.email || caller.userId };
     const action = String(body.action ?? '');
+
+    // A platform admin can run the hourly check now (for testing), outside business hours too. It still needs the switch on.
+    if (action === 'hourly_run') {
+      if (!platformAdmin) return json({ error: 'Only platform admins can run the hourly check.' }, 403);
+      return json(await runHourly(admin, todayEt(), fetchAll, true));
+    }
+
+    // Whether the full "sync every client" run (Super Admin) has already completed today, and by whom; and marking it done.
+    // A full run reads every team's portal, so it is held back to once a day unless the person overrides it.
+    if (action === 'full_sync_status' || action === 'full_sync_mark') {
+      if (!platformAdmin) return json({ error: 'Only platform admins can run the full sync.' }, 403);
+      if (action === 'full_sync_mark') {
+        const { error } = await admin.from('risk_sync_settings').update({ last_full_sync_at: new Date().toISOString(), last_full_sync_by: caller.email || caller.userId }).eq('id', 1);
+        if (error) return json({ error: error.message }, 500);
+      }
+      const { data } = await admin.from('risk_sync_settings').select('last_full_sync_at, last_full_sync_by').eq('id', 1).maybeSingle();
+      const lastAt = (data?.last_full_sync_at as string | null) ?? null;
+      return json({ ok: true, lastFullSyncAt: lastAt, lastFullSyncBy: data?.last_full_sync_by ?? null, ranToday: !!lastAt && lastAt.slice(0, 10) === todayEt() });
+    }
 
     // Just the client list in scope, with none of the heavy aggregation 'list' does: used to loop over clients for a sync.
     if (action === 'accounts') {

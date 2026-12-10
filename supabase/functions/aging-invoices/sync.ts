@@ -53,7 +53,7 @@ export interface SyncOptions {
   withHistory?: boolean;
 }
 
-export type SyncTrigger = 'manual' | 'cron' | 'refresh';
+export type SyncTrigger = 'manual' | 'cron' | 'refresh' | 'hourly';
 
 export async function writeAudit(
   admin: Admin,

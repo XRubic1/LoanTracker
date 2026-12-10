@@ -11,3 +11,10 @@ export function skopjeHour(now: Date = new Date()): number {
 
 /** Whether `now` is inside the nightly window (Skopje 00:00-02:59). */
 export const inNightlyWindow = (now: Date = new Date()) => skopjeHour(now) <= 2;
+
+/** Business hours for the hourly payment check: Monday to Friday, 08:00-17:59 on the clock in Europe/Skopje. */
+export function inBusinessHours(now: Date = new Date()): boolean {
+  const weekday = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Skopje', weekday: 'short' }).format(now);
+  const hour = skopjeHour(now);
+  return weekday !== 'Sat' && weekday !== 'Sun' && hour >= 8 && hour <= 17;
+}
