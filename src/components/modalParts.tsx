@@ -58,6 +58,39 @@ export const Icon = {
   coins: (p: { className?: string }) => (
     <svg {...base} className={p.className ?? 'w-4 h-4'}><ellipse cx="9" cy="7" rx="5" ry="3" /><path d="M4 7v5c0 1.7 2.2 3 5 3s5-1.3 5-3V7M14 11.5c.6.2 1.3.3 2 .3 2.8 0 5-1.3 5-3V7c0-1.7-2.2-3-5-3-.7 0-1.3.1-2 .3M14 17v1c0 1.7 2.2 3 5 3" /></svg>
   ),
+  refresh: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M20 11a8 8 0 00-14.3-4.5L4 9M4 4v5h5M4 13a8 8 0 0014.3 4.5L20 15M20 20v-5h-5" /></svg>
+  ),
+  mail: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></svg>
+  ),
+  chart: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3M20 16V6" /></svg>
+  ),
+  trend: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M3 17l6-6 4 4 8-8M15 7h6v6" /></svg>
+  ),
+  wallet: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M4 7a2 2 0 012-2h11v4M4 7v11a2 2 0 002 2h13a1 1 0 001-1V9a1 1 0 00-1-1H6a2 2 0 01-2-1zM16 14h2" /></svg>
+  ),
+  gauge: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M4 16a8 8 0 1116 0M12 16l4-5M7 16h.01M12 8v.01M17 16h.01" /></svg>
+  ),
+  fuel: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M5 20V5a1 1 0 011-1h7a1 1 0 011 1v15M3 20h13M14 9h2a2 2 0 012 2v5a1.5 1.5 0 003 0V8l-3-3M7 8h5" /></svg>
+  ),
+  box: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M12 3l8 4v10l-8 4-8-4V7l8-4zM4 7l8 4 8-4M12 11v10" /></svg>
+  ),
+  shield: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" /></svg>
+  ),
+  clock: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+  ),
+  users: (p: { className?: string }) => (
+    <svg {...base} className={p.className ?? 'w-4 h-4'}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20c.8-3.5 3.5-5.5 6.5-5.5s5.700 2 6.500 5.500M16 5.200a3.500 3.500 0 010 5.600M18 14.800c1.700.7 3 2.400 3.500 5.200" /></svg>
+  ),
 };
 
 /** A square icon button for the foot of a popup. Always has a label for screen readers and a tooltip. */

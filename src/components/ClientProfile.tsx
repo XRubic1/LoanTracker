@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ClientDollars } from '@/components/BatchDays';
+import { Icon } from '@/components/modalParts';
 import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
 import { CONCENTRATION_WARNING_PERCENT } from '@/lib/brokerConcentration';
@@ -60,25 +61,31 @@ const loadAccounts = () => {
   return hit;
 };
 
-function Card({ title, right, children, className = '' }: { title: string; right?: ReactNode; children: ReactNode; className?: string }) {
+function Card({ title, right, children, className = '', icon }: { title: string; right?: ReactNode; children: ReactNode; className?: string; icon?: ReactNode }) {
   return (
-    <section className={`rounded-xl border border-border ${className}`}>
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-label">{title}</h3>
+    <section className={`rounded-2xl bg-surface/40 shadow-[inset_0_0_0_1px_var(--v2-line,var(--color-border))] ${className}`}>
+      <div className="flex items-center justify-between gap-2 px-4 pb-1 pt-3">
+        <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-label">
+          {icon && <span className="text-muted">{icon}</span>}
+          {title}
+        </h3>
         {right}
       </div>
-      <div className="px-4 py-3">{children}</div>
+      <div className="px-4 pb-4 pt-2">{children}</div>
     </section>
   );
 }
 
-function Kpi({ label, value, sub, tone = 'ink' }: { label: string; value: string; sub?: ReactNode; tone?: 'ink' | 'red' | 'green' | 'muted' }) {
+function Kpi({ label, value, sub, tone = 'ink', icon }: { label: string; value: string; sub?: ReactNode; tone?: 'ink' | 'red' | 'green' | 'muted'; icon?: ReactNode }) {
   const color = tone === 'red' ? 'text-red' : tone === 'green' ? 'text-green' : tone === 'muted' ? 'text-muted' : 'text-ink';
   return (
-    <div className="rounded-xl border border-border px-3 py-2.5">
-      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
-      <div className={`mt-0.5 text-xl font-bold tabular-nums ${color}`}>{value}</div>
-      {sub ? <div className="text-xs text-muted">{sub}</div> : null}
+    <div className="rounded-2xl bg-surface/60 px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--v2-line,var(--color-border))]">
+      <div className="flex items-center gap-1.5 text-label">
+        {icon && <span className="text-muted">{icon}</span>}
+        <span className="text-[10px] font-medium uppercase tracking-widest">{label}</span>
+      </div>
+      <div className={`mt-1 text-[22px] font-bold leading-tight tabular-nums ${color}`}>{value}</div>
+      {sub ? <div className="mt-0.5 text-xs text-muted">{sub}</div> : null}
     </div>
   );
 }
@@ -116,8 +123,11 @@ function Extreme({ label, value, day, tone }: { label: string; value: number; da
 function AgeBox({ label, part, tone }: { label: string; part: { amount: number; count: number; percent: number }; tone: 'ink' | 'amber' | 'red' }) {
   const color = tone === 'red' ? 'text-red' : tone === 'amber' ? 'text-yellow' : 'text-ink';
   return (
-    <div className="rounded-lg border border-border px-3 py-2">
-      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+    <div className="rounded-xl bg-surface px-3.5 py-2.5">
+      <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-widest text-label">
+        <span className={`h-2 w-2 rounded-full ${tone === 'red' ? 'bg-red' : tone === 'amber' ? 'bg-yellow' : 'bg-accent'}`} />
+        {label}
+      </div>
       <div className={`text-lg font-bold tabular-nums ${color}`}>{money(part.amount)}</div>
       <div className="text-xs text-muted">
         {part.count} invoice{part.count === 1 ? '' : 's'} · {part.percent.toFixed(0)}%
@@ -515,14 +525,25 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               <h2 className="truncate text-xl font-bold tracking-tight text-ink">{name}</h2>
               {client?.is_new_client && <span className="rounded bg-accent/15 px-2 py-0.5 text-xs font-medium text-accent">New client</span>}
             </div>
-            <p className="mt-0.5 text-xs text-muted">
-              {client?.email?.trim() ? <>✉ {client.email.trim()} · </> : null}
-              {client?.expenses ? (
-                <>
-                  Pays by {client.expenses} ({formatExpenseFee(client.expenses === 'ACH' ? client.ach_expense : client.wire_expense)}) ·{' '}
-                </>
+            <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+              {client?.email?.trim() ? (
+                <span className="inline-flex items-center gap-1.5" title="Contact email">
+                  <Icon.mail className="h-3.5 w-3.5" />
+                  {client.email.trim()}
+                </span>
               ) : null}
-              {client?.started_date ? <>Client since {fmtDate(client.started_date)}</> : null}
+              {client?.expenses ? (
+                <span className="inline-flex items-center gap-1.5" title="How the client pays its expenses">
+                  <Icon.wallet className="h-3.5 w-3.5" />
+                  {client.expenses} · {formatExpenseFee(client.expenses === 'ACH' ? client.ach_expense : client.wire_expense)}
+                </span>
+              ) : null}
+              {client?.started_date ? (
+                <span className="inline-flex items-center gap-1.5" title="Client since">
+                  <Icon.calendar className="h-3.5 w-3.5" />
+                  {fmtDate(client.started_date)}
+                </span>
+              ) : null}
               {!client ? 'Not in the Clients list' : null}
             </p>
           </div>
@@ -533,51 +554,59 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               type="button"
               onClick={() => void refresh()}
               disabled={accountId == null || refreshing}
-              className="rounded-lg border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface disabled:opacity-60"
-              title="Reads this client's latest balances, sales and invoices from the portal"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted2 transition-colors hover:border-accent hover:text-accent disabled:opacity-60"
+              title={refreshing ? 'Pulling the latest…' : "Refresh data: reads this client's latest balances, sales and invoices from the portal"}
+              aria-label="Refresh data"
             >
-              {refreshing ? 'Pulling latest…' : '↻ Refresh data'}
+              <Icon.refresh className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={print}
               disabled={status === 'loading'}
-              className="rounded-lg btn-primary px-3 py-1.5 text-sm disabled:opacity-60"
-              title="Opens the print window: choose Save as PDF"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted2 transition-colors hover:border-accent hover:text-accent disabled:opacity-60"
+              title="Print: opens the print window, choose Save as PDF"
+              aria-label="Print"
             >
-              Print
+              <Icon.print className="h-4 w-4" />
             </button>
             {client && onDetails && (
-              <button type="button" onClick={() => onDetails(client.id)} className="rounded-lg border border-border px-3 py-1.5 text-sm text-muted2 hover:text-accent">
-                Details
+              <button type="button" onClick={() => onDetails(client.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted2 transition-colors hover:border-accent hover:text-accent" title="Details" aria-label="Details">
+                <Icon.list className="h-4 w-4" />
               </button>
             )}
             {client && onEdit && (
-              <button type="button" onClick={() => onEdit(client.id)} className="rounded-lg border border-border px-3 py-1.5 text-sm text-muted2 hover:text-accent">
-                Edit
+              <button type="button" onClick={() => onEdit(client.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted2 transition-colors hover:border-accent hover:text-accent" title="Edit" aria-label="Edit">
+                <Icon.edit className="h-4 w-4" />
               </button>
             )}
-            <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg border border-border px-3 py-1.5 text-sm text-ink hover:bg-surface">
-              ✕
+            <button type="button" onClick={onClose} aria-label="Close" title="Close" className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-[var(--color-row-hover)] hover:text-ink">
+              <Icon.x className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {alerts.length > 0 && (
-            <div className="rounded-xl border border-red/40 bg-red/5 px-4 py-3" role="alert">
-              <p className="text-sm font-semibold text-red">⚠ Needs attention</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-ink">
+            <div className="flex gap-3 rounded-2xl border border-red/30 bg-red/10 px-4 py-3" role="alert">
+              <span className="mt-0.5 shrink-0 text-red" title="Needs attention">
+                <Icon.alert className="h-5 w-5" />
+              </span>
+              <ul className="min-w-0 flex-1 space-y-1 text-sm text-ink">
                 {alerts.map((a) => (
-                  <li key={a}>{a}</li>
+                  <li key={a} className="flex items-start gap-2">
+                    <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-red" />
+                    <span>{a}</span>
+                  </li>
                 ))}
               </ul>
             </div>
           )}
 
           {/* Key figures */}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Kpi
+              icon={<Icon.chart className="h-3.5 w-3.5" />}
               label="A/R now"
               value={latest ? money(latest.ar_balance) : '—'}
               sub={
@@ -591,7 +620,8 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               }
             />
             <Kpi
-              label="Sales, last 30 days"
+              icon={<Icon.trend className="h-3.5 w-3.5" />}
+              label="Sales, 30 days"
               value={batches.length > 0 ? money(sales.last30) : '—'}
               sub={
                 salesSub ? (
@@ -604,20 +634,25 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               }
             />
             <Kpi
+              icon={<Icon.wallet className="h-3.5 w-3.5" />}
               label="Cash reserve"
               value={latest ? money(latest.cash_reserves) : '—'}
               tone={latest && latest.cash_reserves < 0 ? 'red' : 'ink'}
               sub={latest && latest.escrow_reserves ? `Escrow ${money(latest.escrow_reserves)}` : undefined}
             />
             <Kpi
+              icon={<Icon.gauge className="h-3.5 w-3.5" />}
               label="Credit used"
               value={creditUsed != null ? `${creditUsed.toFixed(0)}%` : '—'}
               tone={creditUsed != null && creditUsed >= 95 ? 'red' : 'ink'}
               sub={latest && latest.credit_limit > 0 ? `A/R ${money(latest.ar_balance)} of ${money(latest.credit_limit)}` : undefined}
             />
-            <Kpi label="Loans owed" value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
-            <Kpi label="Fuel / AAA owed" value={money(facts.fuelOwed)} sub={`${facts.dues.length} open`} />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Kpi icon={<Icon.coins className="h-3.5 w-3.5" />} label="Loans owed" value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
+            <Kpi icon={<Icon.fuel className="h-3.5 w-3.5" />} label="Fuel / AAA owed" value={money(facts.fuelOwed)} sub={`${facts.dues.length} open`} />
             <Kpi
+              icon={<Icon.box className="h-3.5 w-3.5" />}
               label="Last batch"
               value={daysSinceBatch == null ? '—' : daysSinceBatch <= 0 ? 'Today' : daysSinceBatch === 1 ? 'Yesterday' : `${daysSinceBatch} days ago`}
               tone={daysSinceBatch != null && daysSinceBatch >= 7 ? 'red' : 'ink'}
@@ -630,7 +665,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
 
           {status !== 'none' && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <Card title="A/R, last 90 days">
+              <Card title="A/R, last 90 days" icon={<Icon.chart className="h-3.5 w-3.5" />}>
                 {arChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
                 {trend && arSummary && (
                   <div className="mt-3 space-y-2">
@@ -648,7 +683,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                   </div>
                 )}
               </Card>
-              <Card title="Sales by month">
+              <Card title="Sales by month" icon={<Icon.trend className="h-3.5 w-3.5" />}>
                 {salesChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: salesChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No sales yet.'}</Empty>}
                 {months.length > 0 && (
                   <table className="mt-2 w-full text-sm tabular-nums">
@@ -671,7 +706,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           )}
 
           {status === 'ready' && (
-            <Card title="Open A/R by age" right={aging ? <span className="text-xs text-muted">from invoice date · {money(aging.total.amount)} open</span> : undefined}>
+            <Card title="Open A/R by age" icon={<Icon.clock className="h-3.5 w-3.5" />} right={aging ? <span className="text-xs tabular-nums text-muted" title="Counted from the invoice date">{money(aging.total.amount)} open</span> : undefined}>
               {agingError ? (
                 <Empty>Could not read the open invoices from the portal.</Empty>
               ) : !aging ? (
@@ -680,6 +715,11 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                 <Empty>No open invoices.</Empty>
               ) : (
                 <div className="space-y-3">
+                  <div className="flex h-2 overflow-hidden rounded-full bg-border" title="Share of the open amount by age">
+                    <div className="bg-accent" style={{ width: `${aging.current.percent}%` }} />
+                    <div className="bg-yellow" style={{ width: `${Math.max(0, aging.over45.percent - aging.over60.percent)}%` }} />
+                    <div className="bg-red" style={{ width: `${aging.over60.percent}%` }} />
+                  </div>
                   <div className="grid grid-cols-3 gap-3">
                     <AgeBox label="Up to 45 days" part={aging.current} tone="ink" />
                     <AgeBox label="Over 45 days" part={aging.over45} tone={aging.over45.count > 0 ? 'amber' : 'ink'} />
@@ -731,7 +771,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
 
           {status === 'ready' && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <Card title="Biggest brokers (share of A/R)">
+              <Card title="Biggest brokers" icon={<Icon.users className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-muted">share of A/R</span>}>
                 {brokers.length === 0 ? (
                   <Empty>No broker list yet.</Empty>
                 ) : (
@@ -755,7 +795,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                   </ul>
                 )}
               </Card>
-              <Card title="Insurance & accidents">
+              <Card title="Insurance & accidents" icon={<Icon.shield className="h-3.5 w-3.5" />}>
                 {facts.insurance.length === 0 ? (
                   <Empty>No insurance record for this client.</Empty>
                 ) : (
@@ -789,7 +829,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             </div>
           )}
 
-          <Card title={`Loans (${facts.loans.length} active)`}>
+          <Card title={`Loans (${facts.loans.length} active)`} icon={<Icon.coins className="h-3.5 w-3.5" />}>
             {facts.loans.length === 0 ? (
               <Empty>No active loans{facts.closedLoans ? `; ${facts.closedLoans} closed.` : '.'}</Empty>
             ) : (
@@ -831,7 +871,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           </Card>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card title={`Reserve deductions (${facts.reserves.length})`} right={facts.reserveLeft > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.reserveLeft)} left</span> : undefined}>
+            <Card title={`Reserve deductions (${facts.reserves.length})`} icon={<Icon.wallet className="h-3.5 w-3.5" />} right={facts.reserveLeft > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.reserveLeft)} left</span> : undefined}>
               {facts.reserves.length === 0 ? (
                 <Empty>No reserve deductions running.</Empty>
               ) : (
@@ -852,7 +892,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                 </table>
               )}
             </Card>
-            <Card title={`Fuel / AAA payments (${facts.dues.length} open)`} right={facts.fuelOwed > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.fuelOwed)} owed</span> : undefined}>
+            <Card title={`Fuel / AAA payments (${facts.dues.length} open)`} icon={<Icon.fuel className="h-3.5 w-3.5" />} right={facts.fuelOwed > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.fuelOwed)} owed</span> : undefined}>
               {facts.dues.length === 0 ? (
                 <Empty>Nothing open.</Empty>
               ) : (
@@ -872,7 +912,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           </div>
 
           {status !== 'none' && (
-            <Card title="Batches" right={pattern.total ? <span className="text-xs text-muted">{pattern.sentence}</span> : undefined}>
+            <Card title="Batches" icon={<Icon.box className="h-3.5 w-3.5" />} right={pattern.total ? <span className="text-xs text-muted">{pattern.sentence}</span> : undefined}>
               {status === 'loading' ? (
                 <Empty>Loading…</Empty>
               ) : batches.length === 0 ? (
