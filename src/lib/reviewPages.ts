@@ -1,5 +1,5 @@
 /**
- * Review window helpers: which kind of document each page of an invoice's packet is (invoice, rate con, BOL, other),
+ * Review window helpers: which kind of document each page of an invoice's packet is (invoice, rate con, BOL, other = unsure or a scan),
  * and which words on a page are what the batch check looks at (amount, load number, domains, stops, broker).
  */
 import { inReadingOrder, isDeliveryPaper, isInvoiceCopy, scanKind, TITLE, type PdfPage, type RateCon } from '@/lib/rateCon';
@@ -29,8 +29,8 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
       else if (BOL_FILE.test(page.file)) kind = 'bol';
       else if (RC_FILE.test(page.file)) kind = 'rc';
       else if (previous && previous.document === document && (previous.kind === 'rc' || previous.kind === 'bol')) kind = previous.kind;
-      // The batch check reads every page with text after the invoice as the rate con, so the review does too.
-      else kind = hasText ? 'rc' : 'other';
+      // Nothing says what this page is: leave it unsure ('other') so it shows up as a "?" to check, instead of hiding a BOL among the rate con pages.
+      else kind = 'other';
     }
     kinds.set(page, kind);
     previous = { document, kind };

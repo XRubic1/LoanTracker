@@ -337,6 +337,12 @@ export function sameCompany(a: string, b: string): boolean {
   if (apartByEnding(a, b)) return false;
   const [left, right] = [words(a).join(''), words(b).join('')];
   if (!left || !right) return false;
+  // "3 ML" and "3ML TRANSPORTATION LLC": one name is the other's opening words, and what follows is only a generic word.
+  const [wa, wb] = [words(a), words(b)];
+  const [short, long] = wa.join('').length <= wb.join('').length ? [wa, wb] : [wb, wa];
+  for (let k = 1; k < long.length; k++) {
+    if (long.slice(0, k).join('') === short.join('') && short.join('').length >= 3 && long.slice(k).every((w) => GENERIC.has(w))) return true;
+  }
   if (left === right || (Math.min(left.length, right.length) >= 6 && (left.includes(right) || right.includes(left)))) return true;
   return marks(a).some((m) => m.length >= 5 && squash(b).includes(m));
 }
