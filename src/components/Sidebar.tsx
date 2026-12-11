@@ -456,7 +456,7 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto scrollable">
+      <div className="side-scroll flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto scrollable">
         {useSuperAdminNav ? (
           <>
             {!collapsed && (
@@ -496,7 +496,7 @@ export function Sidebar({
           </>
         ) : (
           sections.map(({ section, label, items }) => (
-            <div key={section} className="flex flex-col gap-0.5">
+            <div key={section} className="side-section flex flex-col gap-0.5">
               {!collapsed && sections.length > 1 && (
                 <div className="px-2.5 pt-1 pb-1 text-[10px] font-medium uppercase tracking-[0.06em] text-label">
                   {label}
@@ -551,7 +551,7 @@ export function Sidebar({
       </div>
 
       <div
-        className={`flex flex-col gap-2 mt-3 pt-3 flex-shrink-0 border-t border-divider ${
+        className={`side-tools flex flex-col gap-2 mt-3 pt-3 flex-shrink-0 border-t border-divider ${
           collapsed ? 'items-center' : ''
         }`}
         data-tour="topbar-tools"

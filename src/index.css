@@ -272,6 +272,24 @@ body {
     transition: background-color 0.2s ease, border-color 0.2s ease;
   }
 
+  /* The navigation list scrolls without showing a scrollbar. */
+  .sidebar .side-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .sidebar .side-scroll::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  /* A clear line between the groups of the navigation. */
+  .sidebar .side-section + .side-section {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--color-border);
+  }
+
   /* Vertical left navigation. Width is controlled via Tailwind utilities. */
   .sidebar {
     background-color: var(--color-nav);

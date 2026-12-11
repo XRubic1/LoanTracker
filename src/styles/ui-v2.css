@@ -230,8 +230,43 @@ html.ui-v2 .sidebar button.text-ink.font-medium {
   color: var(--color-accent);
 }
 html.ui-v2 .sidebar .bg-accent { display: none; }
-html.ui-v2 .sidebar .border-t { border-color: transparent; }
 html.ui-v2 .sidebar .theme-toggle { width: 100%; justify-content: center; }
+
+/* A raised panel: a soft shadow falls on the page, and the groups are told apart by a fine line. */
+html.ui-v2 .sidebar {
+  z-index: 20;
+  box-shadow: 1px 0 0 var(--v2-line), 10px 0 28px -14px rgba(16, 24, 40, 0.22), 2px 0 6px -2px rgba(16, 24, 40, 0.06);
+}
+html.ui-v2[data-theme='dark'] .sidebar {
+  box-shadow: 1px 0 0 var(--v2-line), 10px 0 28px -12px rgba(0, 0, 0, 0.7), 2px 0 6px -2px rgba(0, 0, 0, 0.35);
+}
+html.ui-v2 .sidebar .side-section + .side-section { border-top-color: var(--v2-line); margin-top: 12px; padding-top: 12px; }
+html.ui-v2 .sidebar .side-scroll { padding-bottom: 8px; }
+
+/* The buttons at the bottom: raised and rounded, not flat grey blocks. */
+html.ui-v2 .sidebar .side-tools { border-top: 1px solid var(--v2-line); gap: 8px; margin-top: 8px; padding-top: 12px; }
+html.ui-v2 .sidebar .side-tools .theme-toggle,
+html.ui-v2 .sidebar .side-tools .date-badge {
+  width: 100%;
+  justify-content: center;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: linear-gradient(180deg, var(--color-panel), var(--color-surface));
+  box-shadow: inset 0 0 0 1px var(--v2-line), 0 1px 2px rgba(16, 24, 40, 0.06);
+  transition: box-shadow 0.18s ease, transform 0.18s ease, color 0.15s ease;
+}
+html.ui-v2 .sidebar .side-tools .theme-toggle:hover {
+  color: var(--color-ink);
+  transform: translateY(-1px);
+  box-shadow: inset 0 0 0 1px var(--v2-line), 0 4px 10px -4px rgba(16, 24, 40, 0.22);
+}
+html.ui-v2 .sidebar .side-tools .date-badge { color: var(--color-muted2); font-weight: 500; }
+html.ui-v2[data-theme='dark'] .sidebar .side-tools .theme-toggle,
+html.ui-v2[data-theme='dark'] .sidebar .side-tools .date-badge {
+  background: linear-gradient(180deg, var(--color-surface), var(--color-panel));
+  box-shadow: inset 0 0 0 1px var(--v2-line), 0 1px 2px rgba(0, 0, 0, 0.4);
+}
 
 /* Notification bell + popover (replaces the stacked banners at the top). */
 .v2-notif { position: relative; }
