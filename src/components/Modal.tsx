@@ -1,4 +1,13 @@
+import { createPortal } from 'react-dom';
 import { Icon } from '@/components/modalParts';
+
+/**
+ * Shown on the page itself, not inside the part of the page that opened it: a popup drawn inside an animated or
+ * clipped block is sized and blurred to that block only. Without a document (a server render) it is drawn in place.
+ */
+export function onWholePage(node: React.ReactNode): React.ReactNode {
+  return typeof document === 'undefined' ? node : createPortal(node, document.body);
+}
 
 interface ModalProps {
   open: boolean;
@@ -13,7 +22,7 @@ interface ModalProps {
 
 export function Modal({ open, onClose, title, children, panelClassName, subtitle }: ModalProps) {
   if (!open) return null;
-  return (
+  return onWholePage(
     <div
       className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-3"
       onClick={(e) => e.target === e.currentTarget && onClose()}

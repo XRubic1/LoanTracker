@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { Loan } from '@/types';
-import { Modal } from '@/components/Modal';
+import { Modal, onWholePage } from '@/components/Modal';
 import { Icon, IconButton, Tile } from '@/components/modalParts';
 import { EditLoanModal } from '@/components/modals/EditLoanModal';
 import { InstallmentPaymentsList } from '@/components/InstallmentPaymentsList';
@@ -495,7 +495,7 @@ export function LoanDetailModal({
       </Modal>
 
       {/* One installment: its payments, a note, and posting a payment */}
-      {isInstallmentPopupOpen && selectedInstallmentIndex !== null && (
+      {isInstallmentPopupOpen && selectedInstallmentIndex !== null && onWholePage(
         <div
           className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
           onClick={closeInstallmentPopup}
