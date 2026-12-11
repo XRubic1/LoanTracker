@@ -417,44 +417,51 @@ export function Sidebar({
   /** Platform admins use Super Admin sections as the primary navbar. */
   const useSuperAdminNav = showAdmin && onAdminTab != null;
 
+  const collapseButton = (extra: string) => (
+    <button
+      type="button"
+      onClick={toggleCollapsed}
+      aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      className={`flex items-center justify-center text-muted hover:text-ink hover:bg-[var(--color-row-hover)] transition-colors flex-shrink-0 ${extra}`}
+    >
+      <svg
+        className={`w-[16px] h-[16px] transition-transform duration-200 ${collapsed ? 'rotate-180' : ''}`}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M15 18l-6-6 6-6" />
+      </svg>
+    </button>
+  );
+
   return (
     <nav
       className={`sidebar flex-shrink-0 z-10 flex flex-col h-full py-3 transition-[width] duration-200 ease-in-out ${
-        collapsed ? 'w-[60px] px-2' : 'w-[220px] px-3'
+        collapsed ? 'side-collapsed w-[60px] px-2' : 'w-[220px] px-3'
       }`}
       data-tour={useSuperAdminNav ? 'nav-admin' : undefined}
     >
-      <div
-        className={`v2-side-top flex items-center h-9 mb-3 flex-shrink-0 ${
-          collapsed ? 'justify-center' : 'justify-between px-1'
-        }`}
-      >
-        {!collapsed && (
-          <div className="v2-side-brand flex items-center gap-1.5 min-w-0">
-            <BrandLogo size="xs" />
-            <BrandWordmark className="text-[13px] font-medium text-ink truncate" />
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="v2-side-toggle flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-ink hover:bg-[var(--color-row-hover)] transition-colors flex-shrink-0"
+      {/* In the new look the arrow lives at the bottom, beside Sign out, where it is out of the way of the menu. */}
+      {!uiV2 && (
+        <div
+          className={`v2-side-top flex items-center h-9 mb-3 flex-shrink-0 ${
+            collapsed ? 'justify-center' : 'justify-between px-1'
+          }`}
         >
-          <svg
-            className={`w-[16px] h-[16px] transition-transform duration-200 ${collapsed ? 'rotate-180' : ''}`}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M15 18l-6-6 6-6" />
-          </svg>
-        </button>
-      </div>
+          {!collapsed && (
+            <div className="v2-side-brand flex items-center gap-1.5 min-w-0">
+              <BrandLogo size="xs" />
+              <BrandWordmark className="text-[13px] font-medium text-ink truncate" />
+            </div>
+          )}
+          {collapseButton('v2-side-toggle w-7 h-7 rounded-md')}
+        </div>
+      )}
 
       <div className="side-scroll flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto scrollable">
         {useSuperAdminNav ? (
@@ -574,6 +581,7 @@ export function Sidebar({
         {weekRange && !collapsed && !useSuperAdminNav && (
           <span className="date-badge">{weekRange}</span>
         )}
+        <div className={`flex items-center ${collapsed ? 'flex-col gap-1' : 'justify-between'}`}>
         {onSignOut && (
           <button
             type="button"
@@ -597,6 +605,8 @@ export function Sidebar({
             {!collapsed && <span>Sign out</span>}
           </button>
         )}
+        {uiV2 && collapseButton('side-collapse w-9 h-9 rounded-md')}
+        </div>
       </div>
     </nav>
   );

@@ -242,6 +242,21 @@ html.ui-v2[data-theme='dark'] .sidebar {
 }
 html.ui-v2 .sidebar .side-section + .side-section { border-top-color: var(--v2-line); margin-top: 12px; padding-top: 12px; }
 html.ui-v2 .sidebar .side-scroll { padding-bottom: 8px; }
+html.ui-v2 .sidebar .side-collapse { border-radius: 10px; color: var(--color-muted); }
+html.ui-v2 .sidebar .side-collapse:hover { color: var(--color-accent); }
+
+/* Collapsed: the buttons at the bottom are plain icon squares, centred, with no words. */
+html.ui-v2 .sidebar.side-collapsed .side-tools { align-items: center; }
+html.ui-v2 .sidebar.side-collapsed .side-tools .theme-toggle {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin: 0 auto;
+  gap: 0;
+  justify-content: center;
+}
+html.ui-v2 .sidebar.side-collapsed .side-tools .theme-toggle span { display: none; }
+html.ui-v2 .sidebar.side-collapsed .side-tools .theme-toggle svg { width: 16px; height: 16px; }
 
 /* The buttons at the bottom: raised and rounded, not flat grey blocks. */
 html.ui-v2 .sidebar .side-tools { border-top: 1px solid var(--v2-line); gap: 8px; margin-top: 8px; padding-top: 12px; }
