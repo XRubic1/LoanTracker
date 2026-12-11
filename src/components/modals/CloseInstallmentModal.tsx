@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import type { Loan } from '@/types';
 import { Modal } from '@/components/Modal';
+import { Icon } from '@/components/modalParts';
 import { InstallmentPaymentsList } from '@/components/InstallmentPaymentsList';
 import { getInstallmentPayments } from '@/lib/loanPaymentActions';
 import {
@@ -88,141 +89,124 @@ export function CloseInstallmentModal({
     }
   };
 
+  const field = 'w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-[13px] text-ink outline-none transition-colors focus:border-accent';
+  const left = creatingNextWeek ? loan.installment : remainingDue;
+  const share = alreadyPartial > 0 && installmentDueLabel > 0 ? Math.min(100, (alreadyPartial / installmentDueLabel) * 100) : 0;
+  const hasFee = loan.factoringFee != null && loan.factoringFee > 0;
+  const isPartial = amountValid && amountNum + 0.009 < remainingDue && !creatingNextWeek;
+  const isOver = amountValid && amountNum > remainingDue + 0.009 && !creatingNextWeek;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={`${loan.client} — Post payment`}
+      title={loan.client}
+      subtitle={
+        <>
+          <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted2">
+            {creatingNextWeek ? `New #${loan.totalInstallments + 1}` : `#${index + 1} / ${loan.totalInstallments}`}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Icon.calendar className="h-3.5 w-3.5" />
+            {fmtDate(scheduledDate)}
+          </span>
+        </>
+      }
     >
       <div className="space-y-4">
-        <p className="text-[13px] text-muted2">
-          {creatingNextWeek ? (
-            <>
-              All {loan.totalInstallments} installments are deducted. Posting will create installment #
-              {loan.totalInstallments + 1}.
-            </>
-          ) : (
-            <>
-              Installment #{index + 1} of {loan.totalInstallments} · Scheduled{' '}
-              {fmtDate(scheduledDate)}
-            </>
-          )}
-        </p>
-
-        <div className="py-2 border-b border-border text-[13px] space-y-1.5">
-          <div className="flex justify-between items-center">
-            <span className="text-muted2">Installment due</span>
-            <span className="font-mono font-medium text-yellow">{fmt(installmentDueLabel)}</span>
-          </div>
-          {alreadyPartial > 0 && (
-            <div className="flex justify-between items-center">
-              <span className="text-muted2">Already posted (partial)</span>
-              <span className="font-mono text-green">{fmt(alreadyPartial)}</span>
+        <div className="rounded-xl bg-surface p-3.5">
+          <div className="flex items-end justify-between gap-3">
+            <div className="min-w-0">
+              <div className="mb-1 text-muted" title="Remaining to close">
+                <Icon.coins />
+              </div>
+              <div className="font-mono text-[26px] font-semibold leading-none tabular-nums text-accent">{fmt(left)}</div>
             </div>
-          )}
-          <div className="flex justify-between items-center">
-            <span className="text-muted2">Remaining to close</span>
-            <span className="font-mono font-medium text-accent">
-              {fmt(creatingNextWeek ? loan.installment : remainingDue)}
-            </span>
-          </div>
-          {alreadyPartial > 0 && !creatingNextWeek && installmentDueLabel > 0 && (
-            <div className="pt-1">
-              <div className="h-[4px] rounded-full bg-border overflow-hidden">
-                <div
-                  className="h-full bg-green"
-                  style={{ width: `${Math.min(100, (alreadyPartial / installmentDueLabel) * 100)}%` }}
-                />
+            <div className="text-right font-mono text-[12px] leading-5 tabular-nums text-muted2">
+              <div
+                title={
+                  hasFee
+                    ? `Installment due: ${fmt(getLoanBasePerInstallment(loan))} + ${fmt(getLoanFeePerInstallment(loan))} factoring fee`
+                    : 'Installment due'
+                }
+              >
+                {fmt(installmentDueLabel)}
               </div>
-              <div className="mt-1 text-[11px] text-green">
-                Partially paid — {fmt(remainingDue)} still left on this installment
-              </div>
+              {alreadyPartial > 0 && (
+                <div className="text-green" title="Already posted">
+                  − {fmt(alreadyPartial)}
+                </div>
+              )}
             </div>
-          )}
-          {loan.factoringFee != null && loan.factoringFee > 0 && (
-            <div className="mt-1.5 text-[12px] text-muted2 space-y-0.5">
-              <div className="flex justify-between">
-                <span>Base per installment</span>
-                <span className="font-mono">{fmt(getLoanBasePerInstallment(loan))}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>+ Factoring fee per installment</span>
-                <span className="font-mono">
-                  +{fmt(getLoanFeePerInstallment(loan))} = {fmt(loan.installment)}
-                </span>
-              </div>
+          </div>
+          {share > 0 && (
+            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-border">
+              <div className="h-full rounded-full bg-green transition-all" style={{ width: `${share}%` }} />
             </div>
           )}
         </div>
 
-        {!creatingNextWeek && (
-          <InstallmentPaymentsList
-            payments={getInstallmentPayments(loan, index)}
-            compact
-          />
+        {!creatingNextWeek && <InstallmentPaymentsList payments={getInstallmentPayments(loan, index)} compact />}
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="relative">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+              <Icon.dollar className="h-4 w-4" />
+            </span>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={amountStr}
+              onChange={(e) => setAmountStr(e.target.value)}
+              aria-label="Payment amount"
+              title="Less than the remaining amount leaves the installment open. More closes it and the difference goes to the next installment."
+              className={`${field} tabular-nums`}
+            />
+          </div>
+          <div className="relative">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+              <Icon.calendar className="h-4 w-4" />
+            </span>
+            <input type="date" value={closeDate} onChange={(e) => setCloseDate(e.target.value)} aria-label="Payment date" className={field} />
+          </div>
+          <div className="relative col-span-2">
+            <span className="pointer-events-none absolute left-3 top-3 text-muted">
+              <Icon.note className="h-4 w-4" />
+            </span>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Note"
+              aria-label="Note for this payment"
+              rows={2}
+              className={`${field} resize-none placeholder:text-muted`}
+            />
+          </div>
+        </div>
+
+        {(isPartial || isOver) && (
+          <p className="flex items-center gap-1.5 text-[12px] text-muted2">
+            <Icon.alert className="h-3.5 w-3.5" />
+            {isPartial ? `${fmt(remainingDue - amountNum)} stays open` : `${fmt(amountNum - remainingDue)} goes to the next installment`}
+          </p>
         )}
 
-        <p className="text-[12px] text-muted2 leading-relaxed">
-          Enter less than remaining to leave the installment open. Enter more than remaining to close
-          it and apply the difference to the next installment.
-        </p>
-
-        <label className="block text-[11px] text-muted uppercase tracking-wider mb-1.5">
-          Payment amount
-        </label>
-        <input
-          type="number"
-          min="0"
-          step="0.01"
-          value={amountStr}
-          onChange={(e) => setAmountStr(e.target.value)}
-          className="w-full bg-surface border border-border rounded-lg py-2 px-3 text-[13px] text-ink outline-none focus:border-accent mb-2 tabular-nums"
-        />
-
-        <label className="block text-[11px] text-muted uppercase tracking-wider mb-1.5">
-          Payment date
-        </label>
-        <input
-          type="date"
-          value={closeDate}
-          onChange={(e) => setCloseDate(e.target.value)}
-          className="w-full bg-surface border border-border rounded-lg py-2 px-3 text-[13px] text-ink outline-none focus:border-accent mb-2"
-        />
-        <label className="block text-[11px] text-muted uppercase tracking-wider mb-1.5">
-          Note for this payment
-        </label>
-        <textarea
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional note for this payment…"
-          rows={2}
-          className="w-full bg-surface border border-border rounded-lg py-2 px-3 text-[13px] text-ink placeholder:text-muted outline-none focus:border-accent resize-none"
-        />
-
         {localError && (
-          <p className="text-[12px] text-red-400" role="alert">
+          <p className="text-[12px] text-red" role="alert">
             {localError}
           </p>
         )}
 
-        <div className="flex flex-wrap gap-2 justify-end pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="py-1.5 px-3.5 rounded-lg border border-border text-muted2 text-xs font-medium hover:border-accent hover:text-accent disabled:opacity-50"
-          >
-            Cancel
-          </button>
+        <div className="flex justify-end">
           <button
             type="button"
             onClick={() => void handlePostPayment()}
             disabled={submitting || !amountValid}
-            className="py-1.5 px-3.5 rounded-lg btn-primary text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-medium hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {submitting ? 'Posting…' : amountValid && amountNum + 0.009 < remainingDue && !creatingNextWeek
-              ? 'Post partial payment'
-              : 'Post payment'}
+            <Icon.check className="h-4 w-4" />
+            {submitting ? 'Posting…' : isPartial ? 'Post partial' : 'Post'}
           </button>
         </div>
       </div>
