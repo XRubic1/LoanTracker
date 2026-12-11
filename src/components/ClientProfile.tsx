@@ -381,6 +381,13 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   }, [onClose]);
 
   const latest = data?.latest ?? data?.daily[data.daily.length - 1] ?? null;
+  /** When the balance was last read from the portal: "3h ago" for today, the date for older. */
+  const asOf = (() => {
+    const at = latest && 'collected_at' in latest ? Date.parse(String(latest.collected_at)) : NaN;
+    if (!Number.isFinite(at)) return '';
+    const hours = Math.floor((Date.now() - at) / 3_600_000);
+    return hours < 1 ? 'read just now' : hours < 48 ? `read ${hours}h ago` : `read ${Math.floor(hours / 24)}d ago`;
+  })();
   const health = useMemo(() => (data ? assess(data.daily, data.months, today) : null), [data, today]);
   const trend = useMemo(() => (data ? buildTrendModel(name, data, today) : null), [data, name, today]);
   /** The A/R balance in three changes (7 days, 30 days, about 6 weeks) and its highest and lowest day of the last 90. */
@@ -610,13 +617,23 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
               label="A/R now"
               value={latest ? money(latest.ar_balance) : '—'}
               sub={
-                change30 ? (
-                  <span className={change30.amount < 0 ? 'text-red' : 'text-green'}>
-                    {change30.amount < 0 ? '▼' : '▲'} {money(Math.abs(change30.amount))} in 30 days
-                  </span>
-                ) : (
-                  status === 'loading' ? 'Loading…' : 'No portal data'
-                )
+                <>
+                  {change30 ? (
+                    <span className={change30.amount < 0 ? 'text-red' : 'text-green'}>
+                      {change30.amount < 0 ? '▼' : '▲'} {money(Math.abs(change30.amount))} in 30 days
+                    </span>
+                  ) : status === 'loading' ? (
+                    'Loading…'
+                  ) : (
+                    'No portal data'
+                  )}
+                  {asOf && (
+                    <span className="mt-0.5 flex items-center gap-1 text-[11px] text-label" title="When this balance was last read from the portal. Refresh data reads it again.">
+                      <Icon.clock className="h-3 w-3" />
+                      {asOf}
+                    </span>
+                  )}
+                </>
               }
             />
             <Kpi

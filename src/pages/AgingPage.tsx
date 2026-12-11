@@ -5,7 +5,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadInvoiceDetail, loadOpenInvoices, loadReserves, type InvoiceDetail, type OpenInvoice, type ReserveClient } from '@/lib/clientAnalysisApi';
 import { invoiceAge } from '@/lib/arAging';
-import { BUCKETS, bucketize, bucketOf, overdueSum, type Bucket, type Buckets } from '@/lib/agingBuckets';
+import { arGap, BUCKETS, bucketize, bucketOf, GAP_MIN, overdueSum, type Bucket, type Buckets } from '@/lib/agingBuckets';
 import { formatMoney } from '@/lib/reserveAnalysis';
 
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
@@ -15,7 +15,18 @@ const PARALLEL = 3;
 type Loaded = OpenInvoice[] | 'error';
 const cache = new Map<number, Loaded>();
 
-type SortKey = 'label' | 'ar' | 'reserves' | Bucket | 'over45';
+type SortKey = 'label' | 'ar' | 'asof' | 'gap' | 'reserves' | Bucket | 'over45';
+
+/** How long ago a saved figure was collected: hours for today, the date for older ones. */
+function ago(iso: string | undefined): string {
+  if (!iso) return '';
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours < 1) return 'just now';
+  if (hours < 48) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 const money = (n: number) => (n === 0 ? '–' : formatMoney(n));
 
 /** Notes as written in the portal read better without the email addresses pasted into them. */
@@ -174,6 +185,8 @@ export function AgingPage() {
   const [openId, setOpenId] = useState<number | null>(null);
   const [openBucket, setOpenBucket] = useState<Bucket | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  /** Show only the clients whose A/R figure and open invoices disagree. */
+  const [onlyGaps, setOnlyGaps] = useState(false);
   const today = todayEt();
   const started = useRef(false);
 
@@ -220,13 +233,28 @@ export function AgingPage() {
   }, [loadAll]);
 
   const rows = useMemo(() => {
-    const list = (clients ?? []).map((c) => {
+    const all = (clients ?? []).map((c) => {
       const inv = cache.get(c.id);
       const b: Buckets | null = Array.isArray(inv) ? bucketize(inv, today) : null;
-      return { c, inv, b, over: b ? overdueSum(b).amount : null };
+      // The saved A/R figure minus the open invoices just read: positive means the portal's balance is the higher one.
+      const gap = c.snapshot && b ? arGap(c.snapshot.ar_balance, b) : null;
+      return { c, inv, b, over: b ? overdueSum(b).amount : null, gap };
     });
+    const list = onlyGaps ? all.filter((r) => r.gap != null && Math.abs(r.gap) >= GAP_MIN) : all;
     const val = (r: (typeof list)[number]): number | string | null =>
-      sort.key === 'label' ? r.c.label.toLowerCase() : sort.key === 'ar' ? r.c.snapshot?.ar_balance ?? null : sort.key === 'reserves' ? r.c.snapshot?.cash_reserves ?? null : sort.key === 'over45' ? r.over : r.b ? r.b[sort.key].amount : null;
+      sort.key === 'label'
+        ? r.c.label.toLowerCase()
+        : sort.key === 'ar'
+          ? r.c.snapshot?.ar_balance ?? null
+          : sort.key === 'asof'
+            ? r.c.snapshot ? Date.parse(r.c.snapshot.collected_at) : null
+            : sort.key === 'gap'
+              ? r.gap == null ? null : Math.abs(r.gap)
+              : sort.key === 'reserves'
+                ? r.c.snapshot?.cash_reserves ?? null
+                : sort.key === 'over45'
+                  ? r.over
+                  : r.b ? r.b[sort.key].amount : null;
     return list.sort((x, y) => {
       const a = val(x);
       const b = val(y);
@@ -237,6 +265,23 @@ export function AgingPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clients, sort, today, progress, openId]);
+
+  /** How many clients disagree, and by how much in all, among those whose invoices have been read. */
+  const gapStats = useMemo(() => {
+    let count = 0;
+    let total = 0;
+    for (const c of clients ?? []) {
+      const inv = cache.get(c.id);
+      if (!c.snapshot || !Array.isArray(inv)) continue;
+      const gap = arGap(c.snapshot.ar_balance, bucketize(inv, today));
+      if (Math.abs(gap) >= GAP_MIN) {
+        count += 1;
+        total += Math.abs(gap);
+      }
+    }
+    return { count, total };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clients, today, progress, openId]);
 
   const th = (key: SortKey, label: string, right = true) => (
     <th className={`px-2 py-1 font-normal ${right ? 'text-right' : 'text-left'}`}>
@@ -259,9 +304,20 @@ export function AgingPage() {
     <div className="p-4">
       <div className="mb-2 flex items-center justify-between">
         <h1 className="text-lg font-semibold text-ink">Client Aging</h1>
-        <button type="button" disabled={progress != null} onClick={() => void loadAll(clients, true)} className="rounded border border-border px-2 py-1 text-xs text-ink hover:bg-surface disabled:opacity-50">
-          {progress ? `Reading A/R… ${progress.done}/${progress.total}` : 'Refresh aging'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setOnlyGaps((v) => !v)}
+            aria-pressed={onlyGaps}
+            title={`Clients whose saved A/R figure and open invoices differ by $${GAP_MIN} or more`}
+            className={`rounded border px-2 py-1 text-xs ${onlyGaps ? 'border-accent text-accent' : 'border-border text-ink hover:bg-surface'}`}
+          >
+            ≠ {gapStats.count} differ{gapStats.count ? ` · ${formatMoney(gapStats.total)}` : ''}
+          </button>
+          <button type="button" disabled={progress != null} onClick={() => void loadAll(clients, true)} className="rounded border border-border px-2 py-1 text-xs text-ink hover:bg-surface disabled:opacity-50">
+            {progress ? `Reading A/R… ${progress.done}/${progress.total}` : 'Refresh aging'}
+          </button>
+        </div>
       </div>
       <div className="overflow-x-auto rounded-xl border border-border">
         <table className="w-full text-[11px] leading-5">
@@ -270,13 +326,15 @@ export function AgingPage() {
               <th className="w-5" />
               {th('label', 'Client', false)}
               {th('ar', 'A/R')}
+              {th('asof', 'As of')}
+              {th('gap', 'Gap')}
               {th('reserves', 'Reserves')}
               {BUCKETS.map((b) => <Fragment key={b}>{th(b, b)}</Fragment>)}
               {th('over45', 'Over 45')}
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ c, inv, b, over }) => {
+            {rows.map(({ c, inv, b, over, gap }) => {
               const isOpen = openId === c.id;
               return (
                 <Fragment key={c.id}>
@@ -284,6 +342,15 @@ export function AgingPage() {
                     <td className="pl-2 text-muted">{isOpen ? '▾' : '▸'}</td>
                     <td className="px-2 font-medium text-ink">{c.label}</td>
                     <td className="px-2 text-right tabular-nums text-ink">{c.snapshot ? formatMoney(c.snapshot.ar_balance) : '–'}</td>
+                    <td className="px-2 text-right tabular-nums text-muted" title={c.snapshot ? `Saved ${new Date(c.snapshot.collected_at).toLocaleString()}` : undefined}>
+                      {c.snapshot ? ago(c.snapshot.collected_at) : ''}
+                    </td>
+                    <td
+                      className={`px-2 text-right tabular-nums ${gap != null && Math.abs(gap) >= GAP_MIN ? 'font-semibold text-yellow' : 'text-muted'}`}
+                      title="Saved A/R figure minus the open invoices just read. A plus means the portal's balance is higher."
+                    >
+                      {gap == null ? '' : Math.abs(gap) < GAP_MIN ? '✓' : `${gap > 0 ? '+' : '−'}${formatMoney(Math.abs(gap))}`}
+                    </td>
                     <td className={`px-2 text-right tabular-nums ${c.snapshot && c.snapshot.cash_reserves < 0 ? 'text-red' : 'text-ink'}`}>{c.snapshot ? formatMoney(c.snapshot.cash_reserves) : '–'}</td>
                     {BUCKETS.map((k) => (
                       <td key={k} className={`px-2 text-right tabular-nums ${b && b[k].amount > 0 && (k === '61-90' || k === '90+') ? 'text-red' : 'text-ink'}`}>
@@ -295,7 +362,7 @@ export function AgingPage() {
                   {isOpen && (
                     <tr className={`border-t ${FAINT} bg-surface/30`}>
                       <td />
-                      <td colSpan={8} className="px-2 py-1.5">
+                      <td colSpan={10} className="px-2 py-1.5">
                         {inv === 'error' ? (
                           <span className="text-red">Could not read this client's invoices.</span>
                         ) : !b || !Array.isArray(inv) ? (

@@ -19,3 +19,20 @@ describe('aging buckets', () => {
     expect(overdueSum(b)).toEqual({ amount: 50, count: 1 });
   });
 });
+
+import { arGap, bucketize, GAP_MIN } from '@/lib/agingBuckets';
+describe('the gap between the saved A/R and the open invoices', () => {
+  const invoices = [
+    { balance: 700, date: '2026-12-01' },
+    { balance: 300.5, date: '2026-10-01' },
+  ] as unknown as Parameters<typeof bucketize>[0];
+  it('is the saved figure minus the open invoices, to the cent', () => {
+    const buckets = bucketize(invoices, '2026-12-11');
+    expect(arGap(1000.5, buckets)).toBe(0);
+    expect(arGap(1250.5, buckets)).toBe(250);
+    expect(arGap(900, buckets)).toBe(-100.5);
+  });
+  it('lets small differences pass', () => {
+    expect(Math.abs(arGap(1010, bucketize(invoices, '2026-12-11')))).toBeLessThan(GAP_MIN);
+  });
+});

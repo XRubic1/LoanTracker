@@ -34,3 +34,10 @@ export const overdueSum = (b: Buckets): BucketSum => ({
   amount: b['46-60'].amount + b['61-90'].amount + b['90+'].amount,
   count: b['46-60'].count + b['61-90'].count + b['90+'].count,
 });
+
+/** The saved A/R figure and the open invoices can differ by this much (in dollars) before it is worth a look. */
+export const GAP_MIN = 50;
+
+/** The saved A/R figure minus the open invoices read from the portal: a plus means the portal's balance is the higher. */
+export const arGap = (savedArBalance: number, buckets: Buckets): number =>
+  Math.round((savedArBalance - Object.values(buckets).reduce((total, part) => total + part.amount, 0)) * 100) / 100;
