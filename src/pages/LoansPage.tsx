@@ -75,12 +75,14 @@ export function LoansPage({
   if (filter === 'due') list = list.filter((l) => !l.hidden && isDueThisWeek(l));
   if (filter === 'active') list = list.filter((l) => !l.hidden && l.paidCount < l.totalInstallments);
   if (filter === 'hidden') list = list.filter((l) => l.hidden);
-  // "All" shows every loan; the ones hidden from the dashboard lists are just grayed out here.
+  // "All" shows every loan; the ones hidden from the dashboard lists are grayed out and last.
 
   // Optional: hide fully paid loans in this list view (closed loans are shown on the Closed tab instead)
   if (hideClosed) {
     list = list.filter((l) => l.paidCount < l.totalInstallments);
   }
+  // Hidden loans go to the bottom (in their own order), grayed out.
+  list = [...list.filter((l) => !l.hidden), ...list.filter((l) => l.hidden)];
 
   return (
     <>
