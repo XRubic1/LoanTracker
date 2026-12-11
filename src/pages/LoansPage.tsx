@@ -75,7 +75,7 @@ export function LoansPage({
   if (filter === 'due') list = list.filter((l) => !l.hidden && isDueThisWeek(l));
   if (filter === 'active') list = list.filter((l) => !l.hidden && l.paidCount < l.totalInstallments);
   if (filter === 'hidden') list = list.filter((l) => l.hidden);
-  if (filter === 'all') list = list.filter((l) => !l.hidden);
+  // "All" shows every loan; the ones hidden from the dashboard lists are just grayed out here.
 
   // Optional: hide fully paid loans in this list view (closed loans are shown on the Closed tab instead)
   if (hideClosed) {
@@ -260,7 +260,11 @@ export function LoansPage({
                     <Badge variant="ok">Active</Badge>
                   );
                 return (
-                  <tr key={l.id} className="row-hover transition-colors">
+                  <tr
+                    key={l.id}
+                    className={`row-hover transition-colors ${l.hidden ? 'opacity-40 grayscale' : ''}`}
+                    title={l.hidden ? 'Hidden from the dashboard lists' : undefined}
+                  >
                     <td className="py-1.5 pr-2 border-b border-divider align-middle">
                       <div className="font-medium text-ink">{l.client}</div>
                       <div className="text-[11px] text-muted font-mono mt-0.5 flex items-center gap-1.5">
