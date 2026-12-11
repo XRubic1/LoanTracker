@@ -42,7 +42,7 @@ import type { AaaDue, Client, ClientInsurance, Loan, Reserve } from '@/types';
 
 /** Today in New York, where the portal's business day runs. */
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
-const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const money = (n: number) => `${Math.round(n) < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
 const WEEKDAY_COLUMNS = WEEKDAYS.slice(0, 5);
 
 /** The portal logins are the same for everyone opening a profile, so they are read once. */
@@ -79,6 +79,36 @@ function Kpi({ label, value, sub, tone = 'ink' }: { label: string; value: string
       <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
       <div className={`mt-0.5 text-xl font-bold tabular-nums ${color}`}>{value}</div>
       {sub ? <div className="text-xs text-muted">{sub}</div> : null}
+    </div>
+  );
+}
+
+/** One change in the A/R balance: an arrow, the dollars and the percent, in a colour that says which way it went. */
+function Change({ label, hint, amount, percent }: { label: string; hint: string; amount: number; percent: number | null }) {
+  const up = amount >= 0;
+  return (
+    <div className="rounded-lg bg-surface px-3 py-2" title={hint}>
+      <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+      <div className={`mt-0.5 flex items-baseline gap-1 text-[15px] font-bold tabular-nums ${up ? 'text-green' : 'text-red'}`}>
+        <span className="text-[10px]" aria-hidden>
+          {up ? '▲' : '▼'}
+        </span>
+        {money(Math.abs(amount))}
+      </div>
+      <div className="text-[11px] tabular-nums text-muted">{percent != null ? `${up ? '+' : '−'}${Math.abs(percent).toFixed(1)}%` : ' '}</div>
+    </div>
+  );
+}
+
+/** The high and the low of the balance, each with its day. */
+function Extreme({ label, value, day, tone }: { label: string; value: number; day: string; tone: 'green' | 'red' }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 rounded-lg bg-surface px-3 py-2">
+      <div className="min-w-0">
+        <div className="text-[10px] font-medium uppercase tracking-widest text-label">{label}</div>
+        <div className="text-[11px] text-muted">{day}</div>
+      </div>
+      <div className={`text-[15px] font-bold tabular-nums ${tone === 'green' ? 'text-green' : 'text-red'}`}>{money(value)}</div>
     </div>
   );
 }
@@ -343,6 +373,22 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const latest = data?.latest ?? data?.daily[data.daily.length - 1] ?? null;
   const health = useMemo(() => (data ? assess(data.daily, data.months, today) : null), [data, today]);
   const trend = useMemo(() => (data ? buildTrendModel(name, data, today) : null), [data, name, today]);
+  /** The A/R balance in three changes (7 days, 30 days, about 6 weeks) and its highest and lowest day of the last 90. */
+  const arSummary = useMemo(() => {
+    if (!trend || !health) return null;
+    const changes: { label: string; hint: string; amount: number; percent: number | null }[] = [];
+    if (health.change7) changes.push({ label: '7 days', hint: 'Change in the A/R balance over the last 7 days', amount: health.change7.amount, percent: health.change7.percent ?? null });
+    if (health.change30) changes.push({ label: '30 days', hint: 'Change in the A/R balance over the last 30 days', amount: health.change30.amount, percent: health.change30.percent ?? null });
+    const weekly = trend.weekly;
+    if (weekly.length >= 2 && weekly[0].value > 0) {
+      const amount = weekly[weekly.length - 1].value - weekly[0].value;
+      changes.push({ label: '6 weeks', hint: 'Change since the first of the last six weekly balances', amount, percent: (amount / weekly[0].value) * 100 });
+    }
+    const days = trend.daily;
+    const high = days.length > 1 ? days.reduce((a, b) => (b.value > a.value ? b : a)) : null;
+    const low = days.length > 1 ? days.reduce((a, b) => (b.value < a.value ? b : a)) : null;
+    return changes.length || high ? { changes, high, low } : null;
+  }, [trend, health]);
   const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS) : []), [trend]);
   const arChart = charts.find((c) => c.title.startsWith('A/R balance, last'));
   const salesChart = charts.find((c) => c.title === 'Sales by month');
@@ -586,19 +632,20 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             <div className="grid gap-4 lg:grid-cols-2">
               <Card title="A/R, last 90 days">
                 {arChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
-                {trend && trend.stats.filter((x) => x.label !== 'A/R balance now').length > 0 && (
-                  <table className="mt-2 w-full text-sm tabular-nums">
-                    <tbody>
-                      {trend.stats
-                        .filter((x) => x.label !== 'A/R balance now')
-                        .map((x) => (
-                          <tr key={x.label} className="border-t border-border">
-                            <td className="py-1 text-muted">{x.label}</td>
-                            <td className="py-1 text-right text-ink">{x.value}</td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
+                {trend && arSummary && (
+                  <div className="mt-3 space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      {arSummary.changes.map((c) => (
+                        <Change key={c.label} {...c} />
+                      ))}
+                    </div>
+                    {arSummary.high && arSummary.low && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <Extreme label="Highest" value={arSummary.high.value} day={arSummary.high.label} tone="green" />
+                        <Extreme label="Lowest" value={arSummary.low.value} day={arSummary.low.label} tone="red" />
+                      </div>
+                    )}
+                  </div>
                 )}
               </Card>
               <Card title="Sales by month">
@@ -608,7 +655,10 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                     <tbody>
                       {months.map((m) => (
                         <tr key={m.month} className="border-t border-border">
-                          <td className="py-1 text-muted">{new Date(m.month + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</td>
+                          <td className="py-1 text-muted">
+                            {new Date(m.month + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })}
+                            {m.month.slice(0, 7) === today.slice(0, 7) && <span className="ml-1.5 text-[11px] text-label">so far</span>}
+                          </td>
                           <td className="py-1 text-right text-ink">{m.sales != null ? money(m.sales) : '—'}</td>
                           <td className="py-1 text-right text-xs text-muted">{m.invoice_count != null ? `${m.invoice_count} invoices` : ''}</td>
                         </tr>
