@@ -350,8 +350,9 @@ export function LoanDetailModal({
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-2">
             <div className="col-span-3 rounded-xl bg-surface p-3.5">
-              <div className="mb-1 text-muted" title="Remaining balance">
+              <div className="mb-1 flex items-center gap-1.5 text-muted" title="Remaining balance">
                 <Icon.coins />
+                <span className="text-[10px] font-medium uppercase tracking-widest">Remaining</span>
               </div>
               <div className="font-mono text-[26px] font-semibold leading-none tabular-nums text-accent">{fmt(remaining)}</div>
               <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-border" title={`${loan.paidCount} of ${loan.totalInstallments} paid`}>
@@ -360,12 +361,13 @@ export function LoanDetailModal({
             </div>
             <Tile icon={<Icon.dollar />} label="Total loan" value={fmt(loan.total)} />
             <Tile icon={<Icon.repeat />} label="Installment" value={fmt(loan.installment)} tone="yellow" />
-            <Tile icon={<Icon.checkCircle />} label="Paid installments" value={`${loan.paidCount}/${loan.totalInstallments}`} tone="green" />
+            <Tile icon={<Icon.checkCircle />} label="Paid" value={`${loan.paidCount}/${loan.totalInstallments}`} tone="green" />
           </div>
 
-          <div className="flex items-center gap-2.5" title="Deduction day">
-            <span className="shrink-0 text-muted">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5" title="Deduction day">
+            <span className="flex shrink-0 items-center gap-1.5 text-muted">
               <Icon.calendar />
+              <span className="text-[10px] font-medium uppercase tracking-widest">Deduction day</span>
             </span>
             {onUpdateDeductionDay ? (
               <div className="flex flex-wrap gap-1">
@@ -401,8 +403,9 @@ export function LoanDetailModal({
           )}
 
           <div>
-            <div className="mb-1.5 flex items-center gap-2 text-muted" title="Click an installment to see its payments, add a note or post a payment">
+            <div className="mb-1.5 flex items-center gap-1.5 text-muted" title="Click an installment to see its payments, add a note or post a payment">
               <Icon.list className="h-3.5 w-3.5" />
+              <span className="text-[10px] font-medium uppercase tracking-widest">Installments</span>
               <span className="text-[11px] tabular-nums">{loan.totalInstallments}</span>
             </div>
             <div className="scrollable flex max-h-[240px] flex-col gap-1 overflow-y-auto">

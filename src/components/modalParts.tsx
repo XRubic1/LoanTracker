@@ -90,12 +90,15 @@ export function IconButton({
   );
 }
 
-/** One figure with a small icon. The icon says what it is; `label` is only the tooltip. */
+/** One figure with a small icon and a short title. */
 export function Tile({ icon, label, value, tone = 'ink', big }: { icon: ReactNode; label: string; value: ReactNode; tone?: 'ink' | 'yellow' | 'green' | 'accent' | 'red'; big?: boolean }) {
   const color = tone === 'yellow' ? 'text-yellow' : tone === 'green' ? 'text-green' : tone === 'accent' ? 'text-accent' : tone === 'red' ? 'text-red' : 'text-ink';
   return (
     <div className="rounded-xl bg-surface px-3 py-2.5" title={label}>
-      <div className="mb-1 text-muted">{icon}</div>
+      <div className="mb-1 flex items-center gap-1.5 text-muted">
+        {icon}
+        <span className="text-[10px] font-medium uppercase tracking-widest">{label}</span>
+      </div>
       <div className={`font-mono font-semibold tabular-nums ${big ? 'text-[20px]' : 'text-[15px]'} ${color}`}>{value}</div>
     </div>
   );

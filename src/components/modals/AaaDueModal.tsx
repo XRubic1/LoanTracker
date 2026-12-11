@@ -112,8 +112,9 @@ export function AaaDueModal({ due, open, onClose, onPost, onDelete }: AaaDueModa
         <div className="rounded-xl bg-surface p-3.5">
           <div className="flex items-end justify-between gap-3">
             <div className="min-w-0">
-              <div className="mb-1 text-muted" title="Left to close">
+              <div className="mb-1 flex items-center gap-1.5 text-muted" title="Left to close">
                 <Icon.coins />
+                <span className="text-[10px] font-medium uppercase tracking-widest">Left</span>
               </div>
               <div className="font-mono text-[26px] font-semibold leading-none tabular-nums text-accent">{fmt(remaining)}</div>
             </div>
