@@ -68,6 +68,31 @@ export function parseMotusQuery(raw: string): MotusQuery | null {
   return null;
 }
 
+const FMCSA_DATA = 'https://data.transportation.gov/resource';
+
+/**
+ * Where an MC (or FF, MX) docket's DOT number is listed, in the order to ask. No one FMCSA list has them all: the
+ * insurance list lacks large brokers such as TQL, and the older census (six-digit dockets) lacks new registrations.
+ */
+export function dotSourcesForDocket(prefix: string, number: string): Array<{ url: string; field: string }> {
+  const bare = number.replace(/^0+/, '');
+  const source = (dataset: string, field: string, docket: string) => ({
+    url: `${FMCSA_DATA}/${dataset}.json?$select=${field}&$where=${encodeURIComponent(`docket_number='${docket}'`)}&$limit=1`,
+    field,
+  });
+  return [
+    source('c5y8-a4uz', 'usdot_number', `${prefix}${bare}`),
+    source('inys-ebih', 'usdot_number', `${prefix}${bare}`),
+    source('6eyk-hxee', 'dot_number', `${prefix}${bare.padStart(6, '0')}`),
+  ];
+}
+
+/** The DOT number in a source's answer, without leading zeros; null when it lists none. */
+export function dotFromRows(rows: unknown, field: string): string | null {
+  const value = asRecord(asArray(rows)[0])?.[field];
+  return String(value ?? '').replace(/\D/g, '').replace(/^0+/, '') || null;
+}
+
 export function formatMotusDate(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const date = new Date(value);
@@ -269,7 +294,7 @@ export function buildMotusReport(input: {
 /** MOTUS or the lookup function failed. A missing account is a real result, not a retry. */
 export function isRetryableMotusFailure(message: string): boolean {
   if (
-    /no motus account|no operating authority|enter a dot|sign in|limited to admins|not configured/i.test(
+    /no motus account|no dot number|no operating authority|enter a dot|sign in|limited to admins|not configured/i.test(
       message
     )
   ) {

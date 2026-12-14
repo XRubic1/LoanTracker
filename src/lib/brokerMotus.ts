@@ -6,6 +6,9 @@ import { currentMotusPolicies, type MotusAuthority, type MotusInsurancePolicy, t
 
 export interface BrokerMotus {
   legalName: string;
+  dotNumber: string;
+  /** The broker's account page on MOTUS. */
+  accountUrl: string;
   authority: { type: string; status: string; active: boolean; reason: string | null } | null;
   /** The bond filings (BMC-84 / BMC-85): the active one when there is one, else the newest. */
   bond: MotusInsurancePolicy | null;
@@ -37,6 +40,8 @@ export function summarizeBroker(report: MotusInsuranceReport): BrokerMotus {
   else if (insurance && !insurance.active) flags.push(insurance.hasCancellationDate ? `Insurance is cancelled (${insurance.cancellationDate}).` : `Insurance is ${insurance.status}.`);
   return {
     legalName: report.legalName,
+    dotNumber: report.dotNumber,
+    accountUrl: report.accountUrl,
     authority: authority ? { type: authority.authorityType, status: authority.status, active: authority.statusActive, reason: authority.statusReason } : null,
     bond,
     insurance,

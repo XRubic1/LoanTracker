@@ -53,9 +53,15 @@ function MotusCard({ state }: { state: { data: BrokerMotus | null; error: string
       {state.error ? (
         <p className="text-sm text-red">{state.error}</p>
       ) : !m ? (
-        <p className="text-sm text-muted">Reading MOTUS…</p>
+        <p className="text-sm text-muted">Getting the DOT number and reading MOTUS…</p>
       ) : (
         <div className="divide-y divide-[rgba(128,128,128,0.16)]">
+          <div className="grid grid-cols-[6rem_5rem_1fr] items-baseline gap-x-3 py-1 text-[12px]">
+            <span className="text-muted">DOT</span>
+            <a href={m.accountUrl} target="_blank" rel="noreferrer" title="Open on MOTUS" className="font-semibold tabular-nums text-accent hover:underline">
+              {m.dotNumber}
+            </a>
+          </div>
           <div className="grid grid-cols-[6rem_5rem_1fr] items-baseline gap-x-3 py-1 text-[12px]">
             <span className="text-muted">Authority</span>
             {m.authority ? <Yes ok={m.authority.active} text={m.authority.active ? 'ACTIVE' : m.authority.status.toUpperCase()} /> : <Yes ok={false} text="NONE" />}
