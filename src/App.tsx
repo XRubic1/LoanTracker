@@ -34,6 +34,7 @@ import { useUiV2 } from '@/lib/uiV2';
 import { SuperAdminDashboard } from '@/pages/SuperAdminDashboard';
 import { CompanySuspendedBanner } from '@/components/CompanySuspendedBanner';
 import { TeamAdminWelcome } from '@/components/TeamAdminWelcome';
+import { NewVersionPopup } from '@/components/NewVersionPopup';
 import { EmptyWorkspace } from '@/components/EmptyWorkspace';
 import { UsersPage } from '@/pages/UsersPage';
 import { AddClientModal } from '@/components/modals/AddClientModal';
@@ -708,6 +709,7 @@ export default function App() {
         )}
 
         <CompanySuspendedBanner />
+        {!uiV2 && user && <NewVersionPopup key={user.id} userId={user.id} />}
         {isOwner && userRole === 'team_admin' && (
           <TeamAdminWelcome onGoToUsers={() => setPage('users')} />
         )}

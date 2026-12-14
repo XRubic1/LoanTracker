@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { hasPendingInvite } from '@/lib/supabase-db';
 import { BrandLogo, BrandWordmark } from '@/components/BrandLogo';
-import { BRAND_TAGLINE } from '@/lib/brand';
+import { AuthField } from '@/components/AuthField';
 import { ThemeToggle } from '@/components/ThemeToggle';
 
 type Mode = 'login' | 'register';
@@ -44,7 +44,7 @@ export function AuthPage() {
         const invited = await hasPendingInvite(email.trim());
         if (!invited) {
           setError(
-            'Sign-up is invite-only. Use an invited email or one that was granted super-admin access.'
+            'Sign-up is invite-only. Use an invited email.'
           );
           return;
         }
@@ -57,33 +57,23 @@ export function AuthPage() {
     }
   };
 
-  const canShowRegisterLink = registerAllowed !== false;
-
   return (
     <div className="min-h-screen w-full flex items-center justify-center px-4 relative">
-      <div className="absolute top-4 right-4">
+      <div className="auth-theme absolute top-4 right-4">
         <ThemeToggle />
       </div>
       <div
         key={mode}
-        className="w-full max-w-sm bg-panel border border-border rounded-xl p-8 shadow-xl animate-auth-switch"
+        className="auth-box w-full max-w-[380px] px-8 py-9"
       >
-        <div className="flex flex-col items-center text-center mb-6">
-          <BrandLogo size="md" className="mb-3" />
-          <BrandWordmark className="text-[1.35rem]" />
-          <p className="text-[12px] text-muted2 mt-2 max-w-[240px]">{BRAND_TAGLINE}</p>
+        <div className="mb-7 flex flex-col items-center gap-1.5">
+          <BrandLogo size="md" />
+          <BrandWordmark className="text-[1.5rem]" />
         </div>
-        <p className="text-muted2 text-sm mb-3">
-          {mode === 'login'
-            ? 'Sign in to your account'
-            : 'Create your account (invite or super-admin email)'}
-        </p>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <label htmlFor="auth-email" className="block text-xs font-medium text-muted2 mb-1.5">
-              Email
-            </label>
-            <input
+            <AuthField
+              label="Email"
               id="auth-email"
               type="email"
               autoComplete="email"
@@ -93,27 +83,21 @@ export function AuthPage() {
                 if (mode === 'register') void checkInvite(e.target.value);
               }}
               onBlur={() => mode === 'register' && void checkInvite(email)}
-              className="w-full bg-surface border border-border text-ink py-2.5 px-3 rounded-lg text-sm outline-none focus:border-accent"
-              placeholder="you@example.com"
             />
             {mode === 'register' && registerAllowed === false && (
               <p className="text-[11px] text-accent mt-1">
-                No pending invite or super-admin access for this email.
+                No pending invite for this email.
               </p>
             )}
           </div>
           <div>
-            <label htmlFor="auth-password" className="block text-xs font-medium text-muted2 mb-1.5">
-              Password
-            </label>
-            <input
+            <AuthField
+              label="Password"
               id="auth-password"
               type="password"
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full bg-surface border border-border text-ink py-2.5 px-3 rounded-lg text-sm outline-none focus:border-accent"
-              placeholder="••••••••"
             />
           </div>
           {error && (
@@ -129,46 +113,25 @@ export function AuthPage() {
           <button
             type="submit"
             disabled={loading || (mode === 'register' && registerAllowed === false)}
-            className="btn-primary w-full py-2.5 rounded-lg font-medium text-sm disabled:opacity-50"
+            className="auth-submit btn-primary w-full py-2.5 font-medium text-sm disabled:opacity-50"
           >
-            {loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Sign up'}
+            {loading ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
           </button>
         </form>
-        <p className="mt-4 text-center text-sm text-muted2">
-          {mode === 'login' ? (
-            <>
-              Invited to join?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError(null);
-                  setSuccess(null);
-                  void checkInvite(email);
-                }}
-                className="text-accent hover:underline"
-              >
-                Create account
-              </button>
-            </>
-          ) : (
-            <>
-              Already have an account?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError(null);
-                  setSuccess(null);
-                }}
-                className="text-accent hover:underline"
-              >
-                Sign in
-              </button>
-            </>
-          )}
-        </p>
-        {mode === 'login' && !canShowRegisterLink && null}
+        <div className="mt-5 text-center">
+        <button
+          type="button"
+          onClick={() => {
+            setMode(mode === 'login' ? 'register' : 'login');
+            setError(null);
+            setSuccess(null);
+            if (mode === 'login') void checkInvite(email);
+          }}
+          className="text-[12px] font-medium text-muted hover:text-accent hover:underline"
+        >
+          {mode === 'login' ? 'Create account' : 'Back to sign in'}
+        </button>
+        </div>
       </div>
     </div>
   );
