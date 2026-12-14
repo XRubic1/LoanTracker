@@ -608,6 +608,9 @@ export function Sidebar({
         )}
         {uiV2 && collapseButton('side-collapse w-9 h-9 rounded-md')}
         </div>
+        <div className={`-mt-1 text-[8px] leading-none text-muted opacity-70 ${collapsed ? 'text-center' : 'px-2.5'}`}>
+          v{__APP_VERSION__}
+        </div>
       </div>
     </nav>
   );
