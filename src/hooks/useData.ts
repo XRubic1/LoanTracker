@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import type { Loan, Reserve, Client, ClientInsurance, InsuranceVerification, AaaPayment, AaaDue, AaaDeduction, AaaPayee, WorksheetEntry } from '@/types';
-import { isConfigMissing } from '@/lib/supabase';
+import type { AaaPaymentRow, Loan, Reserve, Client, ClientInsurance, InsuranceVerification, AaaPayment, AaaDue, AaaDeduction, AaaPayee, WorksheetEntry } from '@/types';
+import { getSupabase, isConfigMissing } from '@/lib/supabase';
 import {
   buildCloseLoanFully,
   buildPostInstallmentPayment,
@@ -34,6 +34,9 @@ import {
   updateAaaPayment,
   deleteAaaPaymentById,
   acknowledgeAaaNotReceived,
+  acknowledgeAaaDeducted,
+  setAaaFundsSent,
+  aaaPaymentFromRow,
   fetchClients,
   fetchWorksheetClientRegistry,
   fetchWorksheetInsuranceLookup,
@@ -90,6 +93,8 @@ export interface UseDataResult {
   removeAaaPayment: (id: number) => Promise<void>;
   /** Dismiss the "not received" alert for these AAA payments. */
   dismissAaaNotReceived: (ids: number[]) => Promise<void>;
+  dismissAaaDeducted: (ids: number[]) => Promise<void>;
+  setAaaPaymentFundsSent: (id: number, sent: boolean) => Promise<void>;
   addAaaDue: (payload: { client: string; payee: AaaPayee; amount: number; weekStart: string }) => Promise<AaaDue>;
   postAaaDeduction: (due: AaaDue, deduction: AaaDeduction) => Promise<{ closed: boolean }>;
   removeAaaDue: (id: number) => Promise<void>;
@@ -201,6 +206,26 @@ export function useData(
   useEffect(() => {
     void refetch();
   }, [refetch]);
+
+  // The one live update: new Mega Fuel deductions (e.g. posted by AAA Fuel), so the alert shows without a reload.
+  useEffect(() => {
+    const supabase = getSupabase();
+    if (!supabase || ownerId == null) return;
+    const channel = supabase
+      .channel('aaa-fuel-deductions')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'aaa_payments', filter: 'payee=eq.AAA Mega Fuel' },
+        (change) => {
+          const added = aaaPaymentFromRow(change.new as AaaPaymentRow);
+          if (added) setAaaPayments((prev) => (prev.some((p) => p.id === added.id) ? prev : [added, ...prev]));
+        }
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [ownerId]);
 
   const addLoan = useCallback(async (payload: Omit<Loan, 'id'>, forOwnerId?: string | null) => {
     const added = await insertLoan(payload, forOwnerId ?? ownerId);
@@ -366,7 +391,7 @@ export function useData(
   const addAaaPayment = useCallback(
     async (payload: Omit<AaaPayment, 'id' | 'createdAt'>) => {
       const added = await insertAaaPayment(payload, ownerId);
-      setAaaPayments((prev) => [added, ...prev]);
+      setAaaPayments((prev) => [added, ...prev.filter((p) => p.id !== added.id)]);
       return added;
     },
     [ownerId]
@@ -388,6 +413,16 @@ export function useData(
     setAaaPayments((prev) => prev.map((p) => (ids.includes(p.id) ? { ...p, notReceivedAckAt: at } : p)));
   }, []);
 
+  const dismissAaaDeducted = useCallback(async (ids: number[]) => {
+    const at = await acknowledgeAaaDeducted(ids);
+    setAaaPayments((prev) => prev.map((p) => (ids.includes(p.id) ? { ...p, deductedAckAt: at } : p)));
+  }, []);
+
+  const setAaaPaymentFundsSent = useCallback(async (id: number, sent: boolean) => {
+    const at = await setAaaFundsSent(id, sent);
+    setAaaPayments((prev) => prev.map((p) => (p.id === id ? { ...p, fundsSentAt: at } : p)));
+  }, []);
+
   const addAaaDue = useCallback(
     async (payload: { client: string; payee: AaaPayee; amount: number; weekStart: string }) => {
       const added = await insertAaaDue(payload, ownerId);
@@ -403,7 +438,7 @@ export function useData(
       setAaaDues((prev) =>
         updated.closedAt ? prev.filter((d) => d.id !== due.id) : prev.map((d) => (d.id === due.id ? updated : d))
       );
-      setAaaPayments((prev) => [payment, ...prev]);
+      setAaaPayments((prev) => [payment, ...prev.filter((p) => p.id !== payment.id)]);
       return { closed: Boolean(updated.closedAt) };
     },
     [ownerId]
@@ -507,6 +542,8 @@ export function useData(
     updateAaaPaymentById,
     removeAaaPayment,
     dismissAaaNotReceived,
+    dismissAaaDeducted,
+    setAaaPaymentFundsSent,
     addAaaDue,
     postAaaDeduction,
     removeAaaDue,

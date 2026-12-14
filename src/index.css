@@ -799,3 +799,12 @@ th[data-sortable][data-sort='desc']::after {
 .kpi-value {
   letter-spacing: -0.02em;
 }
+
+/* Popups: the dimmed background fades in and the window pops up. */
+@keyframes popup-fade { from { opacity: 0; } }
+@keyframes popup-in { from { opacity: 0; transform: translateY(12px) scale(0.94); } }
+.popup { animation: popup-fade 0.18s ease backwards; }
+.popup > * { animation: popup-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.25) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .popup, .popup > * { animation: none; }
+}

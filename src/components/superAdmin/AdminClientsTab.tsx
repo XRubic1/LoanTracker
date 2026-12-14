@@ -560,7 +560,7 @@ export function AdminClientsTab() {
       )}
 
       {selected && !full && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-ink" onClick={() => setSelected(null)}>
+        <div className="popup fixed inset-0 z-50 flex items-center justify-center bg-black/50 text-sm text-ink" onClick={() => setSelected(null)}>
           <div className="panel-surface rounded-xl px-5 py-3">{fullError ?? 'Opening the client…'}</div>
         </div>
       )}

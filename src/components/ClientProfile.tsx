@@ -523,7 +523,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
+    <div className="popup fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
       <div className="panel-surface ml-auto flex h-full w-full max-w-[1150px] flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
