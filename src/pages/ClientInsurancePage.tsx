@@ -19,8 +19,11 @@ import {
   isClientInsuranceCancellationSoon,
   isClientInsuranceWarning,
   isClientInsuranceOut,
+  isInsuranceCancellationStatus,
 } from '@/lib/clientInsuranceUtils';
 import { printCancellationReport } from '@/lib/printClientInsurance';
+import { Stat } from '@/components/v2/V2Card';
+import { useUiV2 } from '@/lib/uiV2';
 import { checkAccidents, loadCachedChecks, type CrashCheck } from '@/lib/crashCheckApi';
 import { cleanDot, crashBadge } from '@/lib/crashSummary';
 import type { UseDataResult } from '@/hooks/useData';
@@ -49,6 +52,7 @@ export function ClientInsurancePage({
   onAddInsuranceForClient,
   onViewInsurance,
 }: ClientInsurancePageProps) {
+  const [v2] = useUiV2();
   const [hideInactive, setHideInactive] = useState(true);
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'ok' | 'inactive' | 'out' | 'cancellation' | 'no_insurance'
@@ -177,8 +181,21 @@ export function ClientInsurancePage({
       return false;
     });
 
+  // Figures for the tiles of the new look, for the team picked here.
+  const records = clientInsurance.filter((c) => matchesTeamScope(c.owner_id, teamScope, effectiveOwnerId));
+  const pending = records.filter((c) => isInsuranceCancellationStatus(c.status));
+
   return (
     <>
+      {v2 && (
+        <div className="v2-stats mb-4">
+          <Stat label="Insurance records" value={String(records.length)} sub={`${records.filter((c) => (c.status ?? '').trim().toLowerCase() === 'ok').length} OK`} />
+          <Stat label="Pending cancellation" value={String(pending.length)} sub="need attention" tone={pending.length ? 'red' : 'ink'} />
+          <Stat label="Inactive" value={String(records.filter((c) => (c.status ?? '').trim().toLowerCase() === 'inactive').length)} sub="not active" tone="amber" />
+          <Stat label="Out" value={String(records.filter(isClientInsuranceOut).length)} sub="no longer covered" />
+        </div>
+      )}
+
       {/* Last verified: date + name; button to record verification */}
       <div className="mb-4 rounded-xl border border-border bg-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="text-[13px] text-muted2">

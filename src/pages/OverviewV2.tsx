@@ -3,7 +3,8 @@
  *   KPI row  →  [ Due this week · AAA dues · Clients to watch ] + [ Insurance · Reserves · Record payment ]
  * Every card uses the same shell (V2Card) and every list is a table with aligned columns.
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
+import { Stat, V2Card } from '@/components/v2/V2Card';
 import { CopyButton } from '@/components/CopyButton';
 import { Badge } from '@/components/Badge';
 import { AaaDuesSection } from '@/components/AaaDuesSection';
@@ -57,34 +58,10 @@ type Props = Pick<
   onOpenClient?: (name: string) => void;
 };
 
-/** The one card shell: title + count on the left, optional action on the right. */
-function V2Card({ title, count, action, children, className = '' }: { title: string; count?: number | string; action?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <section className={`v2-card ${className}`}>
-      <header className="v2-card__head">
-        <h2>{title}</h2>
-        {count !== undefined && <span className="v2-count">{count}</span>}
-        {action && <div className="v2-card__action">{action}</div>}
-      </header>
-      {children}
-    </section>
-  );
-}
-
 /** The sales change for the risk score from the list's short label ("Sales −46%"); null when there is no sales data. */
 function salesInput(short: string | null): { falling: boolean; percent: number | null } | null {
   const m = /Sales\s*[−-]\s*(\d+)%/.exec(short ?? '');
   return m ? { falling: true, percent: -Number(m[1]) } : null;
-}
-
-function Stat({ label, value, sub, tone = 'ink' }: { label: string; value: string; sub: string; tone?: 'ink' | 'amber' | 'orange' | 'red' }) {
-  return (
-    <div className="v2-stat">
-      <div className="v2-stat__label">{label}</div>
-      <div className={`v2-stat__value v2-tone--${tone}`}>{value}</div>
-      <div className="v2-stat__sub">{sub}</div>
-    </div>
-  );
 }
 
 export function OverviewV2({
@@ -230,7 +207,7 @@ export function OverviewV2({
           {/* ── Due this week ── */}
           <V2Card title="Due this week" count={dueLoans.length}>
             <div className="v2-table-wrap">
-              <table className="v2-table v2-table--due">
+              <table className="v2-table v2-table--cards v2-table--due">
                 <thead>
                   <tr>
                     <th>Client</th>
