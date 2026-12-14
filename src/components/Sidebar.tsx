@@ -566,7 +566,7 @@ export function Sidebar({
         {ONBOARDING_TUTORIAL_ENABLED && onReplayTour && (
           <ReplayTourButton onReplay={onReplayTour} />
         )}
-        {/* In the new look the header already has the alerts bell, the theme switch, the week and Sign out. */}
+        {/* In the new look the header already has the alerts bell, the theme switch and the week. */}
         {!uiV2 && showNotificationsToggle && onToggleNotificationsHidden && !useSuperAdminNav && (
           <NotificationsToggle
             hidden={notificationsHidden}
@@ -582,8 +582,8 @@ export function Sidebar({
         {!uiV2 && weekRange && !collapsed && !useSuperAdminNav && (
           <span className="date-badge">{weekRange}</span>
         )}
-        <div className={`flex items-center ${collapsed ? 'flex-col gap-1' : uiV2 ? 'justify-end' : 'justify-between'}`}>
-        {!uiV2 && onSignOut && (
+        <div className={`flex items-center ${collapsed ? 'flex-col gap-1' : 'justify-between'}`}>
+        {onSignOut && (
           <button
             type="button"
             onClick={onSignOut}

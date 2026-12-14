@@ -586,7 +586,6 @@ export default function App() {
             title={pageLabel(page) ?? (page === 'admin' ? 'Super Admin' : 'OpsDesk')}
             subtitle={getWeekRange()}
             loading={loading && !configMissing}
-            onSignOut={signOut}
             notifications={
               !notificationsHidden && page === 'admin' && showAdminNav ? (
                 <AppNotifications
