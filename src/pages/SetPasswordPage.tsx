@@ -34,7 +34,7 @@ export function SetPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-page px-4 relative">
+    <div className="min-h-screen w-full flex items-center justify-center px-4 relative">
       <div className="absolute top-4 right-4">
         <ThemeToggle />
       </div>

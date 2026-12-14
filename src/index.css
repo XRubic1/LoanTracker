@@ -808,3 +808,53 @@ th[data-sortable][data-sort='desc']::after {
 @media (prefers-reduced-motion: reduce) {
   .popup, .popup > * { animation: none; }
 }
+
+/* Background: two slow, faint waves along the bottom, behind everything. The colour follows the theme's accent. */
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  left: 0;
+  bottom: -12px;
+  z-index: -1;
+  width: calc(100% + 1200px);
+  height: 22vh;
+  pointer-events: none;
+  background: var(--color-accent);
+  opacity: 0.025;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 90C200 30 400 30 600 90S1000 150 1200 90V200H0Z'/%3E%3C/svg%3E") 0 100% / 1200px 100% repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 90C200 30 400 30 600 90S1000 150 1200 90V200H0Z'/%3E%3C/svg%3E") 0 100% / 1200px 100% repeat-x;
+  animation: wave-drift 60s linear infinite, wave-bob 14s ease-in-out infinite alternate;
+}
+body::after {
+  height: 16vh;
+  opacity: 0.02;
+  animation: wave-drift 45s linear infinite reverse, wave-bob 11s ease-in-out -3s infinite alternate;
+}
+/* The same wave upside down, so the top of the page is not empty. It reaches below the header. */
+html::before {
+  content: "";
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  width: calc(100% + 1200px);
+  height: 26vh;
+  pointer-events: none;
+  background: #000;
+  opacity: 0.05;
+  scale: 1 -1;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 90C200 30 400 30 600 90S1000 150 1200 90V200H0Z'/%3E%3C/svg%3E") 0 100% / 1200px 100% repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 200' preserveAspectRatio='none'%3E%3Cpath d='M0 90C200 30 400 30 600 90S1000 150 1200 90V200H0Z'/%3E%3C/svg%3E") 0 100% / 1200px 100% repeat-x;
+  animation: wave-drift 75s linear infinite;
+}
+html[data-theme="dark"]::before { opacity: 0.35; }
+@keyframes wave-drift { from { transform: translateX(0); } to { transform: translateX(-1200px); } }
+/* `translate` is separate from `transform`, so the two movements add up. */
+@keyframes wave-bob { from { translate: 0 0; } to { translate: 0 6px; } }
+@media (prefers-reduced-motion: reduce) {
+  html::before, body::before, body::after { animation: none; }
+}
+@media print {
+  html::before, body::before, body::after { display: none; }
+}

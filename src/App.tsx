@@ -540,7 +540,7 @@ export default function App() {
   // Wait for auth to be resolved before showing login or dashboard (avoids 401s and stuck state)
   if (authLoading) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
+      <div className="min-h-screen w-full flex items-center justify-center text-muted2">
         <div className="text-center">
           <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
@@ -560,7 +560,7 @@ export default function App() {
   // Don't render dashboard until we have effectiveOwnerId (set after claimInvite / resolveEffectiveOwner)
   if (effectiveOwnerId == null) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
+      <div className="min-h-screen w-full flex items-center justify-center text-muted2">
         <div className="text-center">
           <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
