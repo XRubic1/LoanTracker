@@ -1,11 +1,11 @@
 import { useCallback, useState } from 'react';
 import type { AaaPayment } from '@/types';
 
-/** Mega Fuel deductions someone else posted that have not been dismissed yet. Pass no owner for every team. */
+/** Mega Fuel deductions someone else posted that are neither dismissed nor ticked as sent. Pass no owner for every team. */
 export function newFuelDeductions(payments: AaaPayment[], userId: string | null | undefined, ownerId?: string | null): AaaPayment[] {
   if (!userId) return [];
   return payments.filter(
-    (p) => p.payee === 'AAA Mega Fuel' && (!ownerId || p.owner_id === ownerId) && p.createdBy && p.createdBy !== userId && !p.deductedAckAt
+    (p) => p.payee === 'AAA Mega Fuel' && (!ownerId || p.owner_id === ownerId) && p.createdBy && p.createdBy !== userId && !p.deductedAckAt && !p.fundsSentAt
   );
 }
 
