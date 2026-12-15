@@ -5,7 +5,7 @@
  */
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { readCache, writeCache } from '@/lib/hubCache';
-import { finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
+import { finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, loadBrokerOpenBalances, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { loadBrokerList } from '@/lib/brokerList';
 import { loadFacts } from '@/lib/brokerKnowledgeDb';
 import { loadLogos } from '@/lib/brokerLogosDb';
@@ -17,7 +17,6 @@ import { brokerKey } from '@/lib/brokerSplit';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import {
   buildBrokerHub,
-  filledSections,
   HUB_SOURCE_NAMES,
   searchHub,
   type BrokerHubRecord,
@@ -412,6 +411,28 @@ export function BrokersPage() {
       return next;
     });
   const [reload, setReload] = useState(0);
+  /** Open balance per broker over all clients of all teams, by the broker's key. */
+  const [balancesReady, setBalancesReady] = useState(false);
+  const [balances, setBalances] = useState<Map<string, { balance: number; invoices: number }>>(new Map());
+  useEffect(() => {
+    let alive = true;
+    loadBrokerOpenBalances()
+      .then((r) => {
+        if (!alive) return;
+        const map = new Map<string, { balance: number; invoices: number }>();
+        for (const b of r.brokers) {
+          const k = brokerKey(b.name);
+          const was = map.get(k);
+          map.set(k, { balance: (was?.balance ?? 0) + b.balance, invoices: (was?.invoices ?? 0) + b.invoices });
+        }
+        setBalances(map);
+        setBalancesReady(true);
+      })
+      .catch(() => alive && setBalancesReady(true));
+    return () => {
+      alive = false;
+    };
+  }, [reload]);
   const [riskScope, setRiskScope] = useState<'all' | 'team'>('all');
   const [fill, setFill] = useState<{ total: number; done: number; saved: number; missing: number; ambiguous: number; failed: number; running: boolean; error: string | null } | null>(null);
   const stopFill = useRef(false);
@@ -521,15 +542,27 @@ export function BrokersPage() {
 
   const current = open ? records.find((r) => r.key === open) ?? null : null;
   const failures = Object.entries(failed) as [HubSource, string][];
+  /** The sources (plus the open balances) still being read, for the loading marker. */
+  const sourceCount = Object.keys(HUB_SOURCE_NAMES).length + 1;
+  const pending = Object.keys(HUB_SOURCE_NAMES).filter((k) => !(k in failed) && !fresh.includes(k as HubSource)).length + (balancesReady ? 0 : 1);
+  const busy = loading || !balancesReady;
 
   return (
     <div className="space-y-4">
-      <div>
+      <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold text-ink">Brokers</h1>
-        <p className="text-[12px] text-muted">
-          Everything the app holds about a broker, in one place. This page only reads; the other broker tabs still work as before.
-        </p>
+        {busy && (
+          <span className="flex items-center gap-2 rounded-full border border-accent/40 bg-accent/10 px-3 py-0.5 text-[12px] font-medium text-accent" role="status" title={savedAt ? `Showing the copy saved at ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} until the fresh read is done` : undefined}>
+            <span className="h-3 w-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            Still loading · {sourceCount - pending} of {sourceCount} done
+          </span>
+        )}
       </div>
+      {busy && (
+        <div className="h-1 overflow-hidden rounded-full bg-border">
+          <div className="h-full rounded-full bg-accent transition-all duration-500" style={{ width: `${Math.max(6, Math.round(((sourceCount - pending) / sourceCount) * 100))}%` }} />
+        </div>
+      )}
 
       {failures.length > 0 && (
         <div className="rounded-lg border border-yellow/40 bg-yellow/10 px-3 py-2 text-[12px] text-yellow" role="alert">
@@ -543,7 +576,7 @@ export function BrokersPage() {
 
       {riskScope === 'team' && !loading && (
         <div className="rounded-lg border border-border bg-panel px-3 py-2 text-[12px] text-muted">
-          The all-teams risk figures have not been calculated yet, so the aging and scores shown are your own team's. A platform admin can calculate them with Recalculate &amp; save scores in Broker Risk (all teams view).
+          All-teams risk is not calculated yet, so scores are your team's own.
         </div>
       )}
 
@@ -562,9 +595,10 @@ export function BrokersPage() {
           <input type="checkbox" checked={onlyRisk} onChange={(e) => setOnlyRisk(e.target.checked)} />
           Only brokers with a risk score
         </label>
-        <span className="text-[12px] text-muted">{loading ? `${matched.length.toLocaleString('en-US')} brokers so far${savedAt ? ` · saved copy from ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : ''} · still reading ${Object.keys(HUB_SOURCE_NAMES).filter((s) => !(s in failed) && !fresh.includes(s as HubSource)).map((s) => HUB_SOURCE_NAMES[s as HubSource]).join(', ')}…` : `${matched.length.toLocaleString('en-US')} of ${records.length.toLocaleString('en-US')} brokers`}</span>
+        <span className="text-[12px] text-muted">{matched.length.toLocaleString('en-US')} brokers{loading ? ' so far' : ''}</span>
       </div>
 
+      {(unfilled.length > 0 || fill) && (
       <div className="flex flex-wrap items-center gap-3 text-[12px]">
         <button
           type="button"
@@ -588,6 +622,7 @@ export function BrokersPage() {
         )}
         {fill?.error && <span className="text-red">{fill.error}</span>}
       </div>
+      )}
 
       <div className={`grid gap-4 ${current ? 'lg:grid-cols-[minmax(0,1fr)_26rem]' : ''}`}>
         <div className="overflow-x-auto rounded-xl border border-border bg-panel">
@@ -598,10 +633,8 @@ export function BrokersPage() {
                 <th className="px-2 py-2 text-left font-normal">Risk</th>
                 <th className="px-2 py-2 text-left font-normal">Credit</th>
                 <th className="px-2 py-2 text-right font-normal">Limit</th>
-                <th className="px-2 py-2 text-right font-normal">Open aging</th>
-                <th className="px-2 py-2 text-right font-normal">Emails</th>
-                <th className="px-2 py-2 text-right font-normal">Domains learned</th>
-                <th className="px-3 py-2 text-right font-normal">Filled</th>
+                <th className="px-2 py-2 text-right font-normal">Open balance</th>
+                <th className="px-3 py-2 text-right font-normal">Emails</th>
               </tr>
             </thead>
             <tbody>
@@ -642,14 +675,12 @@ export function BrokersPage() {
                   </td>
                   <td className="px-2 py-1 text-muted">{r.factorsoft?.credit ? `${r.factorsoft.credit.rating || '–'} · ${r.factorsoft.credit.score ?? '–'}` : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.creditLimit ? dollars(r.factorsoft.creditLimit) : '–'}</td>
-                  <td className="px-2 py-1 text-right tabular-nums text-ink">{r.risk && r.risk.agingBalance > 0 ? formatMoney(r.risk.agingBalance) : '–'}</td>
-                  <td className="px-2 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])]).size : '–'}</td>
-                  <td className="px-2 py-1 text-right tabular-nums text-muted">{r.learned.domains.length || '–'}</td>
-                  <td className="px-3 py-1 text-right tabular-nums text-muted">{filledSections(r)}/4</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(brokerKey(r.name)) ? `${balances.get(brokerKey(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(brokerKey(r.name)) ? formatMoney(balances.get(brokerKey(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
+                  <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])]).size : '–'}</td>
                 </tr>
                 {dropped.has(r.key) && (
                   <tr className="bg-surface/60">
-                    <td colSpan={8} className="px-3 pb-3 pt-1">
+                    <td colSpan={6} className="px-3 pb-3 pt-1">
                       <div className="mb-2 flex items-center justify-between gap-3">
                         <RecalcButton
                           record={r}
@@ -668,7 +699,7 @@ export function BrokersPage() {
               ))}
               {!loading && matched.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-3 py-6 text-center text-muted">
+                  <td colSpan={6} className="px-3 py-6 text-center text-muted">
                     No broker matches.
                   </td>
                 </tr>

@@ -377,7 +377,10 @@ export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | strin
 }
 
 /**
- * The all-teams scores, a batch of brokers at a time. Scoring every broker at once loads every invoice of every team (hundreds
+ * The all-teams scores, a batch of brokers at a time, and only the brokers whose score can have moved: one never scored, scored
+ * under other scoring settings, with an invoice that changed since, or with an open balance (its ages grow every day) scored more
+ * than maxAgeMs ago. Anything else is left alone, apart from a refresh once a week.
+ * Scoring every broker at once loads every invoice of every team (hundreds
  * of thousands) into one run, which is more than a function run can hold, so this works through the brokers whose all-teams
  * score is missing or older than maxAgeMs, the oldest first, for as long as the time budget lasts. What is left waits for the
  * next scheduled run. Brokers that no longer have any invoice are dropped from the all-teams list.
@@ -385,18 +388,30 @@ export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | strin
 export async function recalculateAllTeamsChunk(ctx: RiskCtx, opts: { budgetMs: number; maxAgeMs: number; manual?: boolean }): Promise<{ done: number; remaining: number; removed: number; version: number }> {
   const { admin, ownerId } = ctx;
   const started = Date.now();
-  const keyRows = await ctx.fetchAll<{ broker_key: string }>((from, to) => admin.rpc('broker_keys_all').order('broker_key').range(from, to));
-  const existing = await ctx.fetchAll<{ broker_key: string; calculated_at: string }>((from, to) =>
-    admin.from('broker_risk_summary').select('broker_key, calculated_at').eq('owner_id', ownerId).eq('scope', 'all').order('broker_key').range(from, to)
+  const keyRows = await ctx.fetchAll<{ broker_key: string; changed_at: string | null; has_open: boolean }>((from, to) => admin.rpc('broker_scoring_state').order('broker_key').range(from, to));
+  const existing = await ctx.fetchAll<{ broker_key: string; calculated_at: string; config_version: number | null }>((from, to) =>
+    admin.from('broker_risk_summary').select('broker_key, calculated_at, config_version').eq('owner_id', ownerId).eq('scope', 'all').order('broker_key').range(from, to)
   );
+  const scoredWith = new Map(existing.map((r) => [r.broker_key, r.config_version]));
+  const activeVersion = (await activeConfig(admin, ownerId)).version;
   const savedAt = new Map(existing.map((r) => [r.broker_key, Date.parse(r.calculated_at)]));
   const live = new Set(keyRows.map((r) => r.broker_key));
 
   const gone = existing.map((r) => r.broker_key).filter((k) => !live.has(k));
   for (let i = 0; i < gone.length; i += 200) await admin.from('broker_risk_summary').delete().eq('owner_id', ownerId).eq('scope', 'all').in('broker_key', gone.slice(i, i + 200));
 
-  const cutoff = Date.now() - opts.maxAgeMs;
-  const due = [...live].filter((k) => (savedAt.get(k) ?? 0) < cutoff).sort((a, b) => (savedAt.get(a) ?? 0) - (savedAt.get(b) ?? 0));
+  const openCutoff = Date.now() - opts.maxAgeMs;
+  const weekCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const state = new Map(keyRows.map((r) => [r.broker_key, r]));
+  const isDue = (k: string): boolean => {
+    const saved = savedAt.get(k);
+    if (saved === undefined || scoredWith.get(k) !== activeVersion) return true;
+    const s = state.get(k);
+    if (s?.changed_at && Date.parse(s.changed_at) > saved) return true;
+    if (s?.has_open && saved < openCutoff) return true;
+    return saved < weekCutoff;
+  };
+  const due = [...live].filter(isDue).sort((a, b) => (savedAt.get(a) ?? 0) - (savedAt.get(b) ?? 0));
   const BATCH = 100;
   let done = 0;
   let version = (await activeConfig(admin, ownerId)).version;
@@ -521,6 +536,14 @@ async function brokerAgingAll(ctx: RiskCtx, body: Record<string, unknown>): Prom
   return { status: 200, body: { ok: true, brackets: AGING_BRACKETS, ...aging } };
 }
 
+/** Open balance of every broker over all clients of all teams, for the Brokers page. */
+async function brokerOpenBalances(ctx: RiskCtx): Promise<RiskReply> {
+  const { data, error } = await ctx.admin.rpc('broker_open_balances');
+  if (error) return { status: 500, body: { error: error.message } };
+  const brokers = (data ?? []).map((r: Record<string, unknown>) => ({ name: String(r.broker_name), balance: Number(r.balance), invoices: Number(r.invoices) }));
+  return { status: 200, body: { ok: true, brokers } };
+}
+
 export async function handleRisk(action: string, body: Record<string, unknown>, ctx: RiskCtx): Promise<RiskReply | null> {
   if (action === 'risk_config') return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
   if (action === 'risk_config_save' || action === 'risk_config_reset') {
@@ -551,6 +574,7 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   if (action === 'broker_list') return await brokerList(ctx, body);
   if (action === 'broker_list_all') return await brokerListAll(ctx, body);
   if (action === 'broker_aging_all') return await brokerAgingAll(ctx, body);
+  if (action === 'broker_open_balances') return await brokerOpenBalances(ctx);
   if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
   return null;
 }

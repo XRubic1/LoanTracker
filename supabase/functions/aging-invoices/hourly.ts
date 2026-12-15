@@ -200,7 +200,7 @@ export async function runHourly(admin: Admin, todayEt: string, fetchAll: RiskCtx
   for (const ownerId of adminOwners) {
     try {
       const ctx: RiskCtx = { admin, ownerId, actor: { ownerId, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: true, today: todayEt, fetchAll };
-      allTeams.push(await recalculateAllTeamsChunk(ctx, { budgetMs: perAdmin, maxAgeMs: (touchedOwners.size ? 50 * 60 * 1000 : 20 * 60 * 60 * 1000) }));
+      allTeams.push(await recalculateAllTeamsChunk(ctx, { budgetMs: perAdmin, maxAgeMs: 20 * 60 * 60 * 1000 }));
     } catch (err) {
       console.log('aging-invoices hourly: all-teams scoring failed:', err instanceof Error ? err.message : 'failed');
       allTeams.push({ error: err instanceof Error ? err.message.slice(0, 200) : 'failed' });
