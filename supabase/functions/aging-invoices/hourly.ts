@@ -16,7 +16,7 @@ import { inBusinessHours } from '../../../src/lib/nightlyWindow.ts';
 import { movements, newBatches, usDay, type InvoiceMovement } from '../../../src/lib/hourlySync.ts';
 import { portalSessionFor, syncAccount } from './sync.ts';
 import { platformAdminOwners } from './schedule.ts';
-import { recalculateAndSave, type RiskCtx } from './risk.ts';
+import { recalculateAllTeamsChunk, recalculateAndSave, type RiskCtx } from './risk.ts';
 
 const BUDGET_MS = 100_000;
 /** Days of the reserve report read each hour: yesterday's payments, with room for a weekend or a late posting. */
@@ -182,8 +182,10 @@ export async function runHourly(admin: Admin, todayEt: string, fetchAll: RiskCtx
 
   // Scores of every team whose data changed. Scoring reads the database only.
   let rescored = 0;
-  const adminOwners = touchedOwners.size ? await platformAdminOwners(admin).catch(() => new Set<string>()) : new Set<string>();
-  for (const ownerId of touchedOwners.size ? new Set([...touchedOwners, ...adminOwners]) : []) {
+  // Platform admins' teams hold the all-teams scores, which are built a batch of brokers at a time below.
+  const adminOwners = await platformAdminOwners(admin).catch(() => new Set<string>());
+  for (const ownerId of touchedOwners) {
+    if (adminOwners.has(ownerId)) continue;
     try {
       const ctx: RiskCtx = { admin, ownerId, actor: { ownerId, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: adminOwners.has(ownerId), today: todayEt, fetchAll };
       await recalculateAndSave(ctx, null, 'cron');
@@ -192,5 +194,17 @@ export async function runHourly(admin: Admin, todayEt: string, fetchAll: RiskCtx
       console.log('aging-invoices hourly: scoring failed for a team:', err instanceof Error ? err.message : 'failed');
     }
   }
-  return { ok: true, checked, failed, notReached, paidOrClosed: removed, balanceChanged: updated, batchesSynced, teamsRescored: rescored };
+  // The all-teams scores of each platform admin, within a time budget; what is left is carried on by the next run.
+  let allTeams: Record<string, unknown>[] = [];
+  const perAdmin = Math.floor(25_000 / Math.max(1, adminOwners.size));
+  for (const ownerId of adminOwners) {
+    try {
+      const ctx: RiskCtx = { admin, ownerId, actor: { ownerId, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: true, today: todayEt, fetchAll };
+      allTeams.push(await recalculateAllTeamsChunk(ctx, { budgetMs: perAdmin, maxAgeMs: (touchedOwners.size ? 50 * 60 * 1000 : 20 * 60 * 60 * 1000) }));
+    } catch (err) {
+      console.log('aging-invoices hourly: all-teams scoring failed:', err instanceof Error ? err.message : 'failed');
+      allTeams.push({ error: err instanceof Error ? err.message.slice(0, 200) : 'failed' });
+    }
+  }
+  return { ok: true, checked, failed, notReached, paidOrClosed: removed, balanceChanged: updated, batchesSynced, teamsRescored: rescored, allTeams };
 }

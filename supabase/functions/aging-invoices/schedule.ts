@@ -29,7 +29,7 @@ export async function platformAdminOwners(admin: Admin): Promise<Set<string>> {
  */
 import type { Admin, AccountRow } from '../_shared/portalAccess.ts';
 import { portalSessionFor, syncAccount } from './sync.ts';
-import { recalculateAndSave, type RiskCtx } from './risk.ts';
+import { recalculateAllTeamsChunk, recalculateAndSave, type RiskCtx } from './risk.ts';
 import { inNightlyWindow } from '../../../src/lib/nightlyWindow.ts';
 
 const BUDGET_MS = 100_000;
@@ -84,8 +84,10 @@ export async function runScheduled(
 
   // Scores of every team whose data was just refreshed. Scoring reads the database only.
   let rescored = 0;
-  const adminOwners = touchedOwners.size ? await platformAdminOwners(admin).catch(() => new Set<string>()) : new Set<string>();
-  for (const ownerId of new Set([...touchedOwners, ...adminOwners])) {
+  // Platform admins' teams hold the all-teams scores, which are built a batch of brokers at a time below.
+  const adminOwners = await platformAdminOwners(admin).catch(() => new Set<string>());
+  for (const ownerId of touchedOwners) {
+    if (adminOwners.has(ownerId)) continue;
     try {
       const ctx: RiskCtx = { admin, ownerId, actor: { ownerId, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: adminOwners.has(ownerId), today: todayEt, fetchAll };
       await recalculateAndSave(ctx, null, 'cron');
@@ -94,6 +96,18 @@ export async function runScheduled(
       console.log('aging-invoices nightly: scoring failed for a team:', err instanceof Error ? err.message : 'failed');
     }
   }
+  // The all-teams scores of each platform admin, within a time budget; what is left is carried on by the next run.
+  let allTeams: Record<string, unknown>[] = [];
+  const perAdmin = Math.floor(25_000 / Math.max(1, adminOwners.size));
+  for (const ownerId of adminOwners) {
+    try {
+      const ctx: RiskCtx = { admin, ownerId, actor: { ownerId, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: true, today: todayEt, fetchAll };
+      allTeams.push(await recalculateAllTeamsChunk(ctx, { budgetMs: perAdmin, maxAgeMs: 6 * 60 * 60 * 1000 }));
+    } catch (err) {
+      console.log('aging-invoices nightly: all-teams scoring failed:', err instanceof Error ? err.message : 'failed');
+      allTeams.push({ error: err instanceof Error ? err.message.slice(0, 200) : 'failed' });
+    }
+  }
   // Counts only: this path is open to the schedule, so it never returns client figures.
-  return { ok: true, synced, failed: failedNow, skipped, notReached, teamsRescored: rescored };
+  return { ok: true, synced, failed: failedNow, skipped, notReached, teamsRescored: rescored, allTeams };
 }

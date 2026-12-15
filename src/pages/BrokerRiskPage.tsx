@@ -94,7 +94,7 @@ export function BrokerRiskPage() {
     setRecalc({ busy: true, message: null });
     try {
       const r = await recalculateScores();
-      setRecalc({ busy: false, message: `Recalculated ${r.brokers} brokers; ${r.changed} changed and saved to history.` });
+      setRecalc({ busy: false, message: r.remaining ? `Recalculated ${r.brokers} brokers; ${r.remaining} are left. Press the button again to carry on.` : `Recalculated ${r.brokers} brokers; ${r.changed} changed and saved to history.` });
       await load();
     } catch (e) {
       setRecalc({ busy: false, message: errText(e) });

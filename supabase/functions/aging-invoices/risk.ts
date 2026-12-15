@@ -90,8 +90,10 @@ async function configReply(ctx: RiskCtx) {
 }
 
 /** Scores every broker (or one) from the database as it is now. Nothing is saved here. */
-async function computeScores(ctx: RiskCtx, brokerKey: string | null): Promise<{ version: number; scored: BrokerScore[]; purchaseDateMissing: number }> {
+async function computeScores(ctx: RiskCtx, brokerKey: string | string[] | null): Promise<{ version: number; scored: BrokerScore[]; purchaseDateMissing: number }> {
   const { admin, ownerId, today } = ctx;
+  /** The brokers asked for: one, a batch, or null for every broker. */
+  const only = brokerKey === null ? null : Array.isArray(brokerKey) ? brokerKey : [brokerKey];
   const { version, config } = await activeConfig(admin, ownerId);
   const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ownerId)(admin.from('portal_upload_accounts').select('id')).order('id').range(from, to));
   const ids = accounts.map((a) => Number(a.id));
@@ -101,19 +103,19 @@ async function computeScores(ctx: RiskCtx, brokerKey: string | null): Promise<{ 
     admin.from('invoice_categories').select('id, name').eq('owner_id', ownerId).is('archived_at', null),
     ctx.fetchAll<Record<string, unknown>>((from, to) => {
       const q = inScope(ctx.scopeAll, ownerId)(admin.from('aging_invoices').select('broker_key, broker_name, account_id, invoice_key, balance, purchase_date')).order('account_id').order('invoice_key');
-      return (brokerKey ? q.eq('broker_key', brokerKey) : q).range(from, to);
+      return (only ? q.in('broker_key', only) : q).range(from, to);
     }),
-    brokerKey ? Promise.resolve([] as Record<string, unknown>[]) : ctx.fetchAll<Record<string, unknown>>((from, to) => forAccounts(ctx.scopeAll, ids)(admin.from('invoice_category_links').select('account_id, invoice_key, category_id')).order('account_id').order('invoice_key').range(from, to)),
+    only ? Promise.resolve([] as Record<string, unknown>[]) : ctx.fetchAll<Record<string, unknown>>((from, to) => forAccounts(ctx.scopeAll, ids)(admin.from('invoice_category_links').select('account_id, invoice_key, category_id')).order('account_id').order('invoice_key').range(from, to)),
     ctx.fetchAll<Record<string, unknown>>((from, to) => {
       const q = forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('broker_key, broker_name, amount, balance, purchase_date, paid_date')).not('purchase_date', 'is', null).order('account_id').order('invoice_key');
-      return (brokerKey ? q.eq('broker_key', brokerKey) : q).range(from, to);
+      return (only ? q.in('broker_key', only) : q).range(from, to);
     }),
     forAccounts(ctx.scopeAll, ids)(admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null),
   ]);
 
   // One broker: read only the category links of its own invoices.
   const accountsOfBroker = [...new Set(agingRows.map((r) => Number(r.account_id)))];
-  const links = brokerKey && accountsOfBroker.length
+  const links = only && accountsOfBroker.length
     ? await ctx.fetchAll<Record<string, unknown>>((from, to) => admin.from('invoice_category_links').select('account_id, invoice_key, category_id').in('account_id', accountsOfBroker).order('account_id').order('invoice_key').range(from, to))
     : allLinks;
 
@@ -166,8 +168,11 @@ const profileOut = (p: ProfileRow | undefined) => ({
   lastCalculatedAt: p?.last_calculated_at ?? null,
 });
 
-async function loadProfiles(ctx: RiskCtx): Promise<Map<string, ProfileRow>> {
-  const rows = await ctx.fetchAll<ProfileRow>((from, to) => ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId).range(from, to));
+async function loadProfiles(ctx: RiskCtx, only: string[] | null = null): Promise<Map<string, ProfileRow>> {
+  const rows = await ctx.fetchAll<ProfileRow>((from, to) => {
+    const q = ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId);
+    return (only ? q.in('broker_key', only) : q).range(from, to);
+  });
   return new Map(rows.map((r) => [r.broker_key, r]));
 }
 
@@ -293,9 +298,10 @@ async function brokerListAll(ctx: RiskCtx, body: Record<string, unknown>): Promi
  * Recalculates the scores and saves a history row for every broker whose score, class or scoring settings changed
  * (nothing is overwritten). Also notes when each broker was last calculated. Never touches a broker's status.
  */
-export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | null, trigger: 'manual' | 'cron' | 'refresh'): Promise<{ brokers: number; changed: number; version: number }> {
-  const { version, scored } = await computeScores(ctx, brokerKey);
-  const profiles = await loadProfiles(ctx);
+export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | string[] | null, trigger: 'manual' | 'cron' | 'refresh', opts: { audit?: boolean } = {}): Promise<{ brokers: number; changed: number; version: number }> {
+  const only = brokerKey === null ? null : Array.isArray(brokerKey) ? brokerKey : [brokerKey];
+  const { version, scored } = await computeScores(ctx, only);
+  const profiles = await loadProfiles(ctx, only);
   const now = new Date().toISOString();
   const history: Record<string, unknown>[] = [];
   const profileRows: Record<string, unknown>[] = [];
@@ -365,9 +371,42 @@ export async function recalculateAndSave(ctx: RiskCtx, brokerKey: string | null,
     if (error) throw new Error(error.message);
   }
   // A full recalculation also drops brokers that no longer have any data.
-  if (!brokerKey) await ctx.admin.from('broker_risk_summary').delete().eq('owner_id', ctx.ownerId).eq('scope', scope).lt('calculated_at', now);
-  await writeAudit(ctx.admin, { ...ctx.actor, actorId: trigger === 'cron' ? null : ctx.actor.actorId, actorLabel: trigger === 'cron' ? 'system' : ctx.actor.actorLabel, action: 'risk_scores_recalculated', entityType: brokerKey ? 'broker' : 'team', entityId: brokerKey ?? ctx.ownerId, next: { brokers: scored.length, changed, configVersion: version, trigger } });
+  if (!only) await ctx.admin.from('broker_risk_summary').delete().eq('owner_id', ctx.ownerId).eq('scope', scope).lt('calculated_at', now);
+  if (opts.audit !== false) await writeAudit(ctx.admin, { ...ctx.actor, actorId: trigger === 'cron' ? null : ctx.actor.actorId, actorLabel: trigger === 'cron' ? 'system' : ctx.actor.actorLabel, action: 'risk_scores_recalculated', entityType: only ? 'broker' : 'team', entityId: only ? only.join(',').slice(0, 200) : ctx.ownerId, next: { brokers: scored.length, changed, configVersion: version, trigger } });
   return { brokers: scored.length, changed, version };
+}
+
+/**
+ * The all-teams scores, a batch of brokers at a time. Scoring every broker at once loads every invoice of every team (hundreds
+ * of thousands) into one run, which is more than a function run can hold, so this works through the brokers whose all-teams
+ * score is missing or older than maxAgeMs, the oldest first, for as long as the time budget lasts. What is left waits for the
+ * next scheduled run. Brokers that no longer have any invoice are dropped from the all-teams list.
+ */
+export async function recalculateAllTeamsChunk(ctx: RiskCtx, opts: { budgetMs: number; maxAgeMs: number; manual?: boolean }): Promise<{ done: number; remaining: number; removed: number; version: number }> {
+  const { admin, ownerId } = ctx;
+  const started = Date.now();
+  const keyRows = await ctx.fetchAll<{ broker_key: string }>((from, to) => admin.rpc('broker_keys_all').order('broker_key').range(from, to));
+  const existing = await ctx.fetchAll<{ broker_key: string; calculated_at: string }>((from, to) =>
+    admin.from('broker_risk_summary').select('broker_key, calculated_at').eq('owner_id', ownerId).eq('scope', 'all').order('broker_key').range(from, to)
+  );
+  const savedAt = new Map(existing.map((r) => [r.broker_key, Date.parse(r.calculated_at)]));
+  const live = new Set(keyRows.map((r) => r.broker_key));
+
+  const gone = existing.map((r) => r.broker_key).filter((k) => !live.has(k));
+  for (let i = 0; i < gone.length; i += 200) await admin.from('broker_risk_summary').delete().eq('owner_id', ownerId).eq('scope', 'all').in('broker_key', gone.slice(i, i + 200));
+
+  const cutoff = Date.now() - opts.maxAgeMs;
+  const due = [...live].filter((k) => (savedAt.get(k) ?? 0) < cutoff).sort((a, b) => (savedAt.get(a) ?? 0) - (savedAt.get(b) ?? 0));
+  const BATCH = 100;
+  let done = 0;
+  let version = (await activeConfig(admin, ownerId)).version;
+  for (let i = 0; i < due.length && Date.now() - started < opts.budgetMs; i += BATCH) {
+    const batch = due.slice(i, i + BATCH);
+    version = (await recalculateAndSave(ctx, batch, opts.manual ? 'manual' : 'cron', { audit: false })).version;
+    done += batch.length;
+  }
+  if (done > 0 || gone.length > 0) await writeAudit(admin, { ...ctx.actor, actorId: null, actorLabel: 'system', action: 'risk_scores_recalculated', entityType: 'team', entityId: ownerId, next: { scope: 'all', brokers: done, remaining: due.length - done, removed: gone.length, trigger: opts.manual ? 'manual' : 'cron' } });
+  return { done, remaining: due.length - done, removed: gone.length, version };
 }
 
 async function scoreHistory(ctx: RiskCtx, brokerKey: string): Promise<RiskReply> {
@@ -495,6 +534,12 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   }
   if (action === 'risk_recalculate') {
     const key = typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null;
+    // The all-teams view works through the brokers in batches (everything at once is more than a run can hold); the oldest go first,
+    // so pressing the button again carries on where it stopped.
+    if (ctx.scopeAll && !key) {
+      const r = await recalculateAllTeamsChunk(ctx, { budgetMs: 100_000, maxAgeMs: 0, manual: true });
+      return { status: 200, body: { ok: true, brokers: r.done, changed: 0, version: r.version, remaining: r.remaining } };
+    }
     return { status: 200, body: { ok: true, ...(await recalculateAndSave(ctx, key, 'manual')) } };
   }
   if (action === 'broker_score_history' || action === 'broker_status_history') {

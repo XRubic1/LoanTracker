@@ -67,7 +67,7 @@ export interface StatusHistoryEntry {
 }
 
 /** Recalculates and saves the scores (a history row only where something changed). */
-export const recalculateScores = (brokerKey?: string) => call<{ brokers: number; changed: number; version: number }>({ action: 'risk_recalculate', brokerKey });
+export const recalculateScores = (brokerKey?: string) => call<{ brokers: number; changed: number; version: number; remaining?: number }>({ action: 'risk_recalculate', brokerKey });
 export const loadScoreHistory = (brokerKey: string) => call<{ entries: ScoreHistoryEntry[] }>({ action: 'broker_score_history', brokerKey });
 export const loadStatusHistory = (brokerKey: string) => call<{ entries: StatusHistoryEntry[] }>({ action: 'broker_status_history', brokerKey });
 export const setBrokerStatus = (brokerKey: string, brokerName: string, status: BrokerStatus, note: string) => call<{ unchanged: boolean }>({ action: 'broker_status_set', brokerKey, brokerName, status, note });
