@@ -355,8 +355,8 @@ export function companyMentioned(name: string, pages: PdfPage[], domains: EmailD
 }
 
 function findCarrier(pages: PdfPage[]): string | null {
-  // "Carrier: 12345 Blue Road LLC", "Carrier | Blue Road LLC | Equipment", "Carrier Name: ..."
-  const label = /\bcarrier(?:\s+name)?\s*(?::|\|)\s*(?:\|\s*)?(?:#?\d{3,}\s*[-–]?\s*)?([^|:]{3,60})/gi;
+  // "Carrier: 12345 Blue Road LLC", "Carrier | Blue Road LLC | Equipment", "Carrier Name: ...". A short number is part of the name ("015 Logistics Inc") unless a dash follows it.
+  const label = /\bcarrier(?:\s+name)?\s*(?::|\|)\s*(?:\|\s*)?(?:#?\d{5,}\s*[-–]?\s*|#?\d{3,4}\s*[-–]\s*)?([^|:]{3,60})/gi;
   for (const page of pages) {
     for (const line of page.lines) {
       for (const match of line.matchAll(label)) {

@@ -10,6 +10,15 @@ const billed = { load: '5566778', amount: 1000, broker: 'ACME BROKERAGE LLC', ca
 const read = (pages: ReadPage[], load = billed.load) =>
   readBatchInvoice([invoice, ...pages], billed.broker, billed.carrier, {}, load)!;
 
+describe('carrier name', () => {
+  it('keeps a number that is part of the name, and drops a long id in front of it', () => {
+    const named = (line: string) => read([page('a.pdf', `Acme Brokerage LLC\nRate Confirmation\n${line}\nLoad #: 5566778\nTotal Rate: $1,000.00`)]).rateCon.carrier;
+    expect(named('Carrier Name: 015 LOGISTICS INC')).toBe('015 LOGISTICS INC');
+    expect(named('Carrier: 12345 Blue Road LLC')).toBe('Blue Road LLC');
+    expect(named('Carrier: 123 - Blue Road LLC')).toBe('Blue Road LLC');
+  });
+});
+
 describe('checkBilling', () => {
   it('passes when everything billed is on the rate con', () => {
     expect(checkBilling(read([rc]), billed)).toEqual({ status: 'match', problems: [], unverified: [] });

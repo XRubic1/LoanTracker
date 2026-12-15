@@ -140,7 +140,8 @@ function analyze(base: Loaded['base'], docs: Map<string, PDFDocumentProxy>, acco
   let carrier: Check;
   if (rc?.carrier) carrier = reading?.carrierOk ? { state: 'ok', text: rc.carrier } : { state: 'bad', text: `rate con: ${rc.carrier}` };
   else carrier = { state: 'unknown', text: waiting ? 'reading scans…' : 'not read from the rate con' };
-  rate = withSides(rate, `billed ${money(invoice.amount)}`, rc?.amount != null ? money(rc.amount) : null);
+  // When the reader confirmed the billed amount on the page without taking it as the rate, that amount is what the rate con shows.
+  rate = withSides(rate, `billed ${money(invoice.amount)}`, rc?.amount != null ? money(rc.amount) : rate.state === 'ok' ? money(invoice.amount) : null);
   load = withSides(load, po, rc?.load ?? (load.state === 'ok' ? po : null));
   carrier = withSides(carrier, account.label, rc?.carrier);
   const textless = read.filter((p) => p.lines.length === 0).length;
