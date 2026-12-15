@@ -482,7 +482,7 @@ function CompareCell({ title, state, system, rateCon, emptySystem = 'none', empt
     </div>
   );
   return (
-    <div onClick={onFocus} className={`min-w-0 rounded-md border px-2.5 py-1 ${onFocus ? 'cursor-pointer hover:border-accent' : ''} ${state === 'bad' ? 'border-red/70' : 'border-border'} ${className}`} title={`${title}\nSystem: ${system || emptySystem}\nRC: ${rateCon || emptyRc}${hint ? `\nPress ${hint} (or click) to jump to it on the pages` : ''}`}>
+    <div onClick={onFocus} className={`min-w-0 rounded-md border px-2.5 py-1 ${onFocus ? 'cursor-pointer hover:border-accent' : ''} ${state === 'bad' ? 'border-red ring-1 ring-red/60' : state === 'ok' ? 'border-green ring-1 ring-green/60' : 'border-border'} ${className}`} title={`${title}\nSystem: ${system || emptySystem}\nRC: ${rateCon || emptyRc}${hint ? `\nPress ${hint} (or click) to jump to it on the pages` : ''}`}>
       <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
         {mark} {title}
         {hint && <kbd className="ml-auto rounded border border-border px-1 text-[10px] font-normal text-muted">{hint}</kbd>}
@@ -510,55 +510,42 @@ function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { na
   );
 }
 
-/** Everything saved for one broker, as a compact dropdown: the portal's addresses, the domains and load formats learned. */
-function BrokerInfo({ name, facts, system }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined }) {
+/** The broker's domains in the system next to the one the rate con shows, small enough to sit under the invoice list. */
+function BrokerInfo({ name, facts, system, onRateCon }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[] }) {
   const key = brokerKey(name);
-  const mine = facts.filter((f) => f.brokerKey === key);
-  const domains = mine.filter((f) => f.kind === 'domain').sort((a, b) => Number(b.status === 'confirmed') - Number(a.status === 'confirmed') || b.invoices - a.invoices);
-  const formats = mine.filter((f) => f.kind === 'load_format').sort((a, b) => Number(b.status === 'confirmed') - Number(a.status === 'confirmed'));
-  const [all, setAll] = useState(false);
-  const shownDomains = all ? domains : domains.filter((f) => f.status === 'confirmed').concat(domains.filter((f) => f.status !== 'confirmed').slice(0, 3));
-  const tone = (status: string) => (status === 'confirmed' ? 'border-green text-green' : status === 'rejected' ? 'border-red text-red' : 'border-border text-muted');
-  const group = 'mb-1 text-[10px] font-medium uppercase tracking-widest text-label';
+  const confirmed = facts.filter((f) => f.brokerKey === key && f.kind === 'domain' && f.status === 'confirmed').map((f) => f.value.toLowerCase());
+  const inSystem = [...new Set([...confirmed, ...(system?.domains ?? []).map((d) => d.toLowerCase())])];
+  const rc = [...new Set(onRateCon.map((d) => d.toLowerCase()))];
+  const group = 'mb-0.5 text-[10px] font-medium uppercase tracking-widest text-label';
   return (
-    <div className="max-h-[45%] shrink-0 overflow-auto border-t border-border bg-surface p-3 text-xs">
-      <div className="mb-2 min-w-0 truncate text-[13px] font-semibold text-ink" title={name}>{name}</div>
-      <div className="mb-2.5">
-        <div className={group}>In the portal</div>
-        {system?.emails.length ? <div className="truncate text-ink">{system.emails.join(', ')}</div> : <div className="text-muted">{system ? 'No email in the portal.' : 'Not looked up yet.'}</div>}
-      </div>
-      <div className="mb-2.5">
-        <div className={group}>Domains learned</div>
-        {domains.length ? (
+    <div className="m-2 shrink-0 rounded-md border border-border bg-panel p-2 text-[11px]">
+      <div className="mb-1.5 truncate text-xs font-semibold text-ink" title={name}>{name}</div>
+      <div className="mb-1.5">
+        <div className={group}>System</div>
+        {inSystem.length ? (
           <div className="flex flex-wrap gap-1">
-            {shownDomains.map((f) => (
-              <span key={f.value} className={`rounded-full border px-2 py-0.5 ${tone(f.status)}`} title={`${f.status}${f.auto ? ' (auto)' : ''} · ${f.invoices} invoices · ${f.batches} batches`}>
-                {f.value}
-              </span>
+            {inSystem.map((d) => (
+              <span key={d} className={`rounded border px-1.5 py-px ${rc.includes(d) ? 'border-green text-green' : 'border-border text-ink'}`}>{d}</span>
             ))}
-            {domains.length > shownDomains.length && (
-              <button type="button" onClick={() => setAll(true)} className="px-1 text-accent hover:underline">+{domains.length - shownDomains.length} more</button>
-            )}
           </div>
         ) : (
-          <div className="text-muted">None yet.</div>
+          <div className="text-muted">None saved yet</div>
         )}
       </div>
       <div>
-        <div className={group}>Load number formats</div>
-        {formats.length ? (
+        <div className={group}>RC</div>
+        {rc.length ? (
           <div className="flex flex-wrap gap-1">
-            {formats.map((f) => (
-              <span key={f.value} className={`rounded-full border px-2 py-0.5 font-mono ${tone(f.status)}`} title={`${f.status}${f.example ? ' · e.g. ' + f.example : ''}`}>
-                {f.value}
+            {rc.map((d) => (
+              <span key={d} className={`rounded border px-1.5 py-px ${inSystem.includes(d) ? 'border-green text-green' : 'border-red text-red'}`} title={inSystem.includes(d) ? 'In the system' : 'Not in the system'}>
+                {inSystem.includes(d) ? '✓ ' : '✗ '}{d}
               </span>
             ))}
           </div>
         ) : (
-          <div className="text-muted">None yet.</div>
+          <div className="text-muted">No email domain on the rate con</div>
         )}
       </div>
-      <p className="mt-2 text-[10px] text-muted">Green: confirmed. Hover a tag for counts.</p>
     </div>
   );
 }
@@ -753,6 +740,23 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
     go(index + 1);
   };
   const toggleHold = () => decide(invoice.invoice_key, mine?.status === 'hold' ? 'good' : 'hold', mine?.note ?? '');
+  // The left / right arrows go to the previous / next invoice. Letters are left alone so nothing moves by accident.
+  const keys = useRef({ go, index });
+  keys.current = { go, index };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'arrowleft') keys.current.go(keys.current.index - 1);
+      else if (k === 'arrowright') keys.current.go(keys.current.index + 1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const held = useMemo(() => issueRows(batch.invoices, reviews), [batch.invoices, reviews]);
   const emailIssues = async () => {
     try {
@@ -865,7 +869,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
               </button>
             ))}
           </div>
-          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} />
+          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} />
         </aside>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
@@ -882,8 +886,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
             <button type="button" className={`h-7 rounded-md border px-2.5 text-xs ${mine?.status === 'hold' ? 'border-red bg-red/10 text-red' : 'border-border text-ink hover:border-red'}`} onClick={toggleHold} title="Put this invoice on hold: something is wrong with it">
               {mine?.status === 'hold' ? 'On hold ✕' : 'Hold'}
             </button>
-            <button type="button" className={nav} disabled={index === 0} onClick={() => go(index - 1)} title="Previous invoice">←</button>
-            <button type="button" className={nav} disabled={index === last} onClick={() => go(index + 1)} title="Next invoice">→</button>
+            <button type="button" className={nav} disabled={index === 0} onClick={() => go(index - 1)} title="Previous invoice (←)">←</button>
+            <button type="button" className={nav} disabled={index === last} onClick={() => go(index + 1)} title="Next invoice (→)">→</button>
             <button type="button" className="h-7 rounded-md bg-accent px-2.5 text-xs font-semibold text-white hover:opacity-90" onClick={markDone}>
               ✓ Reviewed{index < last ? ' & next' : ''}
             </button>
@@ -900,9 +904,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
                 key={invoice.invoice_key}
                 autoFocus
                 className="min-w-0 flex-1 border border-border bg-surface px-2 py-1 text-xs text-ink outline-none focus:border-accent"
-                placeholder="What is wrong with this invoice? This goes in the email to the client."
+                placeholder="What is wrong? Goes in the email to the client. Press Enter when done, then ← / → to move."
                 value={mine.note}
                 onChange={(e) => decide(invoice.invoice_key, 'hold', e.target.value, 700)}
+                onKeyDown={(e) => (e.key === 'Enter' || e.key === 'Escape') && e.currentTarget.blur()}
               />
               {mine.by && <span className="shrink-0 text-[10px] text-muted">{mine.by}</span>}
             </div>
