@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import type { Loan } from '@/types';
 import { Modal, onWholePage } from '@/components/Modal';
+import { errorMessage } from '@/lib/errorMessage';
 import { Icon, IconButton, Tile } from '@/components/modalParts';
 import { EditLoanModal } from '@/components/modals/EditLoanModal';
 import { InstallmentPaymentsList } from '@/components/InstallmentPaymentsList';
@@ -189,7 +190,7 @@ export function LoanDetailModal({
       }
       closeInstallmentPopup();
     } catch (err) {
-      setPopupError(err instanceof Error ? err.message : String(err));
+      setPopupError(errorMessage(err));
     } finally {
       setPopupSubmitting(false);
     }

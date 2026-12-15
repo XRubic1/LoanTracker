@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import type { Loan } from '@/types';
 import { Modal } from '@/components/Modal';
+import { errorMessage } from '@/lib/errorMessage';
 import { Icon } from '@/components/modalParts';
 import { InstallmentPaymentsList } from '@/components/InstallmentPaymentsList';
 import { getInstallmentPayments } from '@/lib/loanPaymentActions';
@@ -83,7 +84,7 @@ export function CloseInstallmentModal({
       await onCloseInstallment(note.trim(), closeDate || todayStr(), amountNum);
       onClose();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err));
+      setLocalError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }

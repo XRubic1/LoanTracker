@@ -23,6 +23,7 @@ import {
   getScheduleDueDateOnly,
 } from '@/lib/utils';
 import { InstallmentPaymentsList } from '@/components/InstallmentPaymentsList';
+import { errorMessage } from '@/lib/errorMessage';
 
 interface AdminLoanInstallmentDetailModalProps {
   loan: Loan | null;
@@ -118,7 +119,7 @@ export function AdminLoanInstallmentDetailModal({
       onLoanUpdated?.(saved);
       return saved;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
       throw err;
     } finally {
       setWorking(false);
