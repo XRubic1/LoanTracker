@@ -458,6 +458,38 @@ export async function removePlatformAdmin(email: string): Promise<void> {
   if (error) throw error;
 }
 
+// --- Collections team (sees every team's clients in Broker Risk) ---
+
+export interface CollectionsUser {
+  email: string;
+  added_by: string | null;
+  created_at: string;
+}
+
+export async function fetchCollectionsUsers(): Promise<CollectionsUser[]> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.from('collections_users').select('email, added_by, created_at').order('email', { ascending: true });
+  if (error) throw error;
+  return (data ?? []) as CollectionsUser[];
+}
+
+export async function addCollectionsUser(email: string, addedBy: string | null): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const normalized = email.trim().toLowerCase();
+  if (!normalized.includes('@')) throw new Error('Enter a valid email address.');
+  const { error } = await supabase.from('collections_users').insert({ email: normalized, added_by: addedBy });
+  if (error) throw new Error(error.code === '23505' ? `${normalized} is already on the collections team.` : error.message);
+}
+
+export async function removeCollectionsUser(email: string): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { error } = await supabase.from('collections_users').delete().eq('email', email.trim().toLowerCase());
+  if (error) throw error;
+}
+
 // --- Companies (super admin provisioning) ---
 
 function companyFromRow(row: {

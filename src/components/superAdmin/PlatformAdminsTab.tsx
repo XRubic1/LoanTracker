@@ -7,6 +7,7 @@ import {
 import { isPlatformAdminEnv, isProtectedPlatformAdmin } from '@/lib/platformAdmin';
 import { useAuth } from '@/contexts/AuthContext';
 import type { PlatformAdmin } from '@/types';
+import { CollectionsTeamPanel } from '@/components/superAdmin/CollectionsTeamPanel';
 
 /** Grant/revoke platform super-admin emails (platform_admins table). */
 export function PlatformAdminsTab() {
@@ -177,6 +178,7 @@ export function PlatformAdminsTab() {
           )}
         </div>
       )}
+      <CollectionsTeamPanel />
     </div>
   );
 }

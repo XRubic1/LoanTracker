@@ -99,8 +99,10 @@ Deno.serve(async (req) => {
     const canManage = !!platformAdmin || caller.userId === caller.ownerId;
     if (platformAdmin && typeof body.asOwner === 'string' && body.asOwner) caller = { ...caller, ownerId: body.asOwner };
     const ownerId = caller.ownerId;
-    // A platform admin sees every team's clients unless they pick one team (asOwner). Everyone else sees their own team only.
-    const scopeAll = !!platformAdmin && !(typeof body.asOwner === 'string' && body.asOwner);
+    // A platform admin sees every team's clients unless they pick one team (asOwner); so does the collections team. Everyone else sees their own team only.
+    // The collections department (Super Admin > Collections team) also sees every team's clients in Broker Risk.
+    const { data: collectionsUser } = platformAdmin ? { data: null } : await admin.from('collections_users').select('email').eq('email', caller.email.trim().toLowerCase()).maybeSingle();
+    const scopeAll = (!!platformAdmin && !(typeof body.asOwner === 'string' && body.asOwner)) || !!collectionsUser;
     const scoped = inScope(scopeAll, ownerId);
     const actor = { ownerId, actorId: caller.userId, actorLabel: caller.email || caller.userId };
     const action = String(body.action ?? '');
