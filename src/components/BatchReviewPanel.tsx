@@ -187,7 +187,7 @@ async function loadInvoice(account: PortalAccount, invoice: DayInvoice, rules: R
         if (!file.blob || !/\.pdf$/i.test(file.file_name)) continue;
         const bytes = await bytesOf(file.blob);
         const text = await pdfPageText(bytes, 80);
-        docs.set(file.file_name, await pdfjs.getDocument({ data: bytes.slice() }).promise);
+        docs.set(file.file_name, await pdfjs.getDocument({ data: bytes.slice(), disableFontFace: true }).promise);
         text.forEach((p, i) => read.push({ file: file.file_name, page: i + 1, ...p }));
       } catch {
         problems.push(listed.file_name);
