@@ -18,6 +18,8 @@ export type McCreditRecord = {
   noBuy?: string
   warning?: string
   creditNote?: string
+  /** The broker's total credit limit in FactorSoft. */
+  creditLimit?: number
   rateDate?: string
   creditExpireDate?: string
   /** Share of similar brokers that pay faster, when that figure is available. */

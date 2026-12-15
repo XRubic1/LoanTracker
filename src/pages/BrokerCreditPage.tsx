@@ -17,6 +17,7 @@ const VERDICT: Record<McCreditVerdict, { cls: string; text: string }> = {
   unknown: { cls: 'bg-border text-muted', text: 'NO DATA' },
 };
 
+const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 const days = (v: string | number | undefined) => (v == null || v === '' || Number(v) === 0 ? '–' : String(v));
 
 const Yes = ({ ok, text }: { ok: boolean; text: string }) => (
@@ -197,6 +198,11 @@ function McCheck() {
                             {r.company}
                             {[r.city, r.state].filter(Boolean).length > 0 && <span className="text-muted"> · {[r.city, r.state].filter(Boolean).join(', ')}</span>}
                             {(r.noBuy || r.warning || r.creditNote) && <div className="text-[11px] text-yellow">{[r.noBuy, r.warning, r.creditNote].filter(Boolean).join(' · ')}</div>}
+                            {(r.creditLimit || r.email) && (
+                              <div className="text-[11px] text-muted">
+                                {[r.creditLimit ? `Limit ${money(r.creditLimit)}` : '', ...[r.email ?? []].flat().map((e) => e.trim()).filter(Boolean).slice(0, 3)].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td className="px-2 text-right tabular-nums text-ink">{r.creditRating || '–'}</td>
                           <td className="px-2 text-right tabular-nums text-ink">{m.score ?? '–'}</td>

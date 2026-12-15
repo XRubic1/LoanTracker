@@ -1,3 +1,5 @@
+import { brokerRowFrom, mergeEmails, readDebtorRecord, type DebtorRecord } from './debtorRecord.ts'
+
 export type McCreditSource = 'compass' | 'trufunding' | 'factorsnetwork'
 
 export type McCreditRecord = {
@@ -17,6 +19,8 @@ export type McCreditRecord = {
   noBuy?: string
   warning?: string
   creditNote?: string
+  /** The broker's total credit limit in FactorSoft. */
+  creditLimit?: number
   rateDate?: string
   creditExpireDate?: string
   payFasterPercent?: string | number
@@ -152,9 +156,11 @@ type TruLoginResponse = {
   StatusResponse?: string
   InfoResponse?: string
   Token?: string
+  ClientNo?: string | number
 }
 
 type TruBrokerRow = {
+  DebtorKey?: string | number
   MC?: string
   company?: string
   dba?: string
@@ -180,7 +186,10 @@ type TruBrokerRow = {
   CalcInvCount3?: string | number
 }
 
-async function searchTruFunding(mcNumber: string): Promise<McCreditRecord[]> {
+/** One broker row ready to be kept in `broker_factorsoft`. */
+export type KeptBroker = ReturnType<typeof brokerRowFrom>
+
+async function searchTruFunding(mcNumber: string, keep?: (row: KeptBroker) => void): Promise<McCreditRecord[]> {
   const username = env('TRUFUNDING_USERNAME')
   const password = env('TRUFUNDING_PASSWORD')
   if (!username || !password) {
@@ -225,7 +234,46 @@ async function searchTruFunding(mcNumber: string): Promise<McCreditRecord[]> {
   const rows = (await response.json()) as TruBrokerRow[]
   if (!Array.isArray(rows)) throw new Error('Unexpected TruFunding broker search response')
 
-  return rows.map((row) => ({
+  // The search holds one address; the broker's full FactorSoft record holds all of them and the no-buy flag.
+  // Read for the first few matches only: an MC search returns one.
+  const full = new Map<string, DebtorRecord>()
+  await Promise.all(
+    rows.slice(0, 3).map(async (row) => {
+      const key = String(row.DebtorKey ?? '')
+      if (!key || !loginData.ClientNo) return
+      try {
+        const info = await fetch(
+          `${base}/api/debtorinfo_trufunding?source=getdebtorinfo&data=${encodeURIComponent(
+            JSON.stringify({ DebtorKey: Number(key), username, token: loginData.Token, ClientNo: loginData.ClientNo })
+          )}`,
+          { headers: { Accept: 'application/json' } }
+        )
+        const record = info.ok ? readDebtorRecord(await info.json().catch(() => null)) : null
+        if (record) full.set(key, record)
+      } catch {
+        // The search row stands on its own.
+      }
+    })
+  )
+
+  return rows.map((row) => {
+    const record = full.get(String(row.DebtorKey ?? ''))
+    // The caller keeps what was read, so the Brokers page and the carriers' lookups need not ask FactorSoft again.
+    if (keep && row.DebtorKey) keep(brokerRowFrom(row, record))
+    const emails = mergeEmails(row.email, record?.emails)
+    return {
+      ...truRecord(row),
+      email: emails.length ? emails : row.email,
+      // FactorSoft's own no-buy flag belongs to one client, so only the search row's broker-wide flag is shown.
+      noBuy: row.NoBuyDesc || undefined,
+      warning: row.Warning || record?.warning || undefined,
+      creditLimit: record?.creditLimit || undefined,
+    }
+  })
+}
+
+function truRecord(row: TruBrokerRow): McCreditRecord {
+  return {
     source: 'trufunding' as const,
     mc: String(row.MC ?? ''),
     company: row.company ?? '',
@@ -254,7 +302,7 @@ async function searchTruFunding(mcNumber: string): Promise<McCreditRecord[]> {
       days90: row.CalcInvCount2,
       days60: row.CalcInvCount3,
     },
-  }))
+  }
 }
 
 type FnDebtorHit = {
@@ -629,14 +677,15 @@ function normalizeFactors(
 
 export async function runMcCreditSource(
   source: McCreditSource,
-  mc: string
+  mc: string,
+  keep?: (row: KeptBroker) => void
 ): Promise<McCreditSourceResult> {
   try {
     const results =
       source === 'compass'
         ? await searchCompass(mc)
         : source === 'trufunding'
-          ? await searchTruFunding(mc)
+          ? await searchTruFunding(mc, keep)
           : await searchFactorsNetwork(mc)
     return { source, ok: true, results }
   } catch (error) {

@@ -9,6 +9,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
 import { createRelayLink, seal, unseal } from '../../../src/lib/fileRelay.ts';
 import { isCheckableBatch } from '../../../src/lib/batchStatus.ts';
+import type { StoredBroker } from '../_shared/debtorRecord.ts';
 import { MERGED_NOTE } from '../../../src/lib/portalDocuments.ts';
 import {
   createUploadTicket,
@@ -21,6 +22,7 @@ import {
 import {
   base64,
   clientDetails,
+  completeBroker,
   debtorAddress,
   createBatch,
   createRevisedInvoice,
@@ -440,9 +442,42 @@ Deno.serve(async (req) => {
         const brokers = await searchBrokers(session, found.debtorName);
         // Matched on the customer's key only, so a similarly named broker is never picked by itself.
         const match = found.debtorKey ? brokers.find((b) => b.debtorKey === found.debtorKey) : undefined;
+        // The full record is read once per run, by the first carrier that meets the broker, and kept. The carriers
+        // after it reuse it and, when asked (`withAging`), only read their own aging.
+        let broker: Awaited<ReturnType<typeof completeBroker>>['broker'] | null = null;
+        if (match) {
+          const { data: kept } = await admin.from('broker_factorsoft').select('*').eq('debtor_key', match.debtorKey).maybeSingle();
+          const stored: StoredBroker | null = kept
+            ? {
+                debtorKey: Number(kept.debtor_key),
+                emails: (kept.emails as string[] | null) ?? [],
+                creditLimit: Number(kept.credit_limit ?? 0),
+                warning: String(kept.warning ?? ''),
+                notes: String(kept.notes ?? ''),
+                fetchedAt: String(kept.fetched_at),
+              }
+            : null;
+          const done = await completeBroker(session, match, { stored, withAging: body.withAging === true });
+          broker = done.broker;
+          if (done.fresh) {
+            // A failed save only means the next carrier reads the record again.
+            await admin.from('broker_factorsoft').upsert({
+              debtor_key: done.fresh.debtorKey || match.debtorKey,
+              broker_name: match.name,
+              mc: match.mc.replace(/\D/g, ''),
+              city: match.city,
+              state: match.state,
+              emails: done.fresh.emails,
+              credit_limit: done.fresh.creditLimit,
+              warning: done.fresh.warning,
+              notes: done.fresh.notes,
+              fetched_at: done.fresh.fetchedAt,
+            });
+          }
+        }
         return json({
           customer: found.debtorName,
-          broker: match ?? null,
+          broker,
           candidates: match ? [] : brokers.filter((b) => b.email).slice(0, 10),
         });
       }

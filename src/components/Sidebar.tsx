@@ -207,6 +207,16 @@ const navItems: NavItem[] = [
     ),
   },
   {
+    id: 'brokers',
+    label: 'Brokers',
+    section: 'workspace',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+        <path d="M4 4h16v16H4zM4 9h16M9 9v11" />
+      </svg>
+    ),
+  },
+  {
     id: 'brokerCredit',
     label: 'MC Check',
     section: 'workspace',
@@ -341,7 +351,7 @@ const V2_GROUPS: { label: string; ids: PageId[] }[] = [
   { label: 'Dashboard', ids: ['overview', 'dailySummary'] },
   { label: 'Lending', ids: ['worksheet', 'loans', 'reserves', 'closed', 'aaaPayments', 'clients'] },
   { label: 'Insurance', ids: ['clientInsurance', 'motus'] },
-  { label: 'Risk & analysis', ids: ['analysis', 'clientReserves', 'brokerCredit', 'brokerRisk', 'concentration', 'brokerGrowth', 'agingInvoices', 'aging'] },
+  { label: 'Risk & analysis', ids: ['analysis', 'clientReserves', 'brokers', 'brokerCredit', 'brokerRisk', 'concentration', 'brokerGrowth', 'agingInvoices', 'aging'] },
   { label: 'Operations', ids: ['batches', 'upload', 'download', 'api'] },
   { label: 'Admin', ids: ['userActivity', 'users'] },
 ];

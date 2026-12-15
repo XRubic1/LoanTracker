@@ -239,6 +239,7 @@ export type PageId =
   | 'dailySummary'
   | 'batches'
   | 'worksheet'
+  | 'brokers'
   | 'clients'
   | 'userActivity'
   | 'api'

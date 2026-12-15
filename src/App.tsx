@@ -26,6 +26,7 @@ import { AgingPage } from '@/pages/AgingPage';
 import { AgingInvoicesPage } from '@/pages/AgingInvoicesPage';
 import { BrokerRiskPage } from '@/pages/BrokerRiskPage';
 import { BrokerCreditPage } from '@/pages/BrokerCreditPage';
+import { BrokersPage } from '@/pages/BrokersPage';
 import { WorksheetPage } from '@/pages/WorksheetPage';
 import { UserActivityPage } from '@/pages/UserActivityPage';
 import { ApiMonitoringPage } from '@/pages/ApiMonitoringPage';
@@ -814,6 +815,7 @@ export default function App() {
         {page === 'brokerRisk' && <BrokerRiskPage />}
         {page === 'brokerCredit' && <BrokerCreditPage />}
         {page === 'dailySummary' && <DailySummaryPage />}
+        {page === 'brokers' && <BrokersPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (
           <ClientInsurancePage

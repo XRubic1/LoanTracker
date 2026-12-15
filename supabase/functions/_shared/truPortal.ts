@@ -7,6 +7,7 @@ import {
   PORTAL_JSON_HEADERS,
   portalJson,
 } from './portalPayload.ts';
+import { isRecordFresh, readDebtorRecord, storedFrom, withStored, type DebtorRecord, type StoredBroker } from './debtorRecord.ts';
 import { REPORT_FILE_URL } from '../../../src/lib/fileRelay.ts';
 import {
   fileAddresses,
@@ -311,6 +312,14 @@ export interface PortalBroker {
   state: string;
   /** As kept in the portal; may be empty or hold several addresses. */
   email: string;
+  /** The rest is filled by `completeBroker` from the broker's full FactorSoft record. */
+  emails?: string[];
+  creditLimit?: number;
+  warning?: string;
+  notes?: string;
+  /** This client's own aging buckets and no-buy reason for the broker; only when asked for. Never shared between carriers. */
+  clientAging?: number[];
+  clientNoBuy?: string;
 }
 
 /** The portal's broker search ("MC Check") by company name. */
@@ -729,16 +738,51 @@ export async function clientDetails(session: PortalSession): Promise<{ clientKey
 
 /** The broker's address, as the create-invoice page builds it. */
 export async function debtorAddress(session: PortalSession, debtorKey: number): Promise<{ name: string; addr1: string; addr2: string }> {
+  const { name, addr1, addr2 } = await debtorRecord(session, debtorKey);
+  return { name, addr1, addr2 };
+}
+
+/** Everything FactorSoft holds for a broker: addresses, emails, credit limit, no-buy flag, notes. */
+export async function debtorRecord(session: PortalSession, debtorKey: number): Promise<DebtorRecord> {
   const data = await portalGet(session, 'debtorinfo_trufunding', 'getdebtorinfo', {
     DebtorKey: debtorKey,
     username: session.username,
     token: session.token,
     ClientNo: session.clientNo,
   });
-  const row = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : undefined;
-  if (!row) throw new Error('Could not read the broker details from the portal.');
-  const addr2 = `${row.City ?? ''}, ${row.State ?? ''}, ${row.ZipCode ?? ''}`.trim();
-  return { name: String(row.Name ?? ''), addr1: String(row.Addr1 ?? ''), addr2 };
+  const record = readDebtorRecord(data);
+  if (!record) throw new Error('Could not read the broker details from the portal.');
+  return record;
+}
+
+/** Only this client's own figures for a broker: aging buckets (1-15, 16-30, 31-45, 46-60, 61+ days) and its no-buy reason. */
+export async function debtorAging(session: PortalSession, debtorKey: number): Promise<{ aging: number[]; noBuy: string }> {
+  const record = await debtorRecord(session, debtorKey);
+  return { aging: record.clientAging, noBuy: record.clientNoBuy };
+}
+
+/**
+ * A broker from the portal's search, completed from its full FactorSoft record: all of its addresses (the search
+ * holds only the first), credit limit and no-buy flag. When the full record cannot be read, the search row stands.
+ * `stored` is the record an earlier carrier of the same run already read: it is reused, so FactorSoft is asked for
+ * the full record once per run. The result carries this client's own aging when `withAging` is set.
+ */
+export async function completeBroker(
+  session: PortalSession,
+  broker: PortalBroker,
+  opts: { stored?: StoredBroker | null; withAging?: boolean } = {}
+): Promise<{ broker: PortalBroker; fresh: StoredBroker | null }> {
+  if (!broker.debtorKey) return { broker, fresh: null };
+  const reuse = isRecordFresh(opts.stored) ? (opts.stored as StoredBroker) : null;
+  if (reuse) {
+    const own = opts.withAging ? await debtorAging(session, broker.debtorKey).catch(() => undefined) : undefined;
+    return { broker: { ...withStored(broker, reuse), clientAging: own?.aging, clientNoBuy: own?.noBuy }, fresh: null };
+  }
+  const record = await debtorRecord(session, broker.debtorKey).catch(() => null);
+  if (!record) return { broker, fresh: null };
+  const fresh = storedFrom(record);
+  const own = opts.withAging ? { clientAging: record.clientAging, clientNoBuy: record.clientNoBuy } : {};
+  return { broker: { ...withStored(broker, fresh), ...own }, fresh };
 }
 
 const usDateToday = () => {

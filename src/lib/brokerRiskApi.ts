@@ -146,6 +146,8 @@ export interface ListReply {
 }
 /** One page of the saved scores, filtered and sorted by the database. Fast: it reads no invoices. */
 export const loadBrokerList = (q: ListQuery) => call<ListReply>({ action: 'broker_list', ...q, pageSize: 50 });
+/** Every broker across every team, the same for everyone (the Brokers page). It carries no client or team names. */
+export const loadAllTeamsBrokers = (q: Pick<ListQuery, 'page' | 'search' | 'sort' | 'dir'>) => call<ListReply>({ action: 'broker_list_all', ...q, pageSize: 100 });
 
 export interface AdminRunsRun { id: number; client: string; team: string; trigger: string; startedAt: string; finishedAt: string | null; status: string; read: number; added: number; updated: number; removed: number; noPurchaseDate: number; error: string | null }
 export interface AdminRunsReply {

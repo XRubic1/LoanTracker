@@ -6,7 +6,8 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { resolveCaller } from '../_shared/portalAccess.ts';
-import { runMcCreditSource, type McCreditSource } from '../_shared/mcCreditSources.ts';
+import { readBrokersByName } from '../_shared/truBrokerBulk.ts';
+import { runMcCreditSource, type KeptBroker, type McCreditSource } from '../_shared/mcCreditSources.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -25,7 +26,21 @@ Deno.serve(async (req) => {
     const caller = await resolveCaller(req, admin);
     if (!caller) return json({ error: 'Sign in to use the MC lookup.' }, 401);
 
-    const body = (await req.json().catch(() => ({}))) as { mc?: string; source?: string };
+    const body = (await req.json().catch(() => ({}))) as { mc?: string; source?: string; names?: unknown };
+
+    // The Brokers page fills its records a few brokers at a time, by name.
+    if (Array.isArray(body.names)) {
+      const names = [...new Set(body.names.map((n) => String(n ?? '').trim()).filter((n) => n && n.length <= 200))].slice(0, 12);
+      if (!names.length) return json({ saved: 0, missing: [], ambiguous: [], failed: [] });
+      const found = await readBrokersByName(names);
+      let saved = 0;
+      if (found.kept.length) {
+        const { error } = await admin.from('broker_factorsoft').upsert(found.kept, { onConflict: 'debtor_key' });
+        if (error) return json({ error: `The records could not be saved: ${error.message}` }, 500);
+        saved = found.kept.length;
+      }
+      return json({ saved, missing: found.missing, ambiguous: found.ambiguous, failed: found.failed });
+    }
     const mc = normalizeMc(String(body.mc ?? ''));
     if (!mc || mc.length > 8) return json({ error: 'Enter an MC number.' }, 400);
 
@@ -33,7 +48,17 @@ Deno.serve(async (req) => {
     // The page asks for one source per call so the quick ones show while the slow one is still being read.
     const wanted = all.filter((s) => !body.source || s === body.source);
     if (!wanted.length) return json({ error: 'Unknown source.' }, 400);
-    const sources = await Promise.all(wanted.map((s) => runMcCreditSource(s, mc)));
+    const kept: KeptBroker[] = [];
+    const sources = await Promise.all(wanted.map((s) => runMcCreditSource(s, mc, (row) => kept.push(row))));
+    // What TruFunding holds for the broker is kept for the Brokers page. The answer does not wait for it, and a
+    // failed save (the table not set up yet) never fails the lookup.
+    if (kept.length) {
+      try {
+        await admin.from('broker_factorsoft').upsert(kept, { onConflict: 'debtor_key' });
+      } catch {
+        // The lookup stands on its own.
+      }
+    }
     return json({ mc, queriedAt: new Date().toISOString(), sources });
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : 'MC lookup failed.' }, 500);

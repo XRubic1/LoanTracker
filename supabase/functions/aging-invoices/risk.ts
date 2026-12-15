@@ -244,6 +244,50 @@ async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<
 }
 
 /**
+ * Every broker across every team, for the Brokers page, which is the same for everyone and is not team specific. It
+ * reads the all-teams summary that was saved last (the one a platform admin or the collections team recalculates), so
+ * it holds each broker's open aging and volume summed over all teams. Only broker figures leave here: no client
+ * names, no team names and no invoices, so a team member sees nothing about another team's clients.
+ */
+async function brokerListAll(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
+  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('owner_id, calculated_at, config_version').eq('scope', 'all').order('calculated_at', { ascending: false }).limit(1).maybeSingle();
+  const empty = { ok: true, scope: 'all', clients: 0, lastReadAt: null, clientReads: [], canManage: false, today: ctx.today, total: 0, all: 0, pageSize: 50, calculatedAt: null, version: null, purchaseDateMissing: 0, brokers: [] };
+  if (!latest) return { status: 200, body: empty };
+  const owner = String(latest.owner_id);
+  const size = Math.min(100, Math.max(10, Math.floor(Number(body.pageSize) || 50)));
+  const page = Math.max(0, Math.floor(Number(body.page) || 0));
+  const sortCol = SORTS[String(body.sort ?? 'volume')] ?? 'volume';
+  const asc = body.dir ? body.dir === 'asc' : sortCol === 'score' || sortCol === 'broker_name';
+  let q = ctx.admin.from('broker_risk_summary').select('*', { count: 'exact' }).eq('owner_id', owner).eq('scope', 'all');
+  const search = escapeLike(String(body.search ?? ''));
+  if (search) q = q.ilike('broker_name', '%' + search + '%');
+  const { data, count, error } = await q.order(sortCol, { ascending: asc, nullsFirst: false }).order('broker_key').range(page * size, page * size + size - 1);
+  if (error) return { status: 500, body: { error: error.message } };
+  return {
+    status: 200,
+    body: {
+      ...empty,
+      pageSize: size,
+      total: count ?? 0,
+      all: count ?? 0,
+      calculatedAt: latest.calculated_at ?? null,
+      version: latest.config_version ?? null,
+      brokers: (data ?? []).map((r) => ({
+        brokerKey: String(r.broker_key),
+        brokerName: String(r.broker_name),
+        score: r.score == null ? null : Number(r.score),
+        classification: r.class_key ? { key: String(r.class_key), label: String(r.class_label ?? '') } : null,
+        coverage: Number(r.coverage),
+        exposure: { agingBalance: Number(r.aging_balance), agingCount: Number(r.aging_count), volume: Number(r.volume), volumeCount: 0 },
+        parameters: [],
+        note: null,
+        profile: { ...profileOut(undefined), status: isStatus(String(r.status)) ? String(r.status) : 'normal', lastCalculatedAt: r.calculated_at ?? null },
+      })),
+    },
+  };
+}
+
+/**
  * Recalculates the scores and saves a history row for every broker whose score, class or scoring settings changed
  * (nothing is overwritten). Also notes when each broker was last calculated. Never touches a broker's status.
  */
@@ -437,6 +481,7 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   }
   if (action === 'broker_status_set') return await setStatus(ctx, body);
   if (action === 'broker_list') return await brokerList(ctx, body);
+  if (action === 'broker_list_all') return await brokerListAll(ctx, body);
   if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
   return null;
 }

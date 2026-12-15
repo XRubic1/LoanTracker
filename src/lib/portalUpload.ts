@@ -325,6 +325,16 @@ export interface PortalBroker {
   city: string;
   state: string;
   email: string;
+  /** From the broker's full FactorSoft record; absent when it could not be read. */
+  emails?: string[];
+  creditLimit?: number;
+  warning?: string;
+  /** The office's broker rules, logins removed. */
+  notes?: string;
+  /** This client's own aging for the broker (1-15, 16-30, 31-45, 46-60, 61+ days), when asked for. */
+  clientAging?: number[];
+  /** This client's own no-buy reason for the broker, when asked for. */
+  clientNoBuy?: string;
 }
 
 /** The invoice's customer in the portal's broker search; `candidates` is filled when there is no exact match. */
