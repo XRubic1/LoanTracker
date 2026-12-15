@@ -1682,6 +1682,9 @@ export function aaaPaymentFromRow(row: AaaPaymentRow | null): AaaPayment | null 
     receivedAt: row.received_at ?? null,
     notReceivedAt: row.not_received_at ?? null,
     notReceivedAckAt: row.not_received_ack_at ?? null,
+    createdBy: row.created_by ?? null,
+    fundsSentAt: row.funds_sent_at ?? null,
+    deductedAckAt: row.deducted_ack_at ?? null,
     dueId: row.due_id ?? null,
     dueAmount: row.due_amount == null ? null : Number(row.due_amount),
   };
@@ -1744,6 +1747,27 @@ export async function acknowledgeAaaNotReceived(ids: number[]): Promise<string> 
   if (ids.length === 0) return at;
   const { error } = await supabase.from('aaa_payments').update({ not_received_ack_at: at }).in('id', ids);
   if (error) throw error;
+  return at;
+}
+
+/** Tick (or untick) that the funds for a deduction were sent. */
+export async function setAaaFundsSent(id: number, sent: boolean): Promise<string | null> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const at = sent ? new Date().toISOString() : null;
+  const { error } = await supabase.from('aaa_payments').update({ funds_sent_at: at }).eq('id', id);
+  if (error) throw new Error(error.message);
+  return at;
+}
+
+/** Dismiss the "fuel deducted" alert for these payments. */
+export async function acknowledgeAaaDeducted(ids: number[]): Promise<string> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const at = new Date().toISOString();
+  if (ids.length === 0) return at;
+  const { error } = await supabase.from('aaa_payments').update({ deducted_ack_at: at }).in('id', ids);
+  if (error) throw new Error(error.message);
   return at;
 }
 

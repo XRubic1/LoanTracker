@@ -25,6 +25,9 @@ interface AppNotificationsProps {
   aaaNotReceived?: AaaPayment[];
   onOpenAaaPayments?: () => void;
   onDismissAaaNotReceived?: (ids: number[]) => void;
+  /** Mega Fuel deductions posted by someone else, not dismissed yet. */
+  aaaDeducted?: AaaPayment[];
+  onDismissAaaDeducted?: (ids: number[]) => void;
   /** New look: collapse the banners into a header bell with a popover. */
   compact?: boolean;
 }
@@ -39,6 +42,8 @@ export function AppNotifications({
   aaaNotReceived = [],
   onOpenAaaPayments,
   onDismissAaaNotReceived,
+  aaaDeducted = [],
+  onDismissAaaDeducted,
   compact = false,
 }: AppNotificationsProps) {
   const { isPlatformAdmin } = useAuth();
@@ -48,7 +53,7 @@ export function AppNotifications({
   // New-client review is team-only — never surface it on the Super Admin portal.
   const clientsForReview = isPlatformAdmin ? [] : clients;
 
-  if (!hasActiveNotifications(loans, clientInsurance, clientsForReview, motusIssueCount, aaaNotReceived.length)) {
+  if (!hasActiveNotifications(loans, clientInsurance, clientsForReview, motusIssueCount, aaaNotReceived.length, aaaDeducted.length)) {
     return null;
   }
 
@@ -99,6 +104,33 @@ export function AppNotifications({
             <button
               type="button"
               onClick={() => onDismissAaaNotReceived?.(aaaNotReceived.map((p) => p.id))}
+              className="flex-shrink-0 text-[11px] underline opacity-80 hover:opacity-100"
+              style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {aaaDeducted.length > 0 && (
+          <div className="alert-banner-info" role="alert">
+            <button
+              type="button"
+              onClick={onOpenAaaPayments}
+              className="flex-1 min-w-0 truncate text-left"
+              style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
+            >
+              <strong className="font-medium">Fuel deducted</strong>
+              {' — '}
+              {aaaDeducted
+                .slice(0, 2)
+                .map((p) => `${p.client} · ${fmt(p.amount)}`)
+                .join(' / ')}
+              {aaaDeducted.length > 2 ? ` +${aaaDeducted.length - 2} more` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismissAaaDeducted?.(aaaDeducted.map((p) => p.id))}
               className="flex-shrink-0 text-[11px] underline opacity-80 hover:opacity-100"
               style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer' }}
             >

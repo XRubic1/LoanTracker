@@ -1,10 +1,8 @@
 import { useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { BrandLogo, BrandWordmark } from '@/components/BrandLogo';
+import { AuthField } from '@/components/AuthField';
 import { ThemeToggle } from '@/components/ThemeToggle';
-
-const inputClass =
-  'w-full bg-surface border border-border text-ink py-2.5 px-3 rounded-lg text-sm outline-none focus:border-accent';
 
 /** Shown after someone opens a password-reset email link. */
 export function SetPasswordPage() {
@@ -34,41 +32,35 @@ export function SetPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-page px-4 relative">
-      <div className="absolute top-4 right-4">
+    <div className="min-h-screen w-full flex items-center justify-center px-4 relative">
+      <div className="auth-theme absolute top-4 right-4">
         <ThemeToggle />
       </div>
-      <div className="w-full max-w-sm bg-panel border border-border rounded-xl p-8 shadow-xl">
-        <div className="flex flex-col items-center text-center mb-6">
-          <BrandLogo size="md" className="mb-3" />
-          <BrandWordmark className="text-[1.35rem]" />
+      <div className="auth-box w-full max-w-[380px] px-8 py-9">
+        <div className="mb-7 flex flex-col items-center gap-1.5">
+          <BrandLogo size="md" />
+          <BrandWordmark className="text-[1.5rem]" />
         </div>
-        <p className="text-muted2 text-sm mb-3">Choose a new password</p>
-        <form onSubmit={(e) => void submit(e)} className="space-y-4">
+        <h1 className="mb-4 text-center text-[14px] font-medium text-ink">New password</h1>
+        <form onSubmit={(e) => void submit(e)} className="space-y-3">
           <div>
-            <label htmlFor="new-password" className="block text-xs font-medium text-muted2 mb-1.5">
-              New password
-            </label>
-            <input
+            <AuthField
+              label="New password"
               id="new-password"
               type="password"
               autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className={inputClass}
             />
           </div>
           <div>
-            <label htmlFor="confirm-password" className="block text-xs font-medium text-muted2 mb-1.5">
-              Confirm password
-            </label>
-            <input
+            <AuthField
+              label="Confirm password"
               id="confirm-password"
               type="password"
               autoComplete="new-password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
-              className={inputClass}
             />
           </div>
           {error && (
@@ -79,7 +71,7 @@ export function SetPasswordPage() {
           <button
             type="submit"
             disabled={saving}
-            className="btn-primary w-full py-2.5 rounded-lg font-medium text-sm disabled:opacity-50"
+            className="auth-submit btn-primary w-full py-2.5 font-medium text-sm disabled:opacity-50"
           >
             {saving ? 'Saving…' : 'Save password'}
           </button>

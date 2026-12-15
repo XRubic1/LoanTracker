@@ -7,12 +7,11 @@ interface V2HeaderProps {
   title: string;
   subtitle?: string;
   loading: boolean;
-  onSignOut?: () => void;
   notifications?: React.ReactNode;
 }
 
 /** Glossy elevated header for the new look. */
-export function V2Header({ title, subtitle, loading, onSignOut, notifications }: V2HeaderProps) {
+export function V2Header({ title, subtitle, loading, notifications }: V2HeaderProps) {
   return (
     <header className="v2-header">
       <TopProgress active={loading} />
@@ -38,11 +37,6 @@ export function V2Header({ title, subtitle, loading, onSignOut, notifications }:
           Classic look
         </button>
         <ThemeToggle />
-        {onSignOut && (
-          <button type="button" className="v2-pill-btn" onClick={onSignOut}>
-            Sign out
-          </button>
-        )}
       </div>
     </header>
   );

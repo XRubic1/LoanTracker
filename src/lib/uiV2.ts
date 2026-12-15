@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 
 /** Opt-in "new look" (dashboard v2). Off by default; the classic UI stays untouched. */
 export const UI_V2_STORAGE_KEY = 'loan-tracker-ui-v2';
@@ -30,7 +30,11 @@ function subscribe(cb: () => void): () => void {
   return () => listeners.delete(cb);
 }
 
+/** For screens that only exist in the classic look (the AAA Fuel portal), whatever this browser has saved. */
+export const ClassicOnly = createContext(false);
+
 export function useUiV2(): [boolean, (next: boolean) => void] {
+  const classicOnly = useContext(ClassicOnly);
   const on = useSyncExternalStore(subscribe, () => current, () => false);
-  return [on, setUiV2];
+  return [on && !classicOnly, setUiV2];
 }

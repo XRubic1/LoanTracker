@@ -261,7 +261,7 @@ export function ReserveDetailModal({
       {/* Deduction popup: note + close this deduction only */}
       {isDeductionPopupOpen && selectedDeductionIndex !== null && (
         <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center"
+          className="popup fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center"
           onClick={closeDeductionPopup}
           role="dialog"
           aria-modal="true"

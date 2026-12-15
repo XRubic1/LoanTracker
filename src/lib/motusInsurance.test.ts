@@ -6,6 +6,8 @@ import {
   classifyMotusReport,
   formatMotusDate,
   isRetryableMotusFailure,
+  dotFromRows,
+  dotSourcesForDocket,
   latestCancellationIso,
   parseMotusQuery,
   type MotusInsuranceReport,
@@ -163,7 +165,29 @@ describe('buildMotusReport', () => {
   });
 });
 
+describe('DOT number for a docket', () => {
+  it('asks all three FMCSA lists, padding the docket only for the older census', () => {
+    const urls = dotSourcesForDocket('MC', '012892').map((s) => decodeURIComponent(s.url));
+    expect(urls).toHaveLength(3);
+    expect(urls[0]).toContain("docket_number='MC12892'");
+    expect(urls[1]).toContain("docket_number='MC12892'");
+    expect(urls[2]).toContain("docket_number='MC012892'");
+    expect(decodeURIComponent(dotSourcesForDocket('MC', '1411443')[2].url)).toContain("'MC1411443'");
+  });
+  it('reads the DOT without leading zeros, or null when none is listed', () => {
+    expect(dotFromRows([{ dot_number: '02223295' }], 'dot_number')).toBe('2223295');
+    expect(dotFromRows([], 'usdot_number')).toBeNull();
+    expect(dotFromRows([{ usdot_number: '00000000' }], 'usdot_number')).toBeNull();
+    expect(dotFromRows({ error: true }, 'usdot_number')).toBeNull();
+  });
+});
+
 describe('isRetryableMotusFailure', () => {
+  it('does not retry a missing DOT, and does retry a failure that names one', () => {
+    expect(isRetryableMotusFailure('No DOT number found for this MC.')).toBe(false);
+    expect(isRetryableMotusFailure('No MOTUS account found for DOT 4295020.')).toBe(false);
+    expect(isRetryableMotusFailure('MOTUS lookup failed for DOT 2223295. Try again.')).toBe(true);
+  });
   it('retries a MOTUS failure and leaves a missing account alone', () => {
     expect(isRetryableMotusFailure('MOTUS lookup failed')).toBe(true);
     expect(isRetryableMotusFailure('No MOTUS account found for that number.')).toBe(false);

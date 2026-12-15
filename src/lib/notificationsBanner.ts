@@ -28,7 +28,8 @@ export function hasActiveNotifications(
   clientInsurance: ClientInsurance[],
   clients: Client[] = [],
   motusIssueCount = 0,
-  aaaNotReceivedCount = 0
+  aaaNotReceivedCount = 0,
+  aaaDeductedCount = 0
 ): boolean {
   const visibleLoans = loans.filter((l) => !l.hidden);
   const activeLoans = visibleLoans.filter((l) => l.paidCount < l.totalInstallments);
@@ -38,6 +39,7 @@ export function hasActiveNotifications(
   return (
     motusIssueCount > 0 ||
     aaaNotReceivedCount > 0 ||
+    aaaDeductedCount > 0 ||
     cancellationWithDate.length > 0 ||
     newLoans.length > 0 ||
     newClientsNeedReview.length > 0

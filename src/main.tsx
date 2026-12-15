@@ -3,17 +3,25 @@ import { createRoot } from 'react-dom/client';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import App from './App';
+import { UpdateBar } from '@/components/UpdateBar';
 import { AaaFuelPortal } from '@/pages/AaaFuelPortal';
 import './index.css';
 import './styles/ui-v2.css';
 import { installTableSort } from '@/lib/tableSort';
+import { ClassicOnly } from '@/lib/uiV2';
 
 installTableSort();
 
 /** The AAA Fuel sister company only ever gets its own portal, never the main app. */
 function Root() {
   const { user, isAaaFuel, loading } = useAuth();
-  if (!loading && user && isAaaFuel) return <AaaFuelPortal />;
+  if (!loading && user && isAaaFuel) {
+    return (
+      <ClassicOnly.Provider value>
+        <AaaFuelPortal />
+      </ClassicOnly.Provider>
+    );
+  }
   return <App />;
 }
 
@@ -22,6 +30,7 @@ createRoot(document.getElementById('root')!).render(
     <ThemeProvider>
       <AuthProvider>
         <Root />
+        <UpdateBar />
       </AuthProvider>
     </ThemeProvider>
   </StrictMode>

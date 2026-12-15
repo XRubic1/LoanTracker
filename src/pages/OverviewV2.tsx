@@ -3,7 +3,8 @@
  *   KPI row  →  [ Due this week · AAA dues · Clients to watch ] + [ Insurance · Reserves · Record payment ]
  * Every card uses the same shell (V2Card) and every list is a table with aligned columns.
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
+import { Stat, V2Card } from '@/components/v2/V2Card';
 import { CopyButton } from '@/components/CopyButton';
 import { Badge } from '@/components/Badge';
 import { AaaDuesSection } from '@/components/AaaDuesSection';
@@ -57,34 +58,10 @@ type Props = Pick<
   onOpenClient?: (name: string) => void;
 };
 
-/** The one card shell: title + count on the left, optional action on the right. */
-function V2Card({ title, count, action, children, className = '' }: { title: string; count?: number | string; action?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <section className={`v2-card ${className}`}>
-      <header className="v2-card__head">
-        <h2>{title}</h2>
-        {count !== undefined && <span className="v2-count">{count}</span>}
-        {action && <div className="v2-card__action">{action}</div>}
-      </header>
-      {children}
-    </section>
-  );
-}
-
 /** The sales change for the risk score from the list's short label ("Sales −46%"); null when there is no sales data. */
 function salesInput(short: string | null): { falling: boolean; percent: number | null } | null {
   const m = /Sales\s*[−-]\s*(\d+)%/.exec(short ?? '');
   return m ? { falling: true, percent: -Number(m[1]) } : null;
-}
-
-function Stat({ label, value, sub, tone = 'ink' }: { label: string; value: string; sub: string; tone?: 'ink' | 'amber' | 'orange' | 'red' }) {
-  return (
-    <div className="v2-stat">
-      <div className="v2-stat__label">{label}</div>
-      <div className={`v2-stat__value v2-tone--${tone}`}>{value}</div>
-      <div className="v2-stat__sub">{sub}</div>
-    </div>
-  );
 }
 
 export function OverviewV2({
@@ -230,13 +207,14 @@ export function OverviewV2({
           {/* ── Due this week ── */}
           <V2Card title="Due this week" count={dueLoans.length}>
             <div className="v2-table-wrap">
-              <table className="v2-table">
+              <table className="v2-table v2-table--cards v2-table--due">
                 <thead>
                   <tr>
                     <th>Client</th>
                     <th>Provider</th>
                     <th className="num">Installment</th>
                     <th className="num">Remaining</th>
+                    <th className="num">Left</th>
                     <th>Day</th>
                     <th>Status</th>
                   </tr>
@@ -244,7 +222,7 @@ export function OverviewV2({
                 <tbody>
                   {dueLoans.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="v2-empty">No loans due this week</td>
+                      <td colSpan={7} className="v2-empty">No loans due this week</td>
                     </tr>
                   )}
                   {dueLoans.map((l) => {
@@ -262,18 +240,17 @@ export function OverviewV2({
                         onClick={() => onOpenCloseInstallment(l.id)}
                         onKeyDown={(e) => e.key === 'Enter' && onOpenCloseInstallment(l.id)}
                       >
-                        <td>
+                        <td data-c="client">
                           <div className="v2-strong">{link(l.client)}</div>
                           <div className="v2-sub">
                             {l.ref}
                             <CopyButton text={copyLine} label="Copy loan line" />
                           </div>
                         </td>
-                        <td>
+                        <td data-c="provider">
                           <div>{getLoanProviderDisplay(l)}</div>
-                          {l.factoringFee != null && l.factoringFee > 0 && <div className="v2-sub">Fee {fmt(l.factoringFee)}</div>}
                         </td>
-                        <td className="num">
+                        <td className="num" data-c="inst" data-label="Installment">
                           {partialPaid > 0 ? (
                             <>
                               <div className="v2-strong v2-tone--amber">{fmt(openLeft)} <span className="v2-sub">left</span></div>
@@ -283,18 +260,21 @@ export function OverviewV2({
                           ) : (
                             <>
                               <div className="v2-strong v2-tone--amber">{fmt(openDue)}</div>
-                              {l.factoringFee != null && l.factoringFee > 0 && (
-                                <div className="v2-sub">{fmt(getLoanBasePerInstallment(l))} + {fmt(getLoanFeePerInstallment(l))} fee</div>
-                              )}
                             </>
                           )}
                         </td>
-                        <td className="num">
+                        <td className="num" data-c="rem" data-label="Remaining">
                           <div className="v2-strong">{fmt(getLoanRemaining(l))}</div>
-                          <div className="v2-sub">{l.totalInstallments - l.paidCount} left</div>
+                          {partialPaid <= 0 && l.factoringFee != null && l.factoringFee > 0 && (
+                            <div className="v2-sub v2-sub--end">{fmt(getLoanBasePerInstallment(l))} + {fmt(getLoanFeePerInstallment(l))} fee</div>
+                          )}
+                          {l.factoringFee != null && l.factoringFee > 0 && <div className="v2-sub v2-sub--end">Fee {fmt(l.factoringFee)}</div>}
                         </td>
-                        <td className={l.deductionDay != null ? '' : 'v2-muted'}>{fmtDeductionDay(l.deductionDay)}</td>
-                        <td>
+                        <td className="num" data-c="left" data-label="Installments left">
+                          <div>{l.totalInstallments - l.paidCount}</div>
+                        </td>
+                        <td data-c="day" data-label="Day" className={l.deductionDay != null ? '' : 'v2-muted'}>{fmtDeductionDay(l.deductionDay)}</td>
+                        <td data-c="status">
                           <div className="v2-stack">
                             {pastDue ? <Badge variant="overdue">Past due</Badge> : <Badge variant="due">Due</Badge>}
                             {partialPaid > 0 && <Badge variant="ok">Partial</Badge>}

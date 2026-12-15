@@ -8,7 +8,7 @@ interface BrandLogoProps {
 const sizeStyles = {
   xs: { wrap: 'w-7 h-7 rounded-lg', icon: 'w-5 h-5' },
   sm: { wrap: 'w-8 h-8 rounded-lg', icon: 'w-6 h-6' },
-  md: { wrap: 'w-12 h-12 rounded-xl', icon: 'w-8 h-8' },
+  md: { wrap: 'w-12 h-12 rounded-[14px]', icon: 'w-8 h-8' },
 } as const;
 
 /**
@@ -22,7 +22,7 @@ export function BrandLogo({ size = 'sm', className = '' }: BrandLogoProps) {
     <div
       className={`${wrap} shrink-0 flex items-center justify-center ${
         showPanel
-          ? 'bg-accent/10 border border-accent/25 shadow-sm'
+          ? 'bg-[color-mix(in_srgb,var(--color-accent)_12%,transparent)]'
           : 'bg-accent/8 border border-border'
       } ${className}`}
       aria-hidden

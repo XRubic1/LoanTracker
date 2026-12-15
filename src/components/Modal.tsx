@@ -24,7 +24,7 @@ export function Modal({ open, onClose, title, children, panelClassName, subtitle
   if (!open) return null;
   return onWholePage(
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-3"
+      className="popup fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-3"
       onClick={(e) => e.target === e.currentTarget && onClose()}
       role="dialog"
       aria-modal="true"

@@ -448,7 +448,7 @@ function MotusDotImport({
           });
         } catch (err) {
           const summary = err instanceof Error ? err.message : 'MOTUS lookup failed';
-          if (/no motus account|no operating authority/i.test(summary)) {
+          if (/no motus account|no dot number|no operating authority/i.test(summary)) {
             updateRow(entry.rowKey, {
               state: 'done',
               verdict: 'inactive',

@@ -9,6 +9,11 @@ const report = (policies: MotusInsurancePolicy[], statusActive = true): MotusIns
 });
 
 describe('summarizeBroker', () => {
+  it('keeps the DOT number and the MOTUS account link', () => {
+    const s = summarizeBroker({ ...report([]), dotNumber: '2223295', accountUrl: 'https://motus.dot.gov/customer/2223295/account' });
+    expect(s.dotNumber).toBe('2223295');
+    expect(s.accountUrl).toContain('/customer/2223295/');
+  });
   it('is clean with an active bond and insurance', () => {
     const s = summarizeBroker(report([policy({}), policy({ form: 'BMC-91X', companyName: 'INS CO' })]));
     expect(s.flags).toEqual([]);

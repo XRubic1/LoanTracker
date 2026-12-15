@@ -185,6 +185,12 @@ export interface AaaPayment {
   notReceivedAt?: string | null;
   /** When the owning team dismissed the "not received" alert (null = alert still showing). */
   notReceivedAckAt?: string | null;
+  /** User who posted it (empty for older records). */
+  createdBy?: string | null;
+  /** When the team ticked that the funds were sent (null = not sent). */
+  fundsSentAt?: string | null;
+  /** When the team dismissed the "fuel deducted" alert. */
+  deductedAckAt?: string | null;
   /** Weekly AAA payment this deduction was posted against, and the total owed on it (null for older records). */
   dueId?: number | null;
   dueAmount?: number | null;
@@ -206,6 +212,9 @@ export interface AaaPaymentRow {
   not_received_ack_at?: string | null;
   due_id?: number | null;
   due_amount?: number | string | null;
+  created_by?: string | null;
+  funds_sent_at?: string | null;
+  deducted_ack_at?: string | null;
 }
 
 export type PageId =

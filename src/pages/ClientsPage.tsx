@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Section } from '@/components/Section';
+import { Stat } from '@/components/v2/V2Card';
+import { useUiV2 } from '@/lib/uiV2';
 import { TeamScopeFilter } from '@/components/TeamScopeFilter';
 import { useLinkedTeams } from '@/hooks/useLinkedTeams';
 import { matchesTeamScope, type TeamScopeFilterValue } from '@/lib/linkedTeams';
@@ -84,6 +86,7 @@ export function ClientsPage({
   onEditClient,
   onDeleteClient,
 }: ClientsPageProps) {
+  const [v2] = useUiV2();
   const motus = useMotusAutoCheckContext();
   const fatalNames = new Set((motus ? fatalClients(motus.data, clientInsurance) : []).map((f) => nameKey(f.client)));
   useRiskWeights(); // re-score when the points change
@@ -231,6 +234,9 @@ export function ClientsPage({
     }
   };
 
+  // The tiles of the new look count the same team as the list.
+  const teamClients = clients.filter((c) => matchesTeamScope(c.owner_id, teamScope, effectiveOwnerId));
+
   return (
     <>
       <ClientRiskSettings open={riskOpen} onClose={() => setRiskOpen(false)} />
@@ -238,6 +244,15 @@ export function ClientsPage({
         <div className="mb-4 rounded-xl border border-accent/40 bg-accent/5 px-4 py-3 text-[13px] text-ink">
           <strong className="text-accent">{newClientsNeedingReview.length}</strong> new client
           {newClientsNeedingReview.length !== 1 ? 's' : ''} need verification review.
+        </div>
+      )}
+
+      {v2 && (
+        <div className="v2-stats mb-4">
+          <Stat label="Clients" value={String(teamClients.length)} sub="on your list" />
+          <Stat label="Need review" value={String(teamClients.filter(isNewClientNeedsReview).length)} sub="new clients to verify" tone={teamClients.some(isNewClientNeedsReview) ? 'amber' : 'ink'} />
+          <Stat label="In verification" value={String(teamClients.filter(isNewClientInVerificationPeriod).length)} sub="new client period" />
+          <Stat label="Always verified" value={String(teamClients.filter(isClientVerificationAlways).length)} sub="checked every time" />
         </div>
       )}
 

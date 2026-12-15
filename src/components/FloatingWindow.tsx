@@ -91,7 +91,7 @@ export function FloatingWindow({
 
   return (
     // No margin, whatever spacing the surrounding page gives its children: it would shift the window.
-    <div className="fixed inset-0 z-[100] !m-0" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div className="popup fixed inset-0 z-[100] !m-0" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div
         className="panel-surface absolute flex flex-col !border-accent shadow-2xl"
         style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}

@@ -12,6 +12,7 @@ import { ClientReservesPage } from '@/pages/ClientReservesPage';
 import { DailySummaryPage } from '@/pages/DailySummaryPage';
 import { ClosedPage } from '@/pages/ClosedPage';
 import { AaaPaymentsPage } from '@/pages/AaaPaymentsPage';
+import { newFuelDeductions, useLocalDismissed } from '@/lib/aaaAlerts';
 import { ClientInsurancePage } from '@/pages/ClientInsurancePage';
 import { MotusInsurancePage } from '@/pages/MotusInsurancePage';
 import { UploadPage } from '@/pages/UploadPage';
@@ -33,6 +34,7 @@ import { useUiV2 } from '@/lib/uiV2';
 import { SuperAdminDashboard } from '@/pages/SuperAdminDashboard';
 import { CompanySuspendedBanner } from '@/components/CompanySuspendedBanner';
 import { TeamAdminWelcome } from '@/components/TeamAdminWelcome';
+import { NewVersionPopup } from '@/components/NewVersionPopup';
 import { EmptyWorkspace } from '@/components/EmptyWorkspace';
 import { UsersPage } from '@/pages/UsersPage';
 import { AddClientModal } from '@/components/modals/AddClientModal';
@@ -165,6 +167,8 @@ export default function App() {
     postAaaDeduction,
     removeAaaDue,
     dismissAaaNotReceived,
+    dismissAaaDeducted,
+    setAaaPaymentFundsSent,
     addAaaPayment,
     updateAaaPaymentById,
     removeAaaPayment,
@@ -183,6 +187,16 @@ export default function App() {
   const motusAuto = useMotusAutoCheck(effectiveOwnerId ?? null);
   const [motusTab, setMotusTab] = useState<MotusTab>('check');
   const motusIssueCount = countMotusIssues(motusAuto.data, clientInsurance);
+  // The super admin is told about every team's deductions; a team only about its own.
+  const [adminDismissed, dismissLocally] = useLocalDismissed();
+  const fuelDeductions = newFuelDeductions(aaaPayments, user?.id, showAdminNav ? null : effectiveOwnerId).filter(
+    (p) => !adminDismissed.has(p.id)
+  );
+  const dismissFuelDeductions = (ids: number[]) => {
+    const own = aaaPayments.filter((p) => ids.includes(p.id) && p.owner_id === effectiveOwnerId).map((p) => p.id);
+    if (own.length > 0) void dismissAaaDeducted(own);
+    dismissLocally(ids.filter((id) => !own.includes(id)));
+  };
 
   /** Every client a loan or reserve may be created for (the Clients list and the insurance roster). */
   const pickableClients = useMemo(() => uniqueClientNames(clients.map((c) => c.name), clientInsurance.map((c) => c.client)), [clients, clientInsurance]);
@@ -527,7 +541,7 @@ export default function App() {
   // Wait for auth to be resolved before showing login or dashboard (avoids 401s and stuck state)
   if (authLoading) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
+      <div className="min-h-screen w-full flex items-center justify-center text-muted2">
         <div className="text-center">
           <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
@@ -547,7 +561,7 @@ export default function App() {
   // Don't render dashboard until we have effectiveOwnerId (set after claimInvite / resolveEffectiveOwner)
   if (effectiveOwnerId == null) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-page text-muted2">
+      <div className="min-h-screen w-full flex items-center justify-center text-muted2">
         <div className="text-center">
           <Spinner size={56} className="mb-3" />
           <p className="text-sm">Loading…</p>
@@ -572,9 +586,17 @@ export default function App() {
             title={pageLabel(page) ?? (page === 'admin' ? 'Super Admin' : 'OpsDesk')}
             subtitle={getWeekRange()}
             loading={loading && !configMissing}
-            onSignOut={signOut}
             notifications={
-              !notificationsHidden && !(page === 'admin' && showAdminNav) ? (
+              !notificationsHidden && page === 'admin' && showAdminNav ? (
+                <AppNotifications
+                  compact
+                  loans={[]}
+                  clientInsurance={[]}
+                  aaaDeducted={fuelDeductions}
+                  onOpenAaaPayments={() => setPage('aaaPayments')}
+                  onDismissAaaDeducted={dismissFuelDeductions}
+                />
+              ) : !notificationsHidden ? (
                 <AppNotifications
                   compact
                   loans={loans}
@@ -585,6 +607,8 @@ export default function App() {
                   aaaNotReceived={aaaPayments.filter((p) => p.notReceivedAt && !p.notReceivedAckAt)}
                   onOpenAaaPayments={() => setPage('aaaPayments')}
                   onDismissAaaNotReceived={(ids) => void dismissAaaNotReceived(ids)}
+                  aaaDeducted={fuelDeductions}
+                  onDismissAaaDeducted={dismissFuelDeductions}
                   onOpenMotusAutoCheck={() => {
                     setMotusTab('auto');
                     setPage('motus');
@@ -606,7 +630,7 @@ export default function App() {
         showAdmin={showAdminNav}
         memberAllowedPages={memberAllowedPages}
         badges={{
-          aaaPayments: aaaPayments.filter((p) => p.notReceivedAt && !p.notReceivedAckAt).length,
+          aaaPayments: aaaPayments.filter((p) => p.notReceivedAt && !p.notReceivedAckAt).length + fuelDeductions.length,
           motus: motusAuto.data.suggestions.length,
         }}
         adminTab={adminTab}
@@ -621,6 +645,15 @@ export default function App() {
       {/* Right-hand column: notifications banner stacked above the scrollable page content.
           Super Admin fills the viewport — skip banners so they don't push the layout down. */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {!uiV2 && !notificationsHidden && page === 'admin' && showAdminNav && (
+          <AppNotifications
+            loans={[]}
+            clientInsurance={[]}
+            aaaDeducted={fuelDeductions}
+            onOpenAaaPayments={() => setPage('aaaPayments')}
+            onDismissAaaDeducted={dismissFuelDeductions}
+          />
+        )}
         {!uiV2 && !notificationsHidden && !(page === 'admin' && showAdminNav) && (
           <AppNotifications
             loans={loans}
@@ -631,6 +664,8 @@ export default function App() {
             aaaNotReceived={aaaPayments.filter((p) => p.notReceivedAt && !p.notReceivedAckAt)}
             onOpenAaaPayments={() => setPage('aaaPayments')}
             onDismissAaaNotReceived={(ids) => void dismissAaaNotReceived(ids)}
+            aaaDeducted={fuelDeductions}
+            onDismissAaaDeducted={dismissFuelDeductions}
             onOpenMotusAutoCheck={() => {
               setMotusTab('auto');
               setPage('motus');
@@ -673,6 +708,7 @@ export default function App() {
         )}
 
         <CompanySuspendedBanner />
+        {!uiV2 && user && <NewVersionPopup key={user.id} userId={user.id} />}
         {isOwner && userRole === 'team_admin' && (
           <TeamAdminWelcome onGoToUsers={() => setPage('users')} />
         )}
@@ -755,6 +791,7 @@ export default function App() {
             onEditPayment={setEditAaaPaymentId}
             onDeletePayment={isOwner ? removeAaaPayment : undefined}
             onDismissNotReceived={(ids) => void dismissAaaNotReceived(ids)}
+            onSetFundsSent={setAaaPaymentFundsSent}
           />
         )}
         {page === 'motus' && (

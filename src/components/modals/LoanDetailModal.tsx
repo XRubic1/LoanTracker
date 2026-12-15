@@ -500,7 +500,7 @@ export function LoanDetailModal({
       {/* One installment: its payments, a note, and posting a payment */}
       {isInstallmentPopupOpen && selectedInstallmentIndex !== null && onWholePage(
         <div
-          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+          className="popup fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
           onClick={closeInstallmentPopup}
           role="dialog"
           aria-modal="true"
