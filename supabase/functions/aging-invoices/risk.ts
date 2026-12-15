@@ -4,6 +4,8 @@
  */
 import type { Admin } from '../_shared/portalAccess.ts';
 import { forAccounts, inScope, writeAudit } from './sync.ts';
+import { brokerKeyOf } from '../client-analysis/brokerCollect.ts';
+import { AGING_BRACKETS, agingByClient } from '../../../src/lib/agingBrackets.ts';
 import { isStatus, shouldRecord, type BrokerStatus } from '../../../src/lib/brokerStatus.ts';
 import { DEFAULT_CONFIG, PARAM_KEYS, scoreBroker, validateConfig, type AgingInvoice, type BrokerInputs, type BrokerScore, type HistoryInvoice, type RiskConfig } from '../../../src/lib/riskScoring.ts';
 
@@ -254,7 +256,7 @@ async function brokerListAll(ctx: RiskCtx, body: Record<string, unknown>): Promi
   const empty = { ok: true, scope: 'all', clients: 0, lastReadAt: null, clientReads: [], canManage: false, today: ctx.today, total: 0, all: 0, pageSize: 50, calculatedAt: null, version: null, purchaseDateMissing: 0, brokers: [] };
   if (!latest) return { status: 200, body: empty };
   const owner = String(latest.owner_id);
-  const size = Math.min(100, Math.max(10, Math.floor(Number(body.pageSize) || 50)));
+  const size = Math.min(1000, Math.max(10, Math.floor(Number(body.pageSize) || 50)));
   const page = Math.max(0, Math.floor(Number(body.page) || 0));
   const sortCol = SORTS[String(body.sort ?? 'volume')] ?? 'volume';
   const asc = body.dir ? body.dir === 'asc' : sortCol === 'score' || sortCol === 'broker_name';
@@ -459,6 +461,27 @@ async function brokerHistory(ctx: RiskCtx, brokerKey: string): Promise<RiskReply
 }
 
 /** Returns a reply for the risk actions, or null when `action` is not one of them. */
+/**
+ * One broker's open invoices in every client of every team, split into aging brackets per client. Open means a balance left on an
+ * invoice kept in the last year's history, so the young brackets are there too. Not scoped to the caller's team.
+ */
+async function brokerAgingAll(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
+  const name = String(body.brokerName ?? '').trim();
+  const keys = [...new Set([String(body.brokerKey ?? '').trim(), name ? brokerKeyOf(name) : ''].filter(Boolean))];
+  if (!keys.length) return { status: 400, body: { error: 'Missing broker.' } };
+  const rows = await ctx.fetchAll<Record<string, unknown>>((from, to) =>
+    ctx.admin.from('broker_credit_invoices').select('account_id, balance, purchase_date').in('broker_key', keys).gt('balance', 0).not('purchase_date', 'is', null).order('account_id').order('invoice_key').range(from, to)
+  );
+  const ids = [...new Set(rows.map((r) => Number(r.account_id)))];
+  const labels = new Map<number, string>();
+  if (ids.length) {
+    const { data } = await ctx.admin.from('portal_upload_accounts').select('id, label').in('id', ids);
+    for (const a of data ?? []) labels.set(Number(a.id), String(a.label));
+  }
+  const aging = agingByClient(rows.map((r) => ({ client: labels.get(Number(r.account_id)) ?? `Client ${r.account_id}`, balance: Number(r.balance), purchaseDate: String(r.purchase_date) })), ctx.today);
+  return { status: 200, body: { ok: true, brackets: AGING_BRACKETS, ...aging } };
+}
+
 export async function handleRisk(action: string, body: Record<string, unknown>, ctx: RiskCtx): Promise<RiskReply | null> {
   if (action === 'risk_config') return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
   if (action === 'risk_config_save' || action === 'risk_config_reset') {
@@ -482,6 +505,7 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   if (action === 'broker_status_set') return await setStatus(ctx, body);
   if (action === 'broker_list') return await brokerList(ctx, body);
   if (action === 'broker_list_all') return await brokerListAll(ctx, body);
+  if (action === 'broker_aging_all') return await brokerAgingAll(ctx, body);
   if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
   return null;
 }

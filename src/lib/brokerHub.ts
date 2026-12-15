@@ -41,6 +41,8 @@ export interface BrokerHubRecord {
     logos: number;
   };
   risk: {
+    /** The key Broker Risk files the broker under (the refresh asks for it). */
+    brokerKey: string;
     score: number | null;
     classification: string | null;
     status: string;
@@ -114,6 +116,7 @@ export function buildBrokerHub(sources: HubSources): BrokerHubRecord[] {
     const record = get(r.brokerKey, r.brokerName);
     if (!record) continue;
     record.risk = {
+      brokerKey: r.brokerKey,
       score: r.score,
       classification: r.classification?.label ?? null,
       status: r.profile.status,

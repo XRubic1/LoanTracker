@@ -3,8 +3,9 @@
  * (the broker list, the portal's contacts, what was learned from invoices, logos, Broker Risk) and shows them as one
  * record per broker. It changes nothing; the older tabs keep working until they read from here.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { loadAllTeamsBrokers, loadBrokerList as loadTeamBrokers, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { readCache, writeCache } from '@/lib/hubCache';
+import { finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { loadBrokerList } from '@/lib/brokerList';
 import { loadFacts } from '@/lib/brokerKnowledgeDb';
 import { loadLogos } from '@/lib/brokerLogosDb';
@@ -42,7 +43,7 @@ const teamPage = (page: number) => loadTeamBrokers({ page, search: '', classific
  * (by a platform admin or the collections team) the signed-in user's own team figures are shown instead, and the page says so.
  * The first page says how many there are; the rest are asked for a few at a time instead of one after another.
  */
-async function loadAllRisk(): Promise<{ brokers: ScoredBroker[]; scope: 'all' | 'team' }> {
+async function loadAllRisk(onPartial: (brokers: ScoredBroker[], scope: 'all' | 'team') => void): Promise<{ brokers: ScoredBroker[]; scope: 'all' | 'team' }> {
   let riskPage: (page: number) => Promise<ListReply> = allTeamsPage;
   let first = await riskPage(0);
   let scope: 'all' | 'team' = 'all';
@@ -51,6 +52,7 @@ async function loadAllRisk(): Promise<{ brokers: ScoredBroker[]; scope: 'all' | 
     first = await riskPage(0);
     scope = 'team';
   }
+  onPartial(first.brokers, scope);
   const pages = Math.min(RISK_PAGES, Math.ceil(first.total / Math.max(1, first.pageSize)));
   const rest: ScoredBroker[][] = new Array(Math.max(0, pages - 1)).fill([]);
   let next = 1;
@@ -59,6 +61,7 @@ async function loadAllRisk(): Promise<{ brokers: ScoredBroker[]; scope: 'all' | 
       while (next < pages) {
         const page = next++;
         rest[page - 1] = (await riskPage(page)).brokers;
+        onPartial([...first.brokers, ...rest.flat()], scope);
       }
     })
   );
@@ -90,6 +93,136 @@ const FACT_TONE: Record<string, string> = {
   rejected: 'bg-red/15 text-red',
   ignored: 'bg-border text-muted',
 };
+
+/** Open balance per client in aging brackets, like the FactorSoft debtor page: every client of every team that has this broker open. */
+function AgingTable({ name, riskKey, nonce = 0 }: { name: string; riskKey?: string; nonce?: number }) {
+  const [data, setData] = useState<BrokerAging | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    setError(null);
+    setAll(false);
+    loadBrokerAging(name, riskKey)
+      .then((d) => alive && setData(d))
+      .catch((e) => alive && setError(errText(e)));
+    return () => {
+      alive = false;
+    };
+  }, [name, riskKey, nonce]);
+  if (error) return <span className="text-[12px] text-red">Could not read the aging: {error}</span>;
+  if (!data) return <span className="text-[12px] text-muted">Reading the aging…</span>;
+  if (!data.clients.length) return <span className="text-[12px] text-muted">No open invoices.</span>;
+  const shown = all ? data.clients : data.clients.slice(0, 8);
+  const cell = (n: number) => (n > 0 ? <span className="text-ink">{formatMoney(n)}</span> : <span className="text-muted2">$0</span>);
+  return (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full min-w-[520px] text-[12px] tabular-nums">
+        <thead>
+          <tr className="bg-surface text-[10px] uppercase tracking-widest text-label">
+            <th className="px-3 py-1.5 text-left font-medium">Client</th>
+            {data.brackets.map((b) => (
+              <th key={b} className="px-2 py-1.5 text-right font-medium">{b}</th>
+            ))}
+            <th className="px-3 py-1.5 text-right font-medium">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((c) => (
+            <tr key={c.client} className="border-t border-border/60">
+              <td className="max-w-[180px] truncate px-3 py-1.5 text-ink" title={c.client}>{c.client}</td>
+              {c.brackets.map((n, i) => (
+                <td key={i} className="px-2 py-1.5 text-right">{cell(n)}</td>
+              ))}
+              <td className="px-3 py-1.5 text-right font-medium text-ink">{formatMoney(c.total)}</td>
+            </tr>
+          ))}
+          {data.clients.length > shown.length && (
+            <tr className="border-t border-border/60">
+              <td colSpan={data.brackets.length + 2} className="px-3 py-1.5 text-right">
+                <button type="button" onClick={() => setAll(true)} className="text-[12px] text-accent hover:underline">Show all {data.clients.length} clients</button>
+              </td>
+            </tr>
+          )}
+        </tbody>
+        <tfoot>
+          <tr className="border-t border-border bg-surface font-semibold">
+            <td className="px-3 py-1.5 text-ink">Total · {data.invoices} invoices</td>
+            {data.totals.map((n, i) => (
+              <td key={i} className="px-2 py-1.5 text-right text-ink">{formatMoney(n)}</td>
+            ))}
+            <td className="px-3 py-1.5 text-right text-ink">{formatMoney(data.total)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * Recalc for one broker: reads its invoices again from the clients that bill it (the clients of the signed-in user's team, or
+ * every client for a platform admin), saves them, recalculates its score, and asks FactorSoft for its record again.
+ * It touches this broker only. A client that cannot be read keeps its last saved figures.
+ */
+function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const running = useRef(false);
+  const key = record.risk?.brokerKey;
+  const run = async () => {
+    if (running.current) return;
+    running.current = true;
+    setNote(null);
+    let token: string | null = null;
+    const problems: string[] = [];
+    try {
+      if (key) {
+        setText('Starting…');
+        const start = await startBrokerRefresh(key);
+        token = start.token;
+        for (let i = 0; i < start.accounts.length; i += 1) {
+          setText(`Reading ${start.accounts[i].label || 'client'} (${i + 1} of ${start.accounts.length})…`);
+          try {
+            const r = await refreshBrokerAccount(key, token, start.accounts[i].id);
+            if (r.result.historyWarning) problems.push(`the payment history of ${start.accounts[i].label || 'a client'}`);
+          } catch (e) {
+            problems.push(`${start.accounts[i].label || 'a client'} (${errText(e)})`);
+          }
+        }
+        setText('Recalculating…');
+        await finishBrokerRefresh(key, token, false);
+        token = null;
+      }
+      const mc = record.factorsoft?.mc;
+      if (mc) {
+        setText('Asking FactorSoft…');
+        try {
+          const answer = await lookupSource(mc, 'trufunding');
+          if (!answer.ok) problems.push(`FactorSoft (${answer.error ?? 'no answer'})`);
+        } catch (e) {
+          problems.push(`FactorSoft (${errText(e)})`);
+        }
+      }
+      setNote(problems.length ? { ok: false, text: `Updated, but could not read ${problems.join('; ')}. Those keep their last saved figures.` } : { ok: true, text: key || mc ? 'Up to date.' : 'Nothing to read for this broker yet.' });
+      onDone();
+    } catch (e) {
+      setNote({ ok: false, text: `Did not finish: ${errText(e)} The last saved figures are still shown.` });
+      if (token && key) await finishBrokerRefresh(key, token, true, errText(e)).catch(() => undefined);
+    } finally {
+      running.current = false;
+      setText(null);
+    }
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" onClick={run} disabled={!!text} className="rounded border border-border px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-surface disabled:opacity-50">
+        {text ?? 'Recalc'}
+      </button>
+      {note && <span className={`text-[11px] ${note.ok ? 'text-green' : 'text-yellow'}`}>{note.text}</span>}
+    </span>
+  );
+}
 
 function Detail({ r, onClose, onRefreshed }: { r: BrokerHubRecord; onClose: () => void; onRefreshed: () => void }) {
   const none = <span className="text-[12px] text-muted">Nothing on file.</span>;
@@ -260,10 +393,24 @@ export function BrokersPage() {
   const [sources, setSources] = useState<HubSources>({});
   const [failed, setFailed] = useState<Partial<Record<HubSource, string>>>({});
   const [loading, setLoading] = useState(true);
+  /** When the copy kept in this browser was saved, shown until the fresh read replaces it. */
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  /** Sources whose fresh read has finished. */
+  const [fresh, setFresh] = useState<HubSource[]>([]);
   const [search, setSearch] = useState('');
   const [onlyRisk, setOnlyRisk] = useState(false);
   const [shown, setShown] = useState(PAGE_SIZE);
   const [open, setOpen] = useState<string | null>(null);
+  /** Bumped after a broker is recalculated, so open aging tables read again. */
+  const [agingNonce, setAgingNonce] = useState(0);
+  /** Brokers whose aging table is dropped down under their row. */
+  const [dropped, setDropped] = useState<Set<string>>(new Set());
+  const toggleDrop = (key: string) =>
+    setDropped((d) => {
+      const next = new Set(d);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const [reload, setReload] = useState(0);
   const [riskScope, setRiskScope] = useState<'all' | 'team'>('all');
   const [fill, setFill] = useState<{ total: number; done: number; saved: number; missing: number; ambiguous: number; failed: number; running: boolean; error: string | null } | null>(null);
@@ -283,14 +430,24 @@ export function BrokersPage() {
       [
         'risk',
         async () => {
-          const found = await loadAllRisk();
-          if (alive) setRiskScope(found.scope);
+          // The list shows as its pages arrive instead of after the last one.
+          const found = await loadAllRisk((brokers, scope) => {
+            if (!alive) return;
+            setRiskScope(scope);
+            setSources((s) => ({ ...s, risk: brokers }));
+          });
           return found.brokers;
         },
       ],
     ];
     void Promise.all(
       steps.map(async ([name, run]) => {
+        // What this browser kept from the last visit shows at once; the fresh read below replaces it.
+        const kept = await readCache<unknown>(`hub:${name}`);
+        if (kept && alive) {
+          setSources((s) => (s[name] === undefined ? { ...s, [name]: kept.value } : s));
+          setSavedAt((t) => Math.min(t ?? kept.savedAt, kept.savedAt));
+        }
         try {
           let value: unknown;
           try {
@@ -302,11 +459,17 @@ export function BrokersPage() {
             value = await run();
           }
           if (alive) setSources((s) => ({ ...s, [name]: value }));
+          void writeCache(`hub:${name}`, value);
+          if (alive) setFresh((f) => [...f, name]);
         } catch (e) {
           if (alive) setFailed((f) => ({ ...f, [name]: errText(e) }));
         }
       })
-    ).finally(() => alive && setLoading(false));
+    ).finally(() => {
+      if (!alive) return;
+      setLoading(false);
+      setSavedAt(null);
+    });
     return () => {
       alive = false;
     };
@@ -399,7 +562,7 @@ export function BrokersPage() {
           <input type="checkbox" checked={onlyRisk} onChange={(e) => setOnlyRisk(e.target.checked)} />
           Only brokers with a risk score
         </label>
-        <span className="text-[12px] text-muted">{loading ? `Reading ${Object.keys(HUB_SOURCE_NAMES).filter((s) => !(s in sources) && !(s in failed)).map((s) => HUB_SOURCE_NAMES[s as HubSource]).join(', ')}…` : `${matched.length.toLocaleString('en-US')} of ${records.length.toLocaleString('en-US')} brokers`}</span>
+        <span className="text-[12px] text-muted">{loading ? `${matched.length.toLocaleString('en-US')} brokers so far${savedAt ? ` · saved copy from ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : ''} · still reading ${Object.keys(HUB_SOURCE_NAMES).filter((s) => !(s in failed) && !fresh.includes(s as HubSource)).map((s) => HUB_SOURCE_NAMES[s as HubSource]).join(', ')}…` : `${matched.length.toLocaleString('en-US')} of ${records.length.toLocaleString('en-US')} brokers`}</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 text-[12px]">
@@ -443,12 +606,30 @@ export function BrokersPage() {
             </thead>
             <tbody>
               {matched.slice(0, shown).map((r) => (
+                <Fragment key={r.key}>
                 <tr
-                  key={r.key}
                   onClick={() => setOpen(r.key === open ? null : r.key)}
                   className={`cursor-pointer border-t ${FAINT} hover:bg-border/30 ${r.key === open ? 'bg-border/40' : ''}`}
                 >
-                  <td className="px-3 py-1 text-ink">{r.name}</td>
+                  <td className="px-3 py-1 text-ink">
+                    <span className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={dropped.has(r.key) ? `Hide aging of ${r.name}` : `Show aging of ${r.name}`}
+                        aria-expanded={dropped.has(r.key)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleDrop(r.key);
+                        }}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-border hover:text-ink"
+                      >
+                        <svg width="10" height="10" viewBox="0 0 10 10" className={`transition-transform ${dropped.has(r.key) ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.6">
+                          <path d="M3 1.5 6.5 5 3 8.5" />
+                        </svg>
+                      </button>
+                      {r.name}
+                    </span>
+                  </td>
                   <td className="px-2 py-1">
                     {r.risk ? (
                       <span className="flex items-center gap-1.5">
@@ -466,6 +647,24 @@ export function BrokersPage() {
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.learned.domains.length || '–'}</td>
                   <td className="px-3 py-1 text-right tabular-nums text-muted">{filledSections(r)}/4</td>
                 </tr>
+                {dropped.has(r.key) && (
+                  <tr className="bg-surface/60">
+                    <td colSpan={8} className="px-3 pb-3 pt-1">
+                      <div className="mb-2 flex items-center justify-between gap-3">
+                        <RecalcButton
+                          record={r}
+                          onDone={() => {
+                            setAgingNonce((n) => n + 1);
+                            setReload((n) => n + 1);
+                          }}
+                        />
+                        <span className="text-[11px] text-muted">Reads only this broker from its clients and FactorSoft. No AI is used.</span>
+                      </div>
+                      <AgingTable name={r.name} nonce={agingNonce} />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
               {!loading && matched.length === 0 && (
                 <tr>
