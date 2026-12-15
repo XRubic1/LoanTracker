@@ -1311,6 +1311,7 @@ function reserveFromRow(row: ReserveRow | null): Reserve | null {
     paidCount: row.paid_count ?? 0,
     deductionDates: Array.isArray(row.deduction_dates) ? row.deduction_dates : [],
     deductionNotes,
+    createdAt: row.created_at,
   };
 }
 

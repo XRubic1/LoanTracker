@@ -140,6 +140,44 @@ async function inParallel<T, R>(items: T[], work: (item: T) => Promise<R>): Prom
   return out;
 }
 
+/**
+ * The reserve lines after one day, with the balance at the end of that day: what tells an old negative from a new one
+ * (src/lib/reserveCoverage.ts). Portal only, no notes and no AI.
+ */
+export async function readReserveLedger(session: PortalSession, since: string) {
+  const end = new Date(Date.parse(todayEt() + 'T00:00:00Z'));
+  const historyStart = new Date(end.getTime() - HISTORY_DAYS * DAY_MS);
+  const ledger = analyzeReserve(parseReserveRows(await getReserveReport(session, usDate(historyStart), usDate(end)))).ledger;
+  if (ledger.length === 0) throw new Error('The portal returned no reserve history.');
+  let seen = '';
+  const after = ledger.findIndex((e) => {
+    seen = e.date || seen;
+    return seen > since;
+  });
+  const lines = after === -1 ? [] : ledger.slice(after);
+  const closing = ledger[ledger.length - 1].balance;
+  let portalReserve: number | null = null;
+  try {
+    portalReserve = (await getAnalysisSnapshot(session)).cashReserves;
+  } catch {
+    portalReserve = null;
+  }
+  return {
+    start: lines.length ? Math.round((lines[0].balance - lines[0].amount) * 100) / 100 : closing,
+    lines: lines.map((e) => ({
+      date: e.date,
+      amount: e.amount,
+      invNo: e.invNo,
+      invoiceKey: e.invoiceKey,
+      broker: e.broker,
+      activity: e.activity,
+      description: e.description,
+    })),
+    closing,
+    portalReserve,
+  };
+}
+
 export async function buildReserveReport(session: PortalSession) {
   const today = todayEt();
   const end = new Date(Date.parse(today + 'T00:00:00Z'));

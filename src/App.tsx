@@ -765,6 +765,7 @@ export default function App() {
         {page === 'reserves' && (
           <ReservesPage
             reserves={reserves}
+            clients={clients}
             markReservePaid={markReservePaid}
             removeReserve={removeReserve}
             onOpenDetail={setReserveDetailId}
@@ -814,8 +815,8 @@ export default function App() {
         {page === 'agingInvoices' && <AgingInvoicesPage />}
         {page === 'brokerRisk' && <BrokerRiskPage />}
         {page === 'brokerCredit' && <BrokerCreditPage />}
-        {page === 'dailySummary' && <DailySummaryPage />}
         {page === 'brokers' && <BrokersPage />}
+        {page === 'dailySummary' && <DailySummaryPage />}
         {page === 'batches' && <BatchesPage />}
         {page === 'clientInsurance' && (
           <ClientInsurancePage

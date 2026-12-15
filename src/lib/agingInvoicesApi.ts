@@ -65,6 +65,10 @@ export async function call<T>(body: Record<string, unknown>): Promise<T> {
 
 export const listAgingInvoices = (query: ListQuery) => call<AgingListResult>({ action: 'list', query });
 /** Just the client list in scope (no invoices, categories or summaries read): for looping over clients to sync. */
+export interface FullSyncStatus { lastFullSyncAt: string | null; lastFullSyncBy: string | null; ranToday: boolean }
+export const loadFullSyncStatus = () => call<FullSyncStatus>({ action: 'full_sync_status' });
+export const markFullSyncDone = () => call<FullSyncStatus>({ action: 'full_sync_mark' });
+
 export const listAgingAccounts = () => call<{ scope: 'all' | 'team'; accounts: { id: number; label: string }[] }>({ action: 'accounts' });
 export const createCategory = (name: string) => call<{ categories: InvoiceCategory[] }>({ action: 'category_create', name });
 export const renameCategory = (categoryId: number, name: string) => call<{ categories: InvoiceCategory[] }>({ action: 'category_rename', categoryId, name });

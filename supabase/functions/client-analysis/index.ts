@@ -10,7 +10,7 @@ import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../
 import { buildAgingReview } from './agingReview.ts';
 import { buildInvoiceDetail } from './invoiceDetail.ts';
 import { collectBrokerHistory } from './brokerCollect.ts';
-import { buildReserveReport } from './reserveReport.ts';
+import { buildReserveReport, readReserveLedger } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
   getBalanceHistory,
@@ -728,6 +728,17 @@ Deno.serve(async (req) => {
     if (action === 'reserve_report') {
       const session = await login(account);
       return json({ ok: true, report: await buildReserveReport(session) });
+    }
+
+    // Reserve lines since a day, to split today's negative into old and new (the due-this-week lists).
+    if (action === 'reserve_ledger') {
+      const since = String(body.since ?? '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) return json({ error: 'Choose a start day.' }, 400);
+      try {
+        return json({ ok: true, ledger: await readReserveLedger(await login(account), since) });
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : 'Could not read the reserve history.' }, 502);
+      }
     }
 
     // Open invoices over 45 days: the notes on each read by the model, with any claim or deduction and its amount.

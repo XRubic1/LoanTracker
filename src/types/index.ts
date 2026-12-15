@@ -69,6 +69,8 @@ export interface Reserve {
   deductionDates: string[];
   /** Per-deduction notes (same length as installments, empty string if none). */
   deductionNotes: string[];
+  /** When the entry was set up; missing on one not saved yet. */
+  createdAt?: string;
 }
 
 /** Supabase row: loans table (snake_case) */
@@ -112,6 +114,7 @@ export interface ReserveRow {
   paid_count: number;
   deduction_dates: string[];
   deduction_notes?: string[];
+  created_at?: string;
 }
 
 /** AAA entity receiving a payment */
@@ -236,10 +239,10 @@ export type PageId =
   | 'agingInvoices'
   | 'brokerRisk'
   | 'brokerCredit'
+  | 'brokers'
   | 'dailySummary'
   | 'batches'
   | 'worksheet'
-  | 'brokers'
   | 'clients'
   | 'userActivity'
   | 'api'

@@ -1,5 +1,6 @@
 import type { GrowthInput } from '@/lib/brokerGrowth';
 import type { BrokerMonthRow } from '@/lib/brokerRisk';
+import type { ReserveLedger } from '@/lib/reserveCoverage';
 import type { BatchRow } from '@/lib/batchPattern';
 import { getSupabase } from '@/lib/supabase';
 import type { ConcentrationClient } from '@/lib/brokerConcentration';
@@ -332,6 +333,12 @@ export async function reviewOldInvoices(accountId: number): Promise<AgingReview>
 export async function loadOpenInvoices(accountId: number): Promise<OpenInvoice[]> {
   const raw = await call<{ ok: true; invoices: OpenInvoice[] }>({ action: 'open_invoices', accountId });
   return raw.invoices;
+}
+
+/** Reads the portal live: one client's reserve lines after `since` (YYYY-MM-DD). */
+export async function loadReserveLedger(accountId: number, since: string): Promise<ReserveLedger> {
+  const raw = await call<{ ok: true; ledger: ReserveLedger }>({ action: 'reserve_ledger', accountId, since });
+  return raw.ledger;
 }
 
 /** Reads the portal live: the last 90 days of one client's reserve, what took it negative, and what the notes say. */

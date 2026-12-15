@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import { ReserveCoverage } from '@/components/ReserveCoverage';
 import { Section } from '@/components/Section';
 import { Badge } from '@/components/Badge';
 import {
@@ -8,12 +9,15 @@ import {
   isReserveDueNow,
   isReserveDueThisWeek,
 } from '@/lib/utils';
+import type { Client } from '@/types';
 import type { UseDataResult } from '@/hooks/useData';
 
 interface ReservesPageProps
   extends Pick<UseDataResult, 'reserves' | 'markReservePaid' | 'removeReserve'> {
   onOpenDetail: (id: number) => void;
   onAddReserve: () => void;
+  /** Used to find each client's portal login. */
+  clients?: Client[];
 }
 
 export function ReservesPage({
@@ -22,6 +26,7 @@ export function ReservesPage({
   removeReserve: _removeReserve,
   onOpenDetail,
   onAddReserve,
+  clients,
 }: ReservesPageProps) {
   const [hideClosed, setHideClosed] = useState(true); // start with closed reserves hidden
 
@@ -106,8 +111,8 @@ export function ReservesPage({
                     : '—';
                 const freq = r.freqDays ?? 7;
                 return (
+                  <Fragment key={r.id}>
                   <tr
-                    key={r.id}
                     className="cursor-pointer row-hover transition-colors"
                     onClick={() => onOpenDetail(r.id)}
                   >
@@ -138,6 +143,14 @@ export function ReservesPage({
                     <td className="py-1.5 pr-2 border-b border-divider align-middle">{status}</td>
                     <td className="py-1.5 pr-2 border-b border-divider align-middle" />
                   </tr>
+                  {isDueThisWeek2 && !isClosed && (
+                    <tr>
+                      <td colSpan={8} className="pb-1.5 pr-2 border-b border-divider">
+                        <ReserveCoverage reserve={r} reserves={reserves} clients={clients} />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })
             )}
