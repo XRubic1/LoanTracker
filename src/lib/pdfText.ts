@@ -128,6 +128,28 @@ export function joinSplitPlaces(segments: Segment[]): Segment[] {
 export interface PdfPageText {
   lines: string[];
   segments: Segment[];
+  /** Extra clockwise degrees (90, 180, 270) that stand a sideways or upside-down page upright, on top of the page's own rotation. */
+  turn?: number;
+}
+
+/**
+ * How far a page has to be turned clockwise, on top of its own rotation, for its text to read upright: from the
+ * direction most of the text runs. 0 when there is too little text to tell, or no clear majority.
+ */
+export function textTurn(items: { str: string; transform: number[] }[], pageRotate = 0): number {
+  const weight = [0, 0, 0, 0];
+  let total = 0;
+  for (const item of items) {
+    const length = item.str.replace(/\s/g, '').length;
+    if (!length) continue;
+    const angle = (Math.atan2(item.transform[1], item.transform[0]) * 180) / Math.PI;
+    const quarter = ((Math.round((angle - pageRotate) / 90) % 4) + 4) % 4;
+    weight[quarter] += length;
+    total += length;
+  }
+  if (total < 20) return 0;
+  const best = weight.indexOf(Math.max(...weight));
+  return weight[best] / total >= 0.6 ? best * 90 : 0;
 }
 
 /** The text of each page (up to `maxPages`), as lines and as placed runs. */
@@ -139,14 +161,17 @@ export async function pdfPageText(bytes: Uint8Array, maxPages = 40): Promise<Pdf
     const pages: PdfPageText[] = [];
     for (let number = 1; number <= Math.min(doc.numPages, maxPages); number += 1) {
       const page = await doc.getPage(number);
-      const view = page.getViewport({ scale: 1 });
       const items = (await page.getTextContent()).items.filter((i) => 'str' in i) as unknown as TextPiece[];
+      // A sideways page is read as if it stood upright, so its lines and runs make sense.
+      const turn = textTurn(items, page.rotate);
+      const view = page.getViewport({ scale: 1, rotation: (page.rotate + turn) % 360 });
       const placed = items.map((item) => {
         // The same transform that draws the page, so runs line up with the picture of it.
         const t = pdfjs.Util.transform(view.transform, item.transform) as number[];
         return { text: item.str, x: t[4], y: t[5], width: item.width, height: Math.hypot(t[2], t[3]) };
       });
-      pages.push({ lines: itemsToLines(items), segments: placedToSegments(placed, view.width, view.height) });
+      const upright = turn === 0 ? items : items.map((item, i) => ({ ...item, transform: [1, 0, 0, 1, placed[i].x, view.height - placed[i].y] }));
+      pages.push({ lines: itemsToLines(upright), segments: placedToSegments(placed, view.width, view.height), ...(turn ? { turn } : {}) });
     }
     return pages;
   } finally {

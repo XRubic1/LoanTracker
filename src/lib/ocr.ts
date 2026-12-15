@@ -61,6 +61,35 @@ export async function stopOcr(): Promise<void> {
   if (open) await (await open.catch(() => null) as { terminate?: () => Promise<unknown> } | null)?.terminate?.();
 }
 
+/** A page with this many real words is read well enough: no other turn is tried. */
+const ENOUGH_WORDS = 30;
+/** A turned reading has to find at least this many real words to be believed over the page as it stands. */
+const MIN_TURNED_WORDS = 8;
+
+/** Words that look like words: letters, three or more, read with some confidence. Sideways text reads as noise and scores low. */
+export function readableWords(words: OcrWord[]): number {
+  return words.filter((w) => w.confidence >= 60 && /[A-Za-z]{3,}/.test(w.text)).length;
+}
+
+async function readAsIs(page: import('pdfjs-dist').PDFPageProxy, engine: Recogniser): Promise<PdfPageText | null> {
+  const base = page.getViewport({ scale: 1 });
+  const scale = LONG_SIDE / Math.max(base.width, base.height);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(viewport.width));
+  canvas.height = Math.max(1, Math.round(viewport.height));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
+  const { data } = await engine.recognize(canvas, {}, { blocks: true });
+  const words = (data.blocks ?? []).flatMap((b) =>
+    b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.confidence, box: w.bbox, lineBottom: l.bbox.y1 }))))
+  );
+  return wordsToPage(words, scale, base.width, base.height);
+}
+
 /** Read the chosen pages of a PDF by recognition. Pages that cannot be read are left out. */
 export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise<Map<number, PdfPageText>> {
   const out = new Map<number, PdfPageText>();
@@ -74,22 +103,39 @@ export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise
       if (number > doc.numPages) continue;
       try {
         const page = await doc.getPage(number);
-        const base = page.getViewport({ scale: 1 });
-        const scale = LONG_SIDE / Math.max(base.width, base.height);
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) continue;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
-        const { data } = await engine.recognize(canvas, {}, { blocks: true });
-        const words = (data.blocks ?? []).flatMap((b) =>
-          b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.confidence, box: w.bbox, lineBottom: l.bbox.y1 }))))
-        );
-        out.set(number, wordsToPage(words, scale, base.width, base.height));
+        // Read the page as it stands; if that finds little, a sideways or upside-down scan is tried turned, and the best reading wins.
+        let best: { score: number; turn: number; words: OcrWord[]; scale: number; width: number; height: number } | null = null;
+        let upright = 0;
+        for (const turn of [0, 90, 270, 180]) {
+          const rotation = (page.rotate + turn) % 360;
+          const base = page.getViewport({ scale: 1, rotation });
+          const scale = LONG_SIDE / Math.max(base.width, base.height);
+          const viewport = page.getViewport({ scale, rotation });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(viewport.width));
+          canvas.height = Math.max(1, Math.round(viewport.height));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) break;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
+          const { data } = await engine.recognize(canvas, {}, { blocks: true });
+          const words = (data.blocks ?? []).flatMap((b) =>
+            b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.confidence, box: w.bbox, lineBottom: l.bbox.y1 }))))
+          );
+          const score = readableWords(words);
+          if (turn === 0) upright = score;
+          if (!best || score > best.score) best = { score, turn, words, scale, width: base.width, height: base.height };
+          if (score >= ENOUGH_WORDS) break;
+        }
+        if (!best) continue;
+        // Keep the page as it stands unless a turn reads clearly better.
+        if (best.turn !== 0 && !(best.score >= MIN_TURNED_WORDS && best.score >= upright * 2)) {
+          const first = await readAsIs(page, engine);
+          if (first) out.set(number, first);
+          continue;
+        }
+        out.set(number, { ...wordsToPage(best.words, best.scale, best.width, best.height), ...(best.turn ? { turn: best.turn } : {}) });
       } catch {
         // This page stays a picture; the others are still read.
       }

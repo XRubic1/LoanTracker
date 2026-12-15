@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { joinSplitPlaces, placedToSegments } from '@/lib/pdfText';
+import { joinSplitPlaces, placedToSegments, textTurn } from '@/lib/pdfText';
 import { stopsInArea } from '@/lib/stopDetails';
 import type { Segment } from '@/lib/rateConRules';
 
@@ -67,4 +67,14 @@ describe('hasBody', () => {
   it('is true for a page of text', () => {
     expect(hasBody(['Watco Supply Chain Services LLC DBA Watco Logistics 621 W Apple Blossom Ave Lowell, AR 72745 Phone: 479-358-9884'])).toBe(true);
   });
+});
+
+describe('textTurn', () => {
+  const at = (angle: number, str = 'Bill of lading shipper consignee') => ({ str, transform: [Math.round(Math.cos((angle * Math.PI) / 180)), Math.round(Math.sin((angle * Math.PI) / 180)), 0, 0, 0, 0] });
+  it('is 0 for upright text', () => expect(textTurn([at(0), at(0)])).toBe(0));
+  it('turns text running up the page clockwise a quarter', () => expect(textTurn([at(90), at(90)])).toBe(90));
+  it('turns upside-down text half a turn', () => expect(textTurn([at(180)])).toBe(180));
+  it('counts the page own rotation', () => expect(textTurn([at(90)], 90)).toBe(0));
+  it('leaves a page with almost no text alone', () => expect(textTurn([at(90, 'p1')])).toBe(0));
+  it('needs a clear majority', () => expect(textTurn([at(0), at(90)])).toBe(0));
 });

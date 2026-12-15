@@ -17,6 +17,10 @@ import type { Segment } from '@/lib/rateConRules';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerKey } from '@/lib/rateConRules';
 import { loadSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { useAuth } from '@/contexts/AuthContext';
+import { claimIsActive, copyIssuesEmail, issueRows, issuesSubject, type InvoiceReview, type ReviewStatus } from '@/lib/invoiceReviews';
+import { loadClaims, loadClientEmail, loadReviews, saveReview, touchClaim, type BatchClaim } from '@/lib/invoiceReviewsDb';
+import { mailtoAddresses } from '@/lib/paperworkClientEmail';
 import { classifyPages, findMarks, MARKS, termsFor, type MarkKind, type PageKind, type Term } from '@/lib/reviewPages';
 
 const inputClass = 'border border-border bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent';
@@ -31,6 +35,8 @@ interface ReviewPage {
   kind: PageKind;
   /** No text could be read from the page (a picture), so its kind is unknown. */
   scan: boolean;
+  /** Extra clockwise degrees that stand the page upright (a sideways BOL), found from its text or by reading the scan. */
+  turn: number;
 }
 
 interface Check {
@@ -45,6 +51,8 @@ interface Loaded {
   /** Whether the rate con's rate and load number agree with what was billed and the system's load. */
   checks: { rate: Check; load: Check; carrier: Check };
   pages: ReviewPage[];
+  /** Which kinds of marked words each page has (by page key), so a key press can go to the next page that has one. */
+  markPages: Map<string, Set<MarkKind>>;
   docs: Map<string, PDFDocumentProxy>;
   terms: Term[];
   /** What the reader found, for the strip above the pages. */
@@ -98,6 +106,13 @@ function analyze(base: Loaded['base'], docs: Map<string, PDFDocumentProxy>, acco
     // The pages are still shown, only without what the reader would have marked.
   }
   const terms = termsFor({ rateCon: reading?.rateCon ?? null, billedAmount: invoice.amount, invoiceNo: invoice.invoice_no, portalLoad: po });
+  const markPages = new Map<string, Set<MarkKind>>();
+  pages.forEach((p, i) => {
+    if (kinds[i] === 'invoice') return;
+    const set = new Set<MarkKind>();
+    for (const line of p.lines) for (const m of findMarks(line, terms)) set.add(m.kind);
+    if (set.size) markPages.set(pageKey(p), set);
+  });
   const rc = reading?.rateCon;
   const found: Loaded['found'] = [{ kind: 'billed', text: `billed ${money(invoice.amount)}` }];
   if (rc?.amount) found.push({ kind: 'amount', text: `rate con ${money(rc.amount)}` });
@@ -141,7 +156,7 @@ function analyze(base: Loaded['base'], docs: Map<string, PDFDocumentProxy>, acco
         : textless === read.length
           ? 'These documents are scans and no text could be read from them, so nothing can be marked.'
           : null;
-  return { pages: pages.map((p, i) => ({ key: pageKey(p), file: p.file, page: p.page, kind: kinds[i], scan: !p.lines.some((l) => l.trim() !== '') })), docs, terms, found, note, segments, scanning, base, checks: { rate, load, carrier } };
+  return { pages: pages.map((p, i) => ({ key: pageKey(p), file: p.file, page: p.page, kind: kinds[i], scan: !p.lines.some((l) => l.trim() !== ''), turn: (p as { turn?: number }).turn ?? 0 })), markPages, docs, terms, found, note, segments, scanning, base, checks: { rate, load, carrier } };
 }
 
 /** Download one invoice's documents and work out what to mark. Scanned pages are read afterwards, see readScans. */
@@ -209,10 +224,13 @@ function turnBox(x: number, y: number, w: number, h: number, turn: number): [num
   return [x, y, w, h];
 }
 
-function PageView({ doc, number, width, rotation, terms, shown, segments, pageId, moves }: { doc: PDFDocumentProxy; number: number; width: number; rotation: number; terms: Term[]; shown: Set<MarkKind>; segments?: Segment[]; pageId: string; moves?: [string, () => void][] }) {
+function PageView({ doc, number, width, rotation: paneRotation, auto, terms, shown, segments, pageId, moves }: { doc: PDFDocumentProxy; number: number; width: number; rotation: number; auto: number; terms: Term[]; shown: Set<MarkKind>; segments?: Segment[]; pageId: string; moves?: [string, () => void][] }) {
   const holder = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [near, setNear] = useState(false);
+  // This one page turned by hand (on top of the pane's turn and the automatic one).
+  const [extra, setExtra] = useState(0);
+  const rotation = (paneRotation + extra) % 360;
   const [height, setHeight] = useState(Math.round(width * 1.294));
   const [boxes, setBoxes] = useState<Box[]>([]);
 
@@ -232,7 +250,7 @@ function PageView({ doc, number, width, rotation, terms, shown, segments, pageId
       try {
         const pdfjs = await import('pdfjs-dist');
         const page = await doc.getPage(number);
-        const turn = (((page.rotate + rotation) % 360) + 360) % 360;
+        const turn = (((page.rotate + auto + rotation) % 360) + 360) % 360;
         const base = page.getViewport({ scale: 1, rotation: turn });
         const viewport = page.getViewport({ scale: width / base.width, rotation: turn });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -287,24 +305,25 @@ function PageView({ doc, number, width, rotation, terms, shown, segments, pageId
       alive = false;
       task?.cancel();
     };
-  }, [near, doc, number, width, rotation, terms, segments]);
+  }, [near, doc, number, width, rotation, auto, terms, segments]);
 
   return (
     <div ref={holder} data-page={pageId} className="group relative mx-auto mb-2 bg-white shadow" style={{ width, height }}>
-      {moves && (
-        <div className="absolute right-1 top-1 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="absolute right-1 top-1 z-10 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        <button type="button" onClick={() => setExtra((e) => (e + 90) % 360)} className="rounded bg-black/70 px-2 py-0.5 text-[10px] text-white" title="Turn this page only">↻ Turn</button>
+        {moves && (<>
           {moves.map(([label, run]) => (
             <button key={label} type="button" onClick={run} className="rounded bg-black/70 px-2 py-0.5 text-[10px] text-white">
               {label}
             </button>
           ))}
-        </div>
-      )}
+        </>)}
+      </div>
       <canvas ref={canvas} style={{ width, height }} className="block" />
       {boxes
         .filter((b) => shown.has(b.kind))
         .map((b, i) => (
-          <div key={i} className="pointer-events-none absolute rounded-sm" style={{ left: b.left, top: b.top, width: b.width, height: b.height, background: MARKS[b.kind].color, mixBlendMode: 'multiply', outline: `1px solid ${MARKS[b.kind].color}` }} title={MARKS[b.kind].label} />
+          <div key={i} data-mark={b.kind} className="pointer-events-none absolute rounded-sm" style={{ left: b.left, top: b.top, width: b.width, height: b.height, background: MARKS[b.kind].color, mixBlendMode: 'multiply', borderBottom: `2px solid ${MARKS[b.kind].color.replace(/[\d.]+\)$/, '0.75)')}` }} title={MARKS[b.kind].label} />
         ))}
     </div>
   );
@@ -315,9 +334,9 @@ const FILTERS: [Filter, string][] = [['rc', 'Rate con'], ['rest', 'BOL & unsure'
 const inFilter = (kind: PageKind, f: Filter) => (f === 'all' ? true : f === 'rest' ? kind === 'bol' || kind === 'other' : kind === f);
 
 /** One side of the split: what it shows, zoom and turn, and the pages. */
-function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number } }) {
+function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number; kinds?: MarkKind[] } }) {
   const [filter, setFilter] = useState<Filter>(start);
-  const [target, setTarget] = useState<{ key: string; n: number } | null>(null);
+  const [target, setTarget] = useState<{ key: string; n: number; kinds?: MarkKind[] } | null>(null);
   const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
   const [space, setSpace] = useState(0);
@@ -369,7 +388,23 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
     const node = box.current;
     if (!target || !node || space === 0) return;
     const el = [...node.children].find((c) => (c as HTMLElement).dataset.page === target.key) as HTMLElement | undefined;
-    if (el) node.scrollTo({ top: el.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - 8, behavior: 'smooth' });
+    if (!el) return;
+    const offset = (e: HTMLElement) => e.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop;
+    node.scrollTo({ top: offset(el) - 8, behavior: 'smooth' });
+    const kinds = target.kinds;
+    if (!kinds) return;
+    // The marks are drawn once the page is: wait for the first one of this kind, centre it and flash it.
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      const mark = el.querySelector(kinds.map((k) => `[data-mark="${k}"]`).join(',')) as HTMLElement | null;
+      if (mark) {
+        window.clearInterval(timer);
+        node.scrollTo({ top: Math.max(0, offset(mark) - node.clientHeight / 3), behavior: 'smooth' });
+        mark.animate([{ outline: '3px solid rgba(250,204,21,0.9)' }, { outline: '3px solid rgba(250,204,21,0)' }], { duration: 1400 });
+      } else if (tries > 25) window.clearInterval(timer);
+    }, 120);
+    return () => window.clearInterval(timer);
   }, [target, filter, space]);
   const width = Math.max(100, Math.round(((space - 16) * zoom) / 100));
   const tool = 'flex h-6 w-6 items-center justify-center rounded text-sm text-muted hover:bg-accent/10 hover:text-ink';
@@ -400,7 +435,7 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
             const moves: [string, () => void][] | undefined =
               p.kind === 'invoice' ? undefined : p.kind === 'rc' ? [['This is a BOL', () => onMove(p.key, 'bol')]] : p.kind === 'bol' ? [['This is the Rate con', () => onMove(p.key, 'rc')]] : [['This is a BOL', () => onMove(p.key, 'bol')], ['This is the Rate con', () => onMove(p.key, 'rc')]];
             return doc ? (
-              <PageView key={p.key} doc={doc} number={p.page} width={width} rotation={rotation} terms={p.kind === 'invoice' ? NO_TERMS : terms} shown={shown} segments={segments.get(p.key)} pageId={p.key} moves={moves} />
+              <PageView key={p.key} doc={doc} number={p.page} width={width} rotation={rotation} auto={p.turn} terms={p.kind === 'invoice' ? NO_TERMS : terms} shown={shown} segments={segments.get(p.key)} pageId={p.key} moves={moves} />
             ) : null;
           })
         )}
@@ -410,7 +445,7 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
 }
 
 /** One chip per page of the packet (RC 1, BOL 1, ? 3, Scan 4): click to jump to that page, so nothing has to be scrolled to or filtered away. */
-function PageStrip({ pages, onJump, marksOpen, onMarks }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; marksOpen: boolean; onMarks: () => void }) {
+function PageStrip({ pages, onJump, marksOpen, onMarks, notice }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; marksOpen: boolean; onMarks: () => void; notice: string }) {
   const seen: Record<string, number> = {};
   const chips = pages.map((p) => {
     const name = p.kind === 'invoice' ? 'Inv' : p.kind === 'rc' ? 'RC' : p.kind === 'bol' ? 'BOL' : p.scan ? 'Scan' : '?';
@@ -424,11 +459,12 @@ function PageStrip({ pages, onJump, marksOpen, onMarks }: { pages: ReviewPage[];
     <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-0.5" title="Click a page to jump straight to it">
       <span className="text-[10px] font-medium uppercase tracking-widest text-label">Pages</span>
       {chips.map(({ page, name, text }) => (
-        <button key={page.key} type="button" onClick={() => onJump(page)} title={`${page.file} · page ${page.page}`} className={`rounded border px-1.5 py-px text-[11px] font-medium hover:bg-accent/10 ${tone(name)}`}>
-          {text}
+        <button key={page.key} type="button" onClick={() => onJump(page)} title={`${page.file} · page ${page.page}${page.turn ? ' · turned upright automatically' : ''}`} className={`rounded border px-1.5 py-px text-[11px] font-medium hover:bg-accent/10 ${tone(name)}`}>
+          {text}{page.turn ? ' ↻' : ''}
         </button>
       ))}
       {noBol && <span className="ml-1 text-[11px] text-muted">No BOL recognised: check ? and Scan</span>}
+      {notice && <span className="ml-1 text-[11px] text-ink">{notice}</span>}
       <button type="button" onClick={onMarks} className="ml-auto rounded border border-border px-1.5 py-px text-[11px] text-muted hover:text-ink" title="Show or hide the colour key for the marks on the pages">
         Marks {marksOpen ? '▴' : '▾'}
       </button>
@@ -437,7 +473,7 @@ function PageStrip({ pages, onJump, marksOpen, onMarks }: { pages: ReviewPage[];
 }
 
 /** The system's side and the rate con's side of each check: one thin row, always above the pages. */
-function CompareCell({ title, state, system, rateCon, emptySystem = 'none', emptyRc = 'not read', className = '' }: { title: string; state: Check['state']; system: string; rateCon: string; emptySystem?: string; emptyRc?: string; className?: string }) {
+function CompareCell({ title, state, system, rateCon, emptySystem = 'none', emptyRc = 'not read', className = '', hint, onFocus }: { title: string; state: Check['state']; system: string; rateCon: string; emptySystem?: string; emptyRc?: string; className?: string; hint?: string; onFocus?: () => void }) {
   const mark = state === 'ok' ? <span className="text-green">✓</span> : state === 'bad' ? <span className="text-red">✗</span> : <span className="text-muted">?</span>;
   const line = (label: string, v: string, empty: string) => (
     <div className="flex min-w-0 items-baseline gap-2">
@@ -446,17 +482,18 @@ function CompareCell({ title, state, system, rateCon, emptySystem = 'none', empt
     </div>
   );
   return (
-    <div className={`min-w-0 rounded-md border px-2.5 py-1 ${state === 'bad' ? 'border-red/70' : 'border-border'} ${className}`} title={`${title}\nSystem: ${system || emptySystem}\nRate con: ${rateCon || emptyRc}`}>
+    <div onClick={onFocus} className={`min-w-0 rounded-md border px-2.5 py-1 ${onFocus ? 'cursor-pointer hover:border-accent' : ''} ${state === 'bad' ? 'border-red/70' : 'border-border'} ${className}`} title={`${title}\nSystem: ${system || emptySystem}\nRC: ${rateCon || emptyRc}${hint ? `\nPress ${hint} (or click) to jump to it on the pages` : ''}`}>
       <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
         {mark} {title}
+        {hint && <kbd className="ml-auto rounded border border-border px-1 text-[10px] font-normal text-muted">{hint}</kbd>}
       </div>
       {line('System', system, emptySystem)}
-      {line('Rate con', rateCon, emptyRc)}
+      {line('RC', rateCon, emptyRc)}
     </div>
   );
 }
 
-function BrokerDomains({ name, facts, system, onRateCon, checks }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; checks: Loaded['checks'] | undefined }) {
+function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; checks: Loaded['checks'] | undefined; onFocus: (kind: MarkKind) => void }) {
   const key = brokerKey(name);
   const confirmed = facts.filter((f) => f.brokerKey === key && f.kind === 'domain' && f.status === 'confirmed').map((f) => f.value.toLowerCase());
   const portal = (system?.domains ?? []).map((d) => d.toLowerCase());
@@ -465,10 +502,10 @@ function BrokerDomains({ name, facts, system, onRateCon, checks }: { name: strin
   const domainState: Check['state'] = list.length === 0 || rcDomains.length === 0 ? 'unknown' : rcDomains.some((d) => list.includes(d)) ? 'ok' : 'bad';
   return (
     <div className="grid shrink-0 grid-cols-[2fr_1.6fr_1fr_1fr] gap-1.5 border-b border-border bg-surface px-2 py-1.5">
-      <CompareCell title="Domains" state={domainState} system={list.join(', ')} rateCon={rcDomains.join(', ')} emptySystem="none saved" emptyRc="none" />
-      <CompareCell title="Carrier" state={checks?.carrier.state ?? 'unknown'} system={checks?.carrier.system ?? ''} rateCon={checks?.carrier.rateCon ?? ''} />
-      <CompareCell title="Rate" state={checks?.rate.state ?? 'unknown'} system={(checks?.rate.system ?? '').replace('billed ', '')} rateCon={checks?.rate.rateCon ?? ''} />
-      <CompareCell title="Load #" state={checks?.load.state ?? 'unknown'} system={checks?.load.system ?? ''} rateCon={checks?.load.rateCon ?? ''} />
+      <CompareCell title="Domains" hint="4" onFocus={() => onFocus('domain')} state={domainState} system={list.join(', ')} rateCon={rcDomains.join(', ')} emptySystem="none saved" emptyRc="none" />
+      <CompareCell title="Carrier" hint="3" onFocus={() => onFocus('carrier')} state={checks?.carrier.state ?? 'unknown'} system={checks?.carrier.system ?? ''} rateCon={checks?.carrier.rateCon ?? ''} />
+      <CompareCell title="Rate" hint="2" onFocus={() => onFocus('amount')} state={checks?.rate.state ?? 'unknown'} system={(checks?.rate.system ?? '').replace('billed ', '')} rateCon={checks?.rate.rateCon ?? ''} />
+      <CompareCell title="Load #" hint="1" onFocus={() => onFocus('load')} state={checks?.load.state ?? 'unknown'} system={checks?.load.system ?? ''} rateCon={checks?.load.rateCon ?? ''} />
     </div>
   );
 }
@@ -526,13 +563,20 @@ function BrokerInfo({ name, facts, system }: { name: string; facts: BrokerFact[]
   );
 }
 
-function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; invoiceLengths: Record<string, number>; onClose: () => void }) {
+function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; invoiceLengths: Record<string, number>; onClose: () => void }) {
   const [sort, setSort] = useState<{ by: SortBy; desc: boolean }>({ by: 'debtor', desc: false });
   const rows = useMemo(() => sortInvoices(batch.invoices, sort.by, sort.desc), [batch.invoices, sort]);
   const [current, setCurrent] = useState(() => sortInvoices(batch.invoices, 'debtor', false)[0]?.invoice_key);
   const index = Math.max(0, rows.findIndex((r) => r.invoice_key === current));
-  const [reviewed, setReviewed] = useState<Set<number>>(new Set());
-  const [shown, setShown] = useState<Set<MarkKind>>(new Set(Object.keys(MARKS) as MarkKind[]));
+  // What people decided about each invoice (good, or on hold with a note), shared through Supabase.
+  const [reviews, setReviews] = useState<Map<number, InvoiceReview>>(new Map());
+  const [others, setOthers] = useState<BatchClaim | null>(null);
+  const [saveError, setSaveError] = useState('');
+  const [clientEmail, setClientEmail] = useState('');
+  const [emailed, setEmailed] = useState(false);
+  const pending = useRef(new Map<number, number>());
+  const reviewed = useMemo(() => new Set(reviews.keys()), [reviews]);
+  const [shown, setShown] = useState<Set<MarkKind>>(new Set((Object.keys(MARKS) as MarkKind[]).filter((k) => k !== 'broker' && k !== 'invoice')));
   const invoice = rows[index];
 
   // Invoices are prepared ahead: the current one and the next 5 are downloaded, read, scanned and checked in the background.
@@ -657,17 +701,112 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
       if (!next.delete(kind)) next.add(kind);
       return next;
     });
+  // Load what is saved, keep it fresh for other people's changes, and say who is working on this batch.
+  useEffect(() => {
+    let alive = true;
+    const pull = async () => {
+      try {
+        const [saved, claims] = await Promise.all([loadReviews(account.id, [batch.trans_key]), loadClaims(account.id, [batch.trans_key])]);
+        if (!alive) return;
+        setReviews((mine) => {
+          const next = new Map(saved);
+          // An invoice being typed into keeps what is on screen until its save has gone out.
+          for (const key of pending.current.keys()) if (mine.has(key)) next.set(key, mine.get(key)!);
+          return next;
+        });
+        const claim = claims.get(batch.trans_key);
+        setOthers(claim && claim.email && claim.email !== userEmail.toLowerCase() && claimIsActive(claim.at) ? claim : null);
+      } catch (err) {
+        if (alive) setSaveError(err instanceof Error ? err.message : 'Could not load holds and notes');
+      }
+    };
+    const claim = () => void touchClaim(account.id, batch.trans_key).catch(() => {});
+    void pull();
+    claim();
+    const reads = window.setInterval(() => void pull(), 10000);
+    const beats = window.setInterval(claim, 60000);
+    if (account.client_id != null) void loadClientEmail(account.client_id).then((e) => alive && setClientEmail(e)).catch(() => {});
+    return () => {
+      alive = false;
+      window.clearInterval(reads);
+      window.clearInterval(beats);
+    };
+  }, [account.id, account.client_id, batch.trans_key, userEmail]);
+
+  const decide = (invoiceKey: number, status: ReviewStatus, note: string, delay = 0) => {
+    setReviews((m) => new Map(m).set(invoiceKey, { invoiceKey, transKey: batch.trans_key, status, note, by: userEmail.toLowerCase(), at: new Date().toISOString() }));
+    window.clearTimeout(pending.current.get(invoiceKey));
+    const send = () => {
+      pending.current.delete(invoiceKey);
+      setSaveError('');
+      saveReview({ accountId: account.id, transKey: batch.trans_key, invoiceKey, status, note }).catch((err) => setSaveError(err instanceof Error ? err.message : 'Could not save'));
+    };
+    if (delay) pending.current.set(invoiceKey, window.setTimeout(send, delay));
+    else {
+      pending.current.set(invoiceKey, 0);
+      send();
+    }
+  };
+  const mine = reviews.get(invoice.invoice_key);
   const markDone = () => {
-    setReviewed((s) => new Set(s).add(invoice.invoice_key));
+    decide(invoice.invoice_key, 'good', mine?.note ?? '');
     go(index + 1);
+  };
+  const toggleHold = () => decide(invoice.invoice_key, mine?.status === 'hold' ? 'good' : 'hold', mine?.note ?? '');
+  const held = useMemo(() => issueRows(batch.invoices, reviews), [batch.invoices, reviews]);
+  const emailIssues = async () => {
+    try {
+      await copyIssuesEmail(held);
+      setEmailed(true);
+      window.setTimeout(() => setEmailed(false), 4000);
+      window.location.href = `mailto:${mailtoAddresses(clientEmail)}?subject=${encodeURIComponent(issuesSubject(batch.batch_no))}`;
+    } catch {
+      window.alert('Could not copy the email. Allow clipboard access and try again.');
+    }
   };
   // Pages the person moved to the other side, by invoice and page.
   const [moves, setMoves] = useState<Map<string, PageKind>>(new Map());
   const pages = useMemo(() => (loaded ? loaded.pages.map((p) => ({ ...p, kind: moves.get(`${invoice.invoice_key}|${p.key}`) ?? p.kind })) : []), [loaded, moves, invoice.invoice_key]);
   // A chip was clicked: rate con and invoice pages open on the left, everything else on the right.
   const [marksOpen, setMarksOpen] = useState(false);
-  const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number } | null>(null);
+  const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[] } | null>(null);
+  const [notice, setNotice] = useState('');
+  const cycle = useRef<Record<string, number>>({});
   const jumpTo = (page: ReviewPage) => setJump((j) => ({ side: page.kind === 'rc' || page.kind === 'invoice' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1 }));
+  // Number keys go to the next page that has that kind of highlighted word (1 load number, 2 rate, 3 carrier, 4 domain, 5 stops).
+  const focusMark = (kind: MarkKind) => {
+    // The rate is marked as the rate con amount or, when it equals what was billed, as the billed amount: either counts.
+    const kinds: MarkKind[] = kind === 'amount' ? ['amount', 'billed'] : [kind];
+    const hits = loaded ? pages.filter((p) => p.kind !== 'invoice' && kinds.some((k) => loaded.markPages.get(p.key)?.has(k))) : [];
+    if (hits.length === 0) {
+      setNotice(`No ${MARKS[kind].label} found on the pages`);
+      window.setTimeout(() => setNotice(''), 2500);
+      return;
+    }
+    const id = `${invoice.invoice_key}:${kind}`;
+    const next = ((cycle.current[id] ?? -1) + 1) % hits.length;
+    cycle.current[id] = next;
+    const page = hits[next];
+    setShown((s) => new Set([...s, ...kinds]));
+    setNotice(hits.length > 1 ? `${MARKS[kind].label}: ${next + 1} of ${hits.length} pages` : '');
+    setJump((j) => ({ side: page.kind === 'rc' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds }));
+  };
+  const focusRef = useRef(focusMark);
+  focusRef.current = focusMark;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const kind = (Object.keys(MARKS) as MarkKind[]).find((k) => MARKS[k].key === e.key);
+      if (kind) {
+        e.preventDefault();
+        focusRef.current(kind);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const movePage = (key: string, to: PageKind) => setMoves((m) => new Map(m).set(`${invoice.invoice_key}|${key}`, to));
   // Each side starts on its own documents (rate con left, BOL and the rest right), so no page shows on both. This is
   // decided once, when the invoice opens, and never changed afterwards. Only when no rate con could be told from the text
@@ -683,7 +822,7 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
         <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface">
           <div className="flex items-baseline justify-between border-b border-border px-3 py-2">
             <span className="text-[10px] font-medium uppercase tracking-widest text-label">Invoices</span>
-            <span className="text-[11px] tabular-nums text-muted">{reviewed.size} of {batch.invoices.length} reviewed</span>
+            <span className="text-[11px] tabular-nums text-muted">{reviewed.size} of {batch.invoices.length} reviewed{held.length > 0 && <span className="text-red"> · {held.length} on hold</span>}</span>
           </div>
           <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
             <span className="shrink-0 pl-1 text-[10px] uppercase tracking-widest text-label">Sort</span>
@@ -703,7 +842,14 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
           <div className="min-h-0 flex-1 overflow-auto">
             {rows.map((row, i) => (
               <button key={row.invoice_key} type="button" onClick={() => go(i)} className={`flex w-full items-center gap-2 border-b border-l-[3px] border-b-border px-3 py-2 text-left ${i === index ? 'border-l-accent bg-accent/10' : 'border-l-transparent hover:bg-accent/5'}`}>
-                <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] ${reviewed.has(row.invoice_key) ? 'bg-green text-white' : 'border border-border text-transparent'}`}>✓</span>
+                {(() => {
+                  const r = reviews.get(row.invoice_key);
+                  return (
+                    <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] ${r?.status === 'hold' ? 'bg-red text-white' : r ? 'bg-green text-white' : 'border border-border text-transparent'}`} title={r ? `${r.status === 'hold' ? 'On hold' : 'Good'} · ${r.by}` : 'Not reviewed'}>
+                      {r?.status === 'hold' ? '!' : '✓'}
+                    </span>
+                  );
+                })()}
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="text-xs font-semibold tabular-nums text-ink">#{row.invoice_no}</span>
@@ -728,19 +874,47 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
               <span className="text-sm font-semibold tabular-nums text-ink">{money(invoice.amount)}</span>
               <span className="truncate text-xs text-muted">{invoice.customer} · {index + 1}/{batch.invoices.length}</span>
             </div>
+            {held.length > 0 && (
+              <button type="button" className="h-7 rounded-md border border-border px-2.5 text-xs text-ink hover:border-accent" onClick={() => void emailIssues()} title="Copy the issues as a table and open an email to the client to paste it into">
+                {emailed ? 'Copied: paste it in the email' : `Email issues (${held.length})`}
+              </button>
+            )}
+            <button type="button" className={`h-7 rounded-md border px-2.5 text-xs ${mine?.status === 'hold' ? 'border-red bg-red/10 text-red' : 'border-border text-ink hover:border-red'}`} onClick={toggleHold} title="Put this invoice on hold: something is wrong with it">
+              {mine?.status === 'hold' ? 'On hold ✕' : 'Hold'}
+            </button>
             <button type="button" className={nav} disabled={index === 0} onClick={() => go(index - 1)} title="Previous invoice">←</button>
             <button type="button" className={nav} disabled={index === last} onClick={() => go(index + 1)} title="Next invoice">→</button>
             <button type="button" className="h-7 rounded-md bg-accent px-2.5 text-xs font-semibold text-white hover:opacity-90" onClick={markDone}>
               ✓ Reviewed{index < last ? ' & next' : ''}
             </button>
           </div>
-          <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} />
+          {(others || saveError) && (
+            <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] text-yellow">
+              {saveError || `${others!.email} is also working on this batch`}
+            </p>
+          )}
+          {mine?.status === 'hold' && (
+            <div className="flex shrink-0 items-center gap-2 border-b border-border bg-red/5 px-3 py-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-red">Issue</span>
+              <input
+                key={invoice.invoice_key}
+                autoFocus
+                className="min-w-0 flex-1 border border-border bg-surface px-2 py-1 text-xs text-ink outline-none focus:border-accent"
+                placeholder="What is wrong with this invoice? This goes in the email to the client."
+                value={mine.note}
+                onChange={(e) => decide(invoice.invoice_key, 'hold', e.target.value, 700)}
+              />
+              {mine.by && <span className="shrink-0 text-[10px] text-muted">{mine.by}</span>}
+            </div>
+          )}
+          <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} onFocus={focusMark} />
           {loaded && marksOpen && (
             <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-1" title="Click a tag to hide or show its marks on the pages">
               {loaded.found.map((f, i) => (
                 <button key={i} type="button" onClick={() => toggle(f.kind)} title={shown.has(f.kind) ? `Hide ${MARKS[f.kind].label}` : `Show ${MARKS[f.kind].label}`} className={`flex items-center gap-1 rounded-full border border-border px-2 py-px text-[10px] text-ink hover:border-accent ${shown.has(f.kind) ? '' : 'opacity-40'}`}>
                   <span className="h-2 w-2 rounded-full" style={{ background: MARKS[f.kind].color, outline: '1px solid rgba(100,116,139,0.35)' }} />
                   {f.text}
+                  {MARKS[f.kind].key && <kbd className="ml-0.5 text-[9px] text-muted">{MARKS[f.kind].key}</kbd>}
                 </button>
               ))}
             </div>
@@ -761,7 +935,7 @@ function ReviewWindow({ account, batch, rules, facts, system, invoiceLengths, on
             </div>
           ) : (
             <>
-              <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} />
+              <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice={notice} />
               <div className="flex min-h-0 flex-1 divide-x divide-border">
                 <Pane key={`l${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
                 <Pane key={`r${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
@@ -786,6 +960,37 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<{ account: PortalAccount; batch: DayBatch } | null>(null);
   const account = accounts.find((a) => a.id === accountId);
+  const { user } = useAuth();
+  const userEmail = user?.email ?? '';
+  // Who is on each batch and what is on hold, shown in the table and refreshed whenever a review window closes.
+  const [claims, setClaims] = useState<Map<number, BatchClaim>>(new Map());
+  const [holds, setHolds] = useState<Map<number, InvoiceReview>>(new Map());
+  const [emailedBatch, setEmailedBatch] = useState<number | null>(null);
+  const status = useCallback(async (list: DayBatch[], accountKey: number) => {
+    const keys = list.map((b) => b.trans_key);
+    try {
+      const [c, h] = await Promise.all([loadClaims(accountKey, keys), loadReviews(accountKey, keys)]);
+      setClaims(c);
+      setHolds(h);
+    } catch {
+      // The table still works without them.
+    }
+  }, []);
+  useEffect(() => {
+    if (batches && account && !open) void status(batches, account.id);
+  }, [batches, account, open, status]);
+  const emailBatchIssues = async (b: DayBatch) => {
+    if (!account) return;
+    try {
+      await copyIssuesEmail(issueRows(b.invoices, holds));
+      setEmailedBatch(b.trans_key);
+      window.setTimeout(() => setEmailedBatch(null), 4000);
+      const to = account.client_id != null ? await loadClientEmail(account.client_id).catch(() => '') : '';
+      window.location.href = `mailto:${mailtoAddresses(to)}?subject=${encodeURIComponent(issuesSubject(b.batch_no))}`;
+    } catch {
+      window.alert('Could not copy the email. Allow clipboard access and try again.');
+    }
+  };
 
   const load = async () => {
     if (!account) return;
@@ -834,16 +1039,36 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
                   <th className="px-4 py-2">Status</th>
                   <th className="px-4 py-2">Invoices</th>
                   <th className="px-4 py-2">Amount</th>
+                  <th className="px-4 py-2">On hold</th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
               <tbody>
                 {batches.map((b) => (
                   <tr key={b.trans_key} className="border-b border-border last:border-b-0">
-                    <td className="px-4 py-2 font-semibold tabular-nums text-ink">#{b.batch_no}</td>
+                    <td className="px-4 py-2 font-semibold tabular-nums text-ink">
+                      #{b.batch_no}
+                      {claims.get(b.trans_key)?.email && (
+                        <div className={`text-[11px] font-normal ${claimIsActive(claims.get(b.trans_key)!.at) ? 'text-ink' : 'text-muted'}`} title={claimIsActive(claims.get(b.trans_key)!.at) ? 'Working on it now' : 'Last worked on by'}>
+                          {claimIsActive(claims.get(b.trans_key)!.at) ? '● ' : ''}{claims.get(b.trans_key)!.email}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-2 text-muted">{b.status}</td>
                     <td className="px-4 py-2 tabular-nums">{b.invoice_count}</td>
                     <td className="px-4 py-2 tabular-nums">{money(b.check_amount)}</td>
+                    <td className="px-4 py-2">
+                      {(() => {
+                        const n = issueRows(b.invoices, holds).length;
+                        return n > 0 ? (
+                          <button type="button" className="text-xs text-red hover:underline" onClick={() => void emailBatchIssues(b)} title="Copy the issues and open an email to the client">
+                            {emailedBatch === b.trans_key ? 'Copied: paste it in the email' : `${n} on hold · Email issues`}
+                          </button>
+                        ) : (
+                          <span className="text-muted">-</span>
+                        );
+                      })()}
+                    </td>
                     <td className="px-4 py-2 text-right">
                       <button type="button" className={buttonClass} disabled={b.invoices.length === 0 || !account} onClick={() => account && setOpen({ account, batch: b })}>
                         Review
@@ -856,7 +1081,7 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
           )}
         </div>
       )}
-      {open && <ReviewWindow account={open.account} batch={open.batch} rules={rules} facts={facts} system={system} invoiceLengths={invoiceLengths} onClose={() => setOpen(null)} />}
+      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} invoiceLengths={invoiceLengths} onClose={() => setOpen(null)} />}
     </div>
   );
 }

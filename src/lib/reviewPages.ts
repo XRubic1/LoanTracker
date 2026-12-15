@@ -40,15 +40,15 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
 
 export type MarkKind = 'carrier' | 'amount' | 'billed' | 'load' | 'domain' | 'stop' | 'broker' | 'invoice';
 
-export const MARKS: Record<MarkKind, { label: string; color: string }> = {
-  carrier: { label: 'Carrier', color: 'rgba(20,184,166,0.45)' },
-  amount: { label: 'Rate con amount', color: 'rgba(250,204,21,0.6)' },
-  billed: { label: 'Billed amount', color: 'rgba(34,197,94,0.5)' },
-  load: { label: 'Load #', color: 'rgba(59,130,246,0.5)' },
-  domain: { label: 'Email domain', color: 'rgba(236,72,153,0.45)' },
-  stop: { label: 'Pickup / delivery', color: 'rgba(249,115,22,0.5)' },
-  broker: { label: 'Broker', color: 'rgba(168,85,247,0.45)' },
-  invoice: { label: 'Invoice #', color: 'rgba(148,163,184,0.6)' },
+export const MARKS: Record<MarkKind, { label: string; color: string; key?: string }> = {
+  load: { label: 'Load #', color: 'rgba(80,140,220,0.30)', key: '1' },
+  amount: { label: 'Rate con amount', color: 'rgba(214,170,50,0.34)', key: '2' },
+  carrier: { label: 'Carrier', color: 'rgba(60,165,155,0.28)', key: '3' },
+  domain: { label: 'Email domain', color: 'rgba(165,115,170,0.26)', key: '4' },
+  stop: { label: 'Pickup / delivery', color: 'rgba(200,135,80,0.26)', key: '5' },
+  billed: { label: 'Billed amount', color: 'rgba(80,165,110,0.30)', key: '6' },
+  broker: { label: 'Broker', color: 'rgba(135,115,190,0.22)' },
+  invoice: { label: 'Invoice #', color: 'rgba(140,150,165,0.28)' },
 };
 
 export interface Term {
