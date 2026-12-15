@@ -71,8 +71,7 @@ describe('the letter', () => {
     expect(html).toContain('rate differs');
     expect(html).toContain('advances, fees, or issues');
     expect(rvBodyText(loads)).toContain('Inv# 1003');
-    expect(rvSubject([loads[0]])).toBe('Load# L-77');
-    expect(rvSubject([loads[1]])).toBe('Inv# 1003');
-    expect(rvSubject(loads)).toBe('Rate verification - 2 loads');
+    expect(rvSubject([loads[0]])).toBe('Rate Verification');
+    expect(rvSubject(loads)).toBe('Rate Verification');
   });
 });

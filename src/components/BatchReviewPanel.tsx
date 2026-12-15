@@ -167,6 +167,12 @@ function analyze(base: Loaded['base'], docs: Map<string, PDFDocumentProxy>, acco
   return { pages: pages.map((p, i) => ({ key: pageKey(p), file: p.file, page: p.page, kind: kinds[i], scan: !p.lines.some((l) => l.trim() !== ''), turn: (p as { turn?: number }).turn ?? 0 })), markPages, docs, terms, found, note, segments, scanning, base, checks: { rate, load, carrier } };
 }
 
+/**
+ * Pages drawn into a pop-out window cannot use the fonts the PDF reader loads into the main window (they show as boxes), so while
+ * the paperwork is popped out the letters are drawn by the reader itself. That is slower, so it is only done then.
+ */
+let drawLettersItself = false;
+
 /** Download one invoice's documents and work out what to mark. Scanned pages are read afterwards, see readScans. */
 async function loadInvoice(account: PortalAccount, invoice: DayInvoice, rules: RuleBook, invoiceLengths: Record<string, number>): Promise<Loaded> {
   const lookup = invoice.po?.trim()
@@ -187,7 +193,7 @@ async function loadInvoice(account: PortalAccount, invoice: DayInvoice, rules: R
         if (!file.blob || !/\.pdf$/i.test(file.file_name)) continue;
         const bytes = await bytesOf(file.blob);
         const text = await pdfPageText(bytes, 80);
-        docs.set(file.file_name, await pdfjs.getDocument({ data: bytes.slice(), disableFontFace: true }).promise);
+        docs.set(file.file_name, await pdfjs.getDocument({ data: bytes.slice(), disableFontFace: drawLettersItself }).promise);
         text.forEach((p, i) => read.push({ file: file.file_name, page: i + 1, ...p }));
       } catch {
         problems.push(listed.file_name);
@@ -523,26 +529,63 @@ function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { na
   );
 }
 
+/** Where a broker's rate verifications go, read from its FactorSoft record. */
+function rvPlan(record: FactorsoftBroker | undefined, loads: RvLoad[]) {
+  const routing = record ? rvRouting([record.address, ...record.phones, record.notes, record.warning, record.credit?.note ?? '']) : null;
+  /** The address named for rate verification, else the broker's own address(es) listed before the archive one. */
+  const to = !routing || routing.web ? [] : routing.email ? [routing.email] : record ? defaultRvEmails(record.emails) : [];
+  return { routing, to, named: !!routing?.email, groups: routing && to.length ? rvGroups(routing, loads) : [] };
+}
+
+/** The rate verification buttons in the top bar: a draft email per load (or one for all) with the loads in a table. */
+function RateVerification({ record, loads, accountId, signatureHtml, invoiceNo }: { record: FactorsoftBroker | undefined; loads: RvLoad[]; accountId: number; signatureHtml: string; invoiceNo: string }) {
+  const { routing, to, groups } = rvPlan(record, loads);
+  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  useEffect(() => setNote(null), [invoiceNo]);
+  if (!routing || routing.web || !groups.length) return null;
+  const draft = async (group: RvLoad[]) => {
+    // Every load must carry its load number: the ones the batch does not have are looked up in the portal first.
+    const g = await Promise.all(
+      group.map(async (l) => {
+        if (l.load) return l;
+        const found = await searchPortalInvoices({ accountId, invoice: l.invoiceNo }).then(({ invoices }) => invoices.find((i) => i.invoiceNo === l.invoiceNo)?.poId?.trim() ?? '').catch(() => '');
+        return { ...l, load: found };
+      })
+    );
+    const none = g.filter((l) => !l.load).map((l) => l.invoiceNo);
+    if (none.length) {
+      setNote({ text: `No load number for Inv# ${none.join(', ')}`, bad: true });
+      return;
+    }
+    const eml = buildHtmlEmailDraft({ to, subject: rvSubject(g), bodyHtml: rvBodyHtml(g), signatureHtml });
+    saveBlob(new Blob([eml], { type: 'message/rfc822' }), `RV-${(g[0].load || g[0].invoiceNo).replace(/[^A-Za-z0-9._-]+/g, '_')}${g.length > 1 ? `-and-${g.length - 1}-more` : ''}.eml`);
+    setNote({ text: 'Draft saved: open it in Outlook', bad: false });
+  };
+  const mine = groups.find((g) => g.some((l) => l.invoiceNo === invoiceNo)) ?? groups[0];
+  const cls = 'h-7 shrink-0 rounded-md border px-2.5 text-xs';
+  return (
+    <>
+      {note && <span className={`shrink-0 text-[11px] ${note.bad ? 'text-red' : 'text-green'}`}>{note.text}</span>}
+      <button type="button" onClick={() => void draft(mine)} className={`${cls} border-border text-ink hover:border-accent`} title={`Draft the rate verification email to ${to.join(', ')} with ${mine.length === 1 ? 'this load' : `${mine.length} loads`} listed. Open it in Outlook, check it and press Send.`}>
+        ✉ Verify rate{mine.length > 1 ? `s (${mine.length})` : ''}
+      </button>
+      {groups.length > 1 && (
+        <button type="button" onClick={() => groups.forEach((g, i) => window.setTimeout(() => void draft(g), i * 400))} className={`${cls} border-accent font-semibold text-accent`} title="One draft per load of this broker">
+          Verify all {groups.length}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** The broker's domains in the system next to the one the rate con shows, then everything FactorSoft holds for it, and how it wants rate verifications. */
-function BrokerInfo({ name, facts, system, onRateCon, record, loads, signatureHtml }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; record: FactorsoftBroker | undefined; loads: RvLoad[]; signatureHtml: string }) {
+function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; record: FactorsoftBroker | undefined; loads: RvLoad[] }) {
   const key = brokerKey(name);
   const confirmed = facts.filter((f) => f.brokerKey === key && f.kind === 'domain' && f.status === 'confirmed').map((f) => f.value.toLowerCase());
   const inSystem = [...new Set([...confirmed, ...(system?.domains ?? []).map((d) => d.toLowerCase())])];
   const rc = [...new Set(onRateCon.map((d) => d.toLowerCase()))];
   const group = 'mb-0.5 text-[10px] font-medium uppercase tracking-widest text-label';
-  const routing = record ? rvRouting([record.address, ...record.phones, record.notes, record.warning, record.credit?.note ?? '']) : null;
-  const [drafting, setDrafting] = useState<string | null>(null);
-  const sig = signatureHtml;
-  /** The address named for rate verification, else the broker's own address(es) listed before the archive one. */
-  const to = routing?.web ? [] : routing?.email ? [routing.email] : record ? defaultRvEmails(record.emails) : [];
-  const named = !!routing?.email;
-  const groups = routing && to.length ? rvGroups(routing, loads) : [];
-  const draft = (g: RvLoad[]) => {
-    if (!to.length) return;
-    const eml = buildHtmlEmailDraft({ to, subject: rvSubject(g), bodyHtml: rvBodyHtml(g), signatureHtml: sig });
-    saveBlob(new Blob([eml], { type: 'message/rfc822' }), `RV-${(g[0].load || g[0].invoiceNo).replace(/[^A-Za-z0-9._-]+/g, '_')}${g.length > 1 ? `-and-${g.length - 1}-more` : ''}.eml`);
-    setDrafting(rvSubject(g));
-  };
+  const { routing, to, named } = rvPlan(record, loads);
   const line = (label: string, value: React.ReactNode) => (
     <div className="flex gap-2">
       <span className="w-14 shrink-0 text-muted">{label}</span>
@@ -627,23 +670,7 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads, signatureHt
                 {named ? '' : <span className="text-muted"> · the broker's email on file (none named for rate verification)</span>}
                 {routing.onePerLoad ? ' · one load per email' : ''}
               </div>
-              {groups.length === 0 ? (
-                <div className="text-muted">No loads of this broker in the batch.</div>
-              ) : (
-                <div className="flex flex-wrap gap-1">
-                  {groups.map((g) => (
-                    <button key={g[0].invoiceNo} type="button" onClick={() => draft(g)} className="rounded border border-border px-2 py-0.5 text-ink hover:border-accent" title="Downloads a draft with the loads listed; open it in Outlook, check it and press Send">
-                      {g.length === 1 ? `Draft · ${g[0].load || 'Inv# ' + g[0].invoiceNo}` : `Draft · ${g.length} loads`}
-                    </button>
-                  ))}
-                  {groups.length > 1 && (
-                    <button type="button" onClick={() => groups.forEach((g, i) => window.setTimeout(() => draft(g), i * 400))} className="rounded border border-accent px-2 py-0.5 font-semibold text-accent">
-                      Draft all {groups.length}
-                    </button>
-                  )}
-                </div>
-              )}
-              {drafting && <div className="text-green">Draft saved. Open it in Outlook, check it and press Send.</div>}
+              <div className="text-muted">Use Verify rate in the top bar.</div>
             </div>
           ) : (
             <div className="text-muted">No rate verification address on file.</div>
@@ -727,9 +754,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     if (store.current.has(key)) return Promise.resolve();
     store.current.set(key, { state: 'loading' });
     refresh();
+    const mode = drawLettersItself;
     return loadInvoice(latest.current.account, inv, latest.current.rules, latest.current.invoiceLengths)
       .then((result) => {
-        if (closed.current || !wanted.current.has(key)) {
+        if (closed.current || mode !== drawLettersItself || !wanted.current.has(key)) {
           letGo(result);
           store.current.delete(key);
           return;
@@ -753,14 +781,23 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     const map = store.current;
     return () => {
       closed.current = true;
+      drawLettersItself = false;
       void stopOcr();
       for (const slot of map.values()) if (slot.state === 'ready') letGo(slot.loaded);
       map.clear();
     };
   }, []);
 
+  const popped = !!pop.container;
   useEffect(() => {
     currentKey.current = invoice.invoice_key;
+    if (drawLettersItself !== popped) {
+      // The documents are opened again the other way: with the pop-out they are drawn without fonts, without it with them.
+      drawLettersItself = popped;
+      for (const slot of store.current.values()) if (slot.state === 'ready') letGo(slot.loaded);
+      store.current.clear();
+      ocrQueue.current = [];
+    }
     const keep = new Set(rows.slice(Math.max(0, index - 2), index + AHEAD + 1).map((r) => r.invoice_key));
     wanted.current = keep;
     for (const [key, slot] of store.current) {
@@ -784,7 +821,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     };
     // ensure and pump read the latest values from refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoice.invoice_key, rows]);
+  }, [invoice.invoice_key, rows, popped]);
 
   const slot = store.current.get(invoice.invoice_key);
   const loaded = slot?.state === 'ready' ? slot.loaded : null;
@@ -988,7 +1025,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
               </button>
             ))}
           </div>
-          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} signatureHtml={signature.html} />
+          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} />
         </aside>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
@@ -996,7 +1033,17 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
               <span className="text-sm font-semibold tabular-nums text-ink">#{invoice.invoice_no}</span>
               <span className="text-sm font-semibold tabular-nums text-ink">{money(invoice.amount)}</span>
               <span className="truncate text-xs text-muted">{invoice.customer} · {index + 1}/{batch.invoices.length}</span>
+              {(() => {
+                const rec = records[brokerKey(invoice.customer)];
+                return (
+                  <>
+                    {rec?.credit?.noBuy && <span className="shrink-0 self-center rounded bg-red px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white" title={rec.credit.noBuy}>No buy</span>}
+                    {rec?.warning && <span className="min-w-0 shrink self-center truncate rounded border border-yellow bg-yellow/15 px-2 py-0.5 text-xs font-semibold text-yellow" title={rec.warning}>⚠ {rec.warning}</span>}
+                  </>
+                );
+              })()}
             </div>
+            <RateVerification record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} accountId={account.id} signatureHtml={signature.html} invoiceNo={invoice.invoice_no} />
             {held.length > 0 && (
               <button type="button" className="h-7 rounded-md border border-border px-2.5 text-xs text-ink hover:border-accent" onClick={() => void emailIssues()} title="Copy the issues as a table and open an email to the client to paste it into">
                 {emailed ? 'Copied: paste it in the email' : `Email issues (${held.length})`}

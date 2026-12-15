@@ -71,10 +71,8 @@ export function rvLoads(
 /** One email per load when the broker asks for that, else every load in one. */
 export const rvGroups = (routing: RvRouting, loads: RvLoad[]): RvLoad[][] => (routing.onePerLoad ? loads.map((l) => [l]) : loads.length ? [loads] : []);
 
-export function rvSubject(group: RvLoad[]): string {
-  if (group.length === 1) return group[0].load ? `Load# ${group[0].load}` : `Inv# ${group[0].invoiceNo}`;
-  return `Rate verification - ${group.length} loads`;
-}
+/** The subject is always the same; the loads are in the table. */
+export const rvSubject = (_group: RvLoad[]): string => 'Rate Verification';
 
 const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
