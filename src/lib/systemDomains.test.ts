@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { brokerKey } from '@/lib/brokerSplit';
-import { brokersToPull, domainsOfEmail, emailsOfPortal, isPulled, pullSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { brokersToPull, domainsOfEmail, emailsOfPortal, isPulled, portalEmails, pullSystemDomains, withFactorsoft, type SystemDomains } from '@/lib/systemDomains';
 import { checkBroker } from '@/lib/brokerKnowledge';
 import type { PortalBatchInvoiceRow } from '@/lib/portalUpload';
 
@@ -16,6 +16,30 @@ describe('domains from the portal email field', () => {
   it('lists the addresses as the portal holds them', () => {
     expect(emailsOfPortal('Billing@ShipTrinity.net; ops@shiptrinity.net, billing@shiptrinity.net notes')).toEqual(['billing@shiptrinity.net', 'ops@shiptrinity.net']);
     expect(emailsOfPortal('')).toEqual([]);
+  });
+});
+
+describe('the full FactorSoft record', () => {
+  it('lists every address the record holds with the search row\'s', () => {
+    expect(portalEmails({ email: 'loaddocs@chrobinson.com', emails: ['archive@cadence.com', 'LOADDOCS@chrobinson.com'] })).toEqual(['archive@cadence.com', 'loaddocs@chrobinson.com']);
+    expect(portalEmails({ email: 'a@x.com' })).toEqual(['a@x.com']);
+  });
+
+  it('adds the shared FactorSoft emails to the portal\'s, and makes a broker only FactorSoft knows known', () => {
+    const portal = row('C.H. ROBINSON', ['chrobinson.com']);
+    const merged = withFactorsoft(
+      { [portal.brokerKey]: { ...portal, emails: ['loaddocs@chrobinson.com'] } },
+      [
+        { key: portal.brokerKey, name: 'C.H. ROBINSON', emails: ['loaddocs@chrobinson.com', 'ap@robinson-extra.com'], fetchedAt: '2026-12-15T10:00:00Z' },
+        { key: brokerKey('Acme Freight'), name: 'Acme Freight', emails: ['bill@acmefreight.com', 'x@gmail.com'], fetchedAt: '2026-12-15T10:00:00Z' },
+        { key: brokerKey('No Mail LLC'), name: 'No Mail LLC', emails: [], fetchedAt: null },
+      ]
+    );
+    expect(merged[portal.brokerKey].domains).toEqual(['chrobinson.com', 'robinson-extra.com']);
+    expect(merged[brokerKey('Acme Freight')].domains).toEqual(['acmefreight.com']);
+    expect(merged[brokerKey('Acme Freight')].emails).toEqual(['bill@acmefreight.com', 'x@gmail.com']);
+    expect(merged[brokerKey('No Mail LLC')]).toBeUndefined();
+    expect(isPulled(merged[brokerKey('Acme Freight')])).toBe(true);
   });
 });
 

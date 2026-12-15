@@ -16,7 +16,14 @@ import { ocrPdfPages, stopOcr } from '@/lib/ocr';
 import type { Segment } from '@/lib/rateConRules';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerKey } from '@/lib/rateConRules';
-import { loadSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { loadBrokerEmails, type SystemDomains } from '@/lib/systemDomains';
+import { loadFactorsoftBrokers, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
+import { buildHtmlEmailDraft } from '@/lib/emailDraft';
+import { useSignature } from '@/components/SignatureRow';
+import { createPortal } from 'react-dom';
+import { usePopOutWindow } from '@/components/PopOutWindow';
+import { defaultRvEmails, rvBodyHtml, rvGroups, rvLoads, rvRouting, rvSubject, type RvLoad } from '@/lib/rateVerification';
+import { saveBlob } from '@/lib/portalUpload';
 import { useAuth } from '@/contexts/AuthContext';
 import { claimIsActive, copyIssuesEmail, issueRows, issuesSubject, type InvoiceReview, type ReviewStatus } from '@/lib/invoiceReviews';
 import { loadClaims, loadClientEmail, loadReviews, saveReview, touchClaim, type BatchClaim } from '@/lib/invoiceReviewsDb';
@@ -446,7 +453,7 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
 }
 
 /** One chip per page of the packet (RC 1, BOL 1, ? 3, Scan 4): click to jump to that page, so nothing has to be scrolled to or filtered away. */
-function PageStrip({ pages, onJump, marksOpen, onMarks, notice }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; marksOpen: boolean; onMarks: () => void; notice: string }) {
+function PageStrip({ pages, onJump, marksOpen, onMarks, notice, onPopOut }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; marksOpen: boolean; onMarks: () => void; notice: string; onPopOut?: () => void }) {
   const seen: Record<string, number> = {};
   const chips = pages.map((p) => {
     const name = p.kind === 'invoice' ? 'Inv' : p.kind === 'rc' ? 'RC' : p.kind === 'bol' ? 'BOL' : p.scan ? 'Scan' : '?';
@@ -466,7 +473,12 @@ function PageStrip({ pages, onJump, marksOpen, onMarks, notice }: { pages: Revie
       ))}
       {noBol && <span className="ml-1 text-[11px] text-muted">No BOL recognised: check ? and Scan</span>}
       {notice && <span className="ml-1 text-[11px] text-ink">{notice}</span>}
-      <button type="button" onClick={onMarks} className="ml-auto rounded border border-border px-1.5 py-px text-[11px] text-muted hover:text-ink" title="Show or hide the colour key for the marks on the pages">
+      {onPopOut && (
+        <button type="button" onClick={onPopOut} className="ml-auto rounded border border-accent px-1.5 py-px text-[11px] font-semibold text-accent hover:bg-accent/10" title="Open the paperwork in its own window, to drag to another screen">
+          Pop out ⧉
+        </button>
+      )}
+      <button type="button" onClick={onMarks} className={`${onPopOut ? '' : 'ml-auto '}rounded border border-border px-1.5 py-px text-[11px] text-muted hover:text-ink`} title="Show or hide the colour key for the marks on the pages">
         Marks {marksOpen ? '▴' : '▾'}
       </button>
     </div>
@@ -511,16 +523,53 @@ function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { na
   );
 }
 
-/** The broker's domains in the system next to the one the rate con shows, small enough to sit under the invoice list. */
-function BrokerInfo({ name, facts, system, onRateCon }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[] }) {
+/** The broker's domains in the system next to the one the rate con shows, then everything FactorSoft holds for it, and how it wants rate verifications. */
+function BrokerInfo({ name, facts, system, onRateCon, record, loads, signatureHtml }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; record: FactorsoftBroker | undefined; loads: RvLoad[]; signatureHtml: string }) {
   const key = brokerKey(name);
   const confirmed = facts.filter((f) => f.brokerKey === key && f.kind === 'domain' && f.status === 'confirmed').map((f) => f.value.toLowerCase());
   const inSystem = [...new Set([...confirmed, ...(system?.domains ?? []).map((d) => d.toLowerCase())])];
   const rc = [...new Set(onRateCon.map((d) => d.toLowerCase()))];
   const group = 'mb-0.5 text-[10px] font-medium uppercase tracking-widest text-label';
+  const routing = record ? rvRouting([record.address, ...record.phones, record.notes, record.warning, record.credit?.note ?? '']) : null;
+  const [drafting, setDrafting] = useState<string | null>(null);
+  const sig = signatureHtml;
+  /** The address named for rate verification, else the broker's own address(es) listed before the archive one. */
+  const to = routing?.web ? [] : routing?.email ? [routing.email] : record ? defaultRvEmails(record.emails) : [];
+  const named = !!routing?.email;
+  const groups = routing && to.length ? rvGroups(routing, loads) : [];
+  const draft = (g: RvLoad[]) => {
+    if (!to.length) return;
+    const eml = buildHtmlEmailDraft({ to, subject: rvSubject(g), bodyHtml: rvBodyHtml(g), signatureHtml: sig });
+    saveBlob(new Blob([eml], { type: 'message/rfc822' }), `RV-${(g[0].load || g[0].invoiceNo).replace(/[^A-Za-z0-9._-]+/g, '_')}${g.length > 1 ? `-and-${g.length - 1}-more` : ''}.eml`);
+    setDrafting(rvSubject(g));
+  };
+  const line = (label: string, value: React.ReactNode) => (
+    <div className="flex gap-2">
+      <span className="w-14 shrink-0 text-muted">{label}</span>
+      <span className="min-w-0 flex-1 break-words text-ink">{value}</span>
+    </div>
+  );
   return (
-    <div className="m-2 shrink-0 rounded-md border border-border bg-panel p-2 text-[11px]">
-      <div className="mb-1.5 truncate text-xs font-semibold text-ink" title={name}>{name}</div>
+    <div className="m-2 max-h-[50vh] shrink-0 overflow-y-auto rounded-md border border-border bg-panel p-2 text-[11px]">
+      <div className="mb-1.5 flex items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink" title={name}>{name}</span>
+        {routing?.web && (
+          <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-2 py-px text-[10px] font-semibold text-accent" title="This broker verifies rates on a web page, not by email">
+            Available on web{routing.web !== 'web' ? ` · ${routing.web}` : ''}
+          </span>
+        )}
+      </div>
+      {record && (record.credit?.noBuy || record.warning) && (
+        <div className="mb-1.5 space-y-1">
+          {record.credit?.noBuy && <div className="rounded bg-red px-2 py-1 text-xs font-bold uppercase text-white">No buy · {record.credit.noBuy}</div>}
+          {record.warning && (
+            <div className="rounded border border-yellow bg-yellow/15 px-2 py-1 text-xs font-semibold text-yellow">
+              <span className="mr-1 uppercase">Warning</span>
+              <span className="whitespace-pre-wrap break-words">{record.warning}</span>
+            </div>
+          )}
+        </div>
+      )}
       <div className="mb-1.5">
         <div className={group}>System</div>
         {inSystem.length ? (
@@ -533,7 +582,7 @@ function BrokerInfo({ name, facts, system, onRateCon }: { name: string; facts: B
           <div className="text-muted">None saved yet</div>
         )}
       </div>
-      <div>
+      <div className="mb-1.5">
         <div className={group}>RC</div>
         {rc.length ? (
           <div className="flex flex-wrap gap-1">
@@ -547,11 +596,68 @@ function BrokerInfo({ name, facts, system, onRateCon }: { name: string; facts: B
           <div className="text-muted">No email domain on the rate con</div>
         )}
       </div>
+
+      <div className="mb-1.5 border-t border-border pt-1.5">
+        <div className={group}>FactorSoft</div>
+        {record ? (
+          <div className="space-y-0.5">
+            {line('Address', [record.address, [record.city, record.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '–')}
+            {line('Phone', record.phones.length ? record.phones.join(' · ') : '–')}
+            {line('Email', record.emails.length ? record.emails.join(' · ') : '–')}
+            {line('MC / DOT', [record.mc, record.dot].filter(Boolean).join(' / ') || '–')}
+            {line('Limit', record.creditLimit ? `$${Math.round(record.creditLimit).toLocaleString('en-US')}` : '–')}
+            {record.credit && line('Credit', [record.credit.rating && `Rating ${record.credit.rating}`, record.credit.score != null && `Score ${record.credit.score}`, record.credit.dbRate && `D&B ${record.credit.dbRate}`, record.credit.paydex != null && `Paydex ${record.credit.paydex}`].filter(Boolean).join(' · ') || '–')}
+            {record.notes.trim() && line('Notes', <span className="whitespace-pre-wrap">{record.notes.trim()}</span>)}
+            <div className="text-[10px] text-muted">Read {record.fetchedAt ? new Date(record.fetchedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'from the search only'}</div>
+          </div>
+        ) : (
+          <div className="text-muted">Not read from FactorSoft yet</div>
+        )}
+      </div>
+
+      {routing && (
+        <div className="border-t border-border pt-1.5">
+          <div className={group}>Rate verification</div>
+          {routing.web ? (
+            <div className="text-muted">Done on the web{routing.web !== 'web' ? ` (${routing.web})` : ''}, not by email.</div>
+          ) : to.length ? (
+            <div className="space-y-1">
+              <div className="text-ink">
+                Email <span className="font-mono">{to.join(', ')}</span>
+                {named ? '' : <span className="text-muted"> · the broker's email on file (none named for rate verification)</span>}
+                {routing.onePerLoad ? ' · one load per email' : ''}
+              </div>
+              {groups.length === 0 ? (
+                <div className="text-muted">No loads of this broker in the batch.</div>
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {groups.map((g) => (
+                    <button key={g[0].invoiceNo} type="button" onClick={() => draft(g)} className="rounded border border-border px-2 py-0.5 text-ink hover:border-accent" title="Downloads a draft with the loads listed; open it in Outlook, check it and press Send">
+                      {g.length === 1 ? `Draft · ${g[0].load || 'Inv# ' + g[0].invoiceNo}` : `Draft · ${g.length} loads`}
+                    </button>
+                  ))}
+                  {groups.length > 1 && (
+                    <button type="button" onClick={() => groups.forEach((g, i) => window.setTimeout(() => draft(g), i * 400))} className="rounded border border-accent px-2 py-0.5 font-semibold text-accent">
+                      Draft all {groups.length}
+                    </button>
+                  )}
+                </div>
+              )}
+              {drafting && <div className="text-green">Draft saved. Open it in Outlook, check it and press Send.</div>}
+            </div>
+          ) : (
+            <div className="text-muted">No rate verification address on file.</div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
-function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; invoiceLengths: Record<string, number>; onClose: () => void }) {
+function ReviewWindow({ account, batch, userEmail, rules, facts, system, records, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; records: Record<string, FactorsoftBroker>; invoiceLengths: Record<string, number>; onClose: () => void }) {
+  const signature = useSignature();
+  const pop = usePopOutWindow();
+  const [popBlocked, setPopBlocked] = useState(false);
   const [sort, setSort] = useState<{ by: SortBy; desc: boolean }>({ by: 'debtor', desc: false });
   const rows = useMemo(() => sortInvoices(batch.invoices, sort.by, sort.desc), [batch.invoices, sort]);
   const [current, setCurrent] = useState(() => sortInvoices(batch.invoices, 'debtor', false)[0]?.invoice_key);
@@ -566,6 +672,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
   const reviewed = useMemo(() => new Set(reviews.keys()), [reviews]);
   const [shown, setShown] = useState<Set<MarkKind>>(new Set((Object.keys(MARKS) as MarkKind[]).filter((k) => k !== 'broker' && k !== 'invoice')));
   const invoice = rows[index];
+  /** Brokers whose rate verification is done on a web page, marked in the list. */
+  const webBrokers = useMemo(() => new Set(Object.values(records).filter((r) => rvRouting([r.address, ...r.phones, r.notes, r.warning, r.credit?.note ?? '']).web).map((r) => r.key)), [records]);
 
   // Invoices are prepared ahead: the current one and the next 5 are downloaded, read, scanned and checked in the background.
   type Slot = { state: 'loading' } | { state: 'ready'; loaded: Loaded } | { state: 'error'; message: string };
@@ -846,7 +954,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
             {rows.map((row, i) => (
-              <button key={row.invoice_key} type="button" onClick={() => go(i)} className={`flex w-full items-center gap-2 border-b border-l-[3px] border-b-border px-3 py-2 text-left ${i === index ? 'border-l-accent bg-accent/10' : 'border-l-transparent hover:bg-accent/5'}`}>
+              <button key={row.invoice_key} type="button" onClick={() => go(i)} className={`flex w-full items-center gap-2 border-b border-l-[3px] border-b-border px-3 py-2 text-left ${records[brokerKey(row.customer)]?.credit?.noBuy ? (i === index ? 'border-l-red bg-red/20' : 'border-l-red bg-red/10 hover:bg-red/15') : i === index ? 'border-l-accent bg-accent/10' : 'border-l-transparent hover:bg-accent/5'}`}>
                 {(() => {
                   const r = reviews.get(row.invoice_key);
                   return (
@@ -862,6 +970,16 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
                   </span>
                   <span className="flex items-center gap-1.5 text-[11px] text-muted">
                     <span className="truncate">{row.customer}</span>
+                    {(() => {
+                      const rec = records[brokerKey(row.customer)];
+                      return (
+                        <>
+                          {rec?.credit?.noBuy && <span className="shrink-0 rounded bg-red px-1.5 text-[9px] font-bold uppercase tracking-wide text-white" title={`No buy: ${rec.credit.noBuy}`}>No buy</span>}
+                          {rec?.warning && <span className="shrink-0 rounded border border-yellow bg-yellow/15 px-1.5 text-[9px] font-bold uppercase text-yellow" title={rec.warning}>Warning</span>}
+                        </>
+                      );
+                    })()}
+                    {webBrokers.has(brokerKey(row.customer)) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">Web</span>}
                     {store.current.get(row.invoice_key)?.state === 'ready' && <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-green" title="Ready" />}
                     {store.current.get(row.invoice_key)?.state === 'loading' && <span className="ml-auto h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-yellow" title="Preparing…" />}
                   </span>
@@ -870,7 +988,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
               </button>
             ))}
           </div>
-          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} />
+          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} signatureHtml={signature.html} />
         </aside>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
@@ -941,11 +1059,31 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
             </div>
           ) : (
             <>
-              <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice={notice} />
-              <div className="flex min-h-0 flex-1 divide-x divide-border">
+              {pop.container && (
+                <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted">
+                  <div className="space-y-2">
+                    <div className="text-ink">The paperwork is open in its own window.</div>
+                    <div>Drag it to your other screen. Changing the invoice here changes it there.</div>
+                    <div className="flex justify-center gap-2">
+                      <button type="button" onClick={() => pop.win?.focus()} className="rounded border border-border px-3 py-1 text-ink hover:border-accent">Show the window</button>
+                      <button type="button" onClick={pop.close} className="rounded border border-accent px-3 py-1 font-semibold text-accent">Bring it back here</button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {popBlocked && !pop.container && <p className="shrink-0 border-b border-border bg-yellow/10 px-3 py-1 text-[11px] text-yellow">The browser blocked the new window. Allow pop-ups for this site and press Pop out again.</p>}
+              {(() => {
+                const paperwork = (
+                  <>
+                    <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice={notice} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
+                    <div className="flex min-h-0 flex-1 divide-x divide-border">
                 <Pane key={`l${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
                 <Pane key={`r${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
-              </div>
+                    </div>
+                  </>
+                );
+                return pop.container ? createPortal(paperwork, pop.container) : paperwork;
+              })()}
             </>
           )}
         </div>
@@ -956,8 +1094,11 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, invoice
 
 export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { accounts: PortalAccount[]; rules: RuleBook; facts: BrokerFact[]; invoiceLengths: Record<string, number> }) {
   const [system, setSystem] = useState<Record<string, SystemDomains>>({});
+  const [records, setRecords] = useState<Record<string, FactorsoftBroker>>({});
   useEffect(() => {
-    void loadSystemDomains().then(setSystem).catch(() => {});
+    void loadBrokerEmails().then(setSystem).catch(() => {});
+    // Everything FactorSoft holds for each broker, shown under the invoice list.
+    void loadFactorsoftBrokers().then((list) => setRecords(Object.fromEntries(list.map((r) => [r.key, r])))).catch(() => {});
   }, []);
   const [accountId, setAccountId] = useState<number>(accounts[0]?.id ?? 0);
   const [day, setDay] = useState(() => businessDay(new Date()));
@@ -1087,7 +1228,7 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
           )}
         </div>
       )}
-      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} invoiceLengths={invoiceLengths} onClose={() => setOpen(null)} />}
+      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} records={records} invoiceLengths={invoiceLengths} onClose={() => setOpen(null)} />}
     </div>
   );
 }

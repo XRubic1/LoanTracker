@@ -33,7 +33,7 @@ import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf } from '@/lib/extractionRate';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
 import { SystemEmailsPanel } from '@/components/SystemEmailsPanel';
-import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { loadBrokerEmails, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
@@ -323,7 +323,7 @@ export function BatchesPage() {
 
   const refreshSystemDomains = useCallback(async () => {
     try {
-      const loaded = await loadSystemDomains();
+      const loaded = await loadBrokerEmails();
       setSystemDomains(loaded);
       setSystemError(null);
       return loaded;

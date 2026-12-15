@@ -6,6 +6,7 @@ import { getSupabase } from '@/lib/supabase';
 import { isFreeMail } from '@/lib/brokerDomains';
 import { parseDomains } from '@/lib/brokerList';
 import { brokerKey } from '@/lib/brokerSplit';
+import { loadFactorsoftBrokers, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
 import { lookupBroker, type PortalBatchInvoiceRow, type PortalBroker } from '@/lib/portalUpload';
 
 const TABLE = 'broker_system_domains';
@@ -38,6 +39,9 @@ export const emailsOfPortal = (email: string): string[] => [
       .filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))
   ),
 ];
+
+/** Every address FactorSoft holds for a broker the portal returned: the full record's list, plus the search row's field. */
+export const portalEmails = (broker: Pick<PortalBroker, 'email' | 'emails'>): string[] => [...new Set([...(broker.emails ?? []).map((e) => e.toLowerCase()), ...emailsOfPortal(broker.email)])];
 
 /** Whether the portal need not be asked again: it gave domains, or was asked recently and had none. */
 export function isPulled(row: SystemDomains | undefined, now = Date.now()): boolean {
@@ -85,8 +89,9 @@ export async function pullSystemDomains(invoices: PortalBatchInvoiceRow[], known
       const row: SystemDomains = {
         brokerKey: brokerKey(invoice.customer),
         brokerName: invoice.customer.trim(),
-        domains: broker ? domainsOfEmail(broker.email) : [],
-        emails: broker ? emailsOfPortal(broker.email) : [],
+        // The full FactorSoft record: every address it holds, not only the one on the search row.
+        domains: broker ? domainsOfEmail(portalEmails(broker).join(' ')) : [],
+        emails: broker ? portalEmails(broker) : [],
         checkedAt: new Date().toISOString(),
       };
       try {
@@ -142,6 +147,28 @@ export async function loadSystemDomains(): Promise<Record<string, SystemDomains>
     }
     if ((data?.length ?? 0) < PAGE) return out;
   }
+}
+
+/**
+ * The portal's domains with what the shared FactorSoft records hold added: a broker whose full record was read (by MC Check, by
+ * the Brokers page or by any team's batch) has all its addresses here without the portal being asked again.
+ */
+export function withFactorsoft(system: Record<string, SystemDomains>, records: Pick<FactorsoftBroker, 'key' | 'name' | 'emails' | 'fetchedAt'>[]): Record<string, SystemDomains> {
+  const out = { ...system };
+  for (const f of records) {
+    if (!f.emails.length) continue;
+    const have = out[f.key];
+    const emails = [...new Set([...(have?.emails ?? []), ...f.emails.map((e) => e.toLowerCase())])];
+    const domains = [...new Set([...(have?.domains ?? []), ...domainsOfEmail(emails.join(' '))])];
+    out[f.key] = { brokerKey: f.key, brokerName: have?.brokerName ?? f.name, domains, emails, checkedAt: have?.checkedAt ?? f.fetchedAt ?? new Date().toISOString() };
+  }
+  return out;
+}
+
+/** The domains and addresses known for each broker: the portal's, plus every shared FactorSoft record. A missing FactorSoft table does not stop the batch check. */
+export async function loadBrokerEmails(): Promise<Record<string, SystemDomains>> {
+  const [system, records] = await Promise.all([loadSystemDomains(), loadFactorsoftBrokers().catch(() => [] as FactorsoftBroker[])]);
+  return withFactorsoft(system, records);
 }
 
 export async function saveSystemDomains(rows: SystemDomains[]): Promise<void> {

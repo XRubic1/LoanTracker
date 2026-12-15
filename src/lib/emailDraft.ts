@@ -67,7 +67,7 @@ function header(value: string): string {
  * The message as HTML with the signature under it. Pictures in the signature travel inside the message
  * and the text points at them, so they show without being downloaded.
  */
-function htmlMessage(body: string, signatureHtml: string, boundary: string): string[] {
+function htmlMessage(body: string, signatureHtml: string, boundary: string, rawHtml = false): string[] {
   const pictures: { type: string; data: string }[] = [];
   const signature = signatureHtml.replace(
     /src="data:(image\/[a-z+.-]+);base64,([A-Za-z0-9+/=]+)"/g,
@@ -75,7 +75,7 @@ function htmlMessage(body: string, signatureHtml: string, boundary: string): str
   );
   const html =
     '<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">' +
-    `<div>${escapeHtml(body.trimEnd()).replace(/\r?\n/g, '<br>')}</div><br>` +
+    `<div>${rawHtml ? body : escapeHtml(body.trimEnd()).replace(/\r?\n/g, '<br>')}</div><br>` +
     `<div>${signature}</div></body></html>`;
   const related = `${boundary}-related`;
   return [
@@ -100,6 +100,19 @@ function htmlMessage(body: string, signatureHtml: string, boundary: string): str
     }),
     `--${related}--`,
   ];
+}
+
+/** An unsent HTML message with no attachment (a table in the body, then the signature), for Outlook to open, check and send. */
+export function buildHtmlEmailDraft(input: { to: string[]; subject: string; bodyHtml: string; signatureHtml?: string }): string {
+  const boundary = `opsdesk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return [
+    `To: ${header(input.to.join(', '))}`,
+    `Subject: ${header(input.subject)}`,
+    'X-Unsent: 1',
+    'MIME-Version: 1.0',
+    ...htmlMessage(input.bodyHtml, input.signatureHtml ?? '', boundary, true),
+    '',
+  ].join('\r\n');
 }
 
 export function buildEmailDraft(input: {

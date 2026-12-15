@@ -56,7 +56,7 @@ import { extractionOf, type ExtractionRow } from '@/lib/extractionRate';
 import { readScansSetting, setReadScansSetting, stopOcr } from '@/lib/ocr';
 import { recordSamples, samplesFrom } from '@/lib/rateConProfile';
 import { readInvoiceFiles } from '@/lib/readInvoiceDocs';
-import { loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { loadBrokerEmails, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 
 const inputClass = 'border border-border bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent';
 const labelClass = 'mb-1 block text-[10px] font-medium uppercase tracking-widest text-label';
@@ -569,7 +569,7 @@ export function BatchMonitorPanel({
         const checked = new Set(done.map((r) => `${r.accountId}:${r.batchNo}`));
         let known: Record<string, SystemDomains> = {};
         try {
-          known = await loadSystemDomains();
+          known = await loadBrokerEmails();
         } catch {
           // Without the saved portal domains only the confirmed ones are used.
         }
@@ -640,7 +640,7 @@ export function BatchMonitorPanel({
       try {
         let known: Record<string, SystemDomains> = {};
         try {
-          known = await loadSystemDomains();
+          known = await loadBrokerEmails();
         } catch {
           // Without the saved portal domains only the confirmed ones are used.
         }
