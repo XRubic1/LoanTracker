@@ -723,7 +723,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
           )}
 
           {status === 'ready' && (
-            <Card title="Open A/R by age" icon={<Icon.clock className="h-3.5 w-3.5" />} right={aging ? <span className="text-xs tabular-nums text-muted" title="Counted from the invoice date">{money(aging.total.amount)} open</span> : undefined}>
+            <Card title="Open A/R by age" icon={<Icon.clock className="h-3.5 w-3.5" />} right={aging ? <span className="text-xs tabular-nums text-muted" title="Read live from this client's portal when the profile opened. Counted from the invoice date.">{money(aging.total.amount)} open · read just now</span> : undefined}>
               {agingError ? (
                 <Empty>Could not read the open invoices from the portal.</Empty>
               ) : !aging ? (
@@ -788,7 +788,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
 
           {status === 'ready' && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <Card title="Biggest brokers" icon={<Icon.users className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-muted">share of A/R</span>}>
+              <Card title="Biggest brokers" icon={<Icon.users className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-muted" title="The list is this client's own top debtors from its portal balance snapshot, not every broker in the system.">share of this client's A/R{asOf ? ` · ${asOf}` : ''}</span>}>
                 {brokers.length === 0 ? (
                   <Empty>No broker list yet.</Empty>
                 ) : (

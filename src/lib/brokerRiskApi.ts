@@ -135,6 +135,11 @@ export interface ListReply {
   pageSize: number;
   /** When the saved scores were last calculated (null = never). */
   calculatedAt: string | null;
+  /** How many clients (carriers) the scores were built from, and when the portal was last read for them. */
+  clients: number;
+  lastReadAt: string | null;
+  /** Every client the scores are built from, with when its portal was last read (null = never). */
+  clientReads: { id: number; label: string; lastReadAt: string | null }[];
   version: number | null;
   purchaseDateMissing: number;
   brokers: ScoredBroker[];

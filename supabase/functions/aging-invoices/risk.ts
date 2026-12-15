@@ -204,14 +204,22 @@ async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<
   }
   const { data: latest } = await ctx.admin.from('broker_risk_summary').select('calculated_at, config_version').eq('owner_id', ctx.ownerId).eq('scope', scope).order('calculated_at', { ascending: false }).limit(1).maybeSingle();
   const { count: total } = await ctx.admin.from('broker_risk_summary').select('broker_key', { count: 'exact', head: true }).eq('owner_id', ctx.ownerId).eq('scope', scope);
-  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ctx.ownerId)(ctx.admin.from('portal_upload_accounts').select('id')).order('id').range(from, to));
+  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ctx.ownerId)(ctx.admin.from('portal_upload_accounts').select('id, label')).order('id').range(from, to));
   const ids = accounts.map((a) => Number(a.id));
   const missing = ids.length ? await forAccounts(ctx.scopeAll, ids)(ctx.admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null) : { count: 0 };
+  const runs = ids.length ? await ctx.fetchAll<Record<string, unknown>>((from, to) => forAccounts(ctx.scopeAll, ids)(ctx.admin.from('aging_sync_runs').select('account_id, finished_at').eq('status', 'ok').not('finished_at', 'is', null)).order('finished_at', { ascending: false }).order('id', { ascending: false }).range(from, to)) : [];
+  const readAt = new Map<number, string>();
+  for (const r of runs) if (!readAt.has(Number(r.account_id))) readAt.set(Number(r.account_id), String(r.finished_at));
+  const clientReads = accounts.map((a) => ({ id: Number(a.id), label: String(a.label ?? ''), lastReadAt: readAt.get(Number(a.id)) ?? null }));
+  const lastReadAt = [...readAt.values()].sort().pop() ?? null;
   return {
     status: 200,
     body: {
       ok: true,
       scope,
+      clients: ids.length,
+      lastReadAt,
+      clientReads,
       canManage: ctx.canManage,
       today: ctx.today,
       total: count ?? 0,

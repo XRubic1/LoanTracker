@@ -21,13 +21,26 @@ export const MOVE_TONE = { improving: 'text-green', deteriorating: 'text-red', s
 
 function Sparkline({ entries }: { entries: ScoreHistoryEntry[] }) {
   const pts = [...entries].reverse().filter((e) => e.score !== null);
-  if (pts.length < 2) return <p className="text-xs text-muted">The trend appears after two saved scores.</p>;
-  const w = 220;
-  const h = 40;
-  const xy = pts.map((e, i) => `${(i / (pts.length - 1)) * w},${h - ((e.score as number) / 100) * h}`).join(' ');
+  if (pts.length < 2) return <p className="text-xs text-muted">The score history appears after two saved scores.</p>;
+  const W = 300;
+  const H = 70;
+  const L = 22;
+  const B = 14;
+  const x = (i: number) => L + (i / (pts.length - 1)) * (W - L - 6);
+  const y = (v: number) => 4 + (1 - v / 100) * (H - B - 4);
+  const day = (iso: string) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-10 w-56 overflow-visible" aria-label="Score trend">
-      <polyline points={xy} fill="none" stroke="currentColor" strokeWidth={1.5} className="text-accent" />
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-sm overflow-visible" role="img" aria-label="Score over time">
+      {[0, 50, 100].map((v) => (
+        <g key={v}>
+          <line x1={L} x2={W - 6} y1={y(v)} y2={y(v)} stroke="rgba(128,128,128,0.25)" strokeDasharray="3 3" />
+          <text x={L - 4} y={y(v) + 3} textAnchor="end" fontSize="9" fill="rgba(128,128,128,0.9)">{v}</text>
+        </g>
+      ))}
+      <polyline points={pts.map((e, i) => `${x(i)},${y(e.score as number)}`).join(' ')} fill="none" stroke="currentColor" strokeWidth={2} className="text-accent" />
+      {pts.map((e, i) => <circle key={e.id} cx={x(i)} cy={y(e.score as number)} r={2.5} fill="currentColor" className="text-accent"><title>{`${day(e.calculatedAt)}: ${e.score}`}</title></circle>)}
+      <text x={L} y={H - 2} fontSize="9" fill="rgba(128,128,128,0.9)">{day(pts[0].calculatedAt)}</text>
+      <text x={W - 6} y={H - 2} textAnchor="end" fontSize="9" fill="rgba(128,128,128,0.9)">{day(pts[pts.length - 1].calculatedAt)}</text>
     </svg>
   );
 }
@@ -71,18 +84,19 @@ export function BrokerProfileTop({ broker, canManage, onChanged }: { broker: Sco
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       <div className="rounded-lg border border-border bg-panel p-3">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-label">Risk score</div>
-        <div className="mt-1 flex flex-wrap items-baseline gap-x-6 gap-y-1">
-          <div><div className="text-[10px] text-muted">Current</div><div className="text-xl font-semibold tabular-nums text-ink">{broker.score ?? '–'}</div></div>
-          <div><div className="text-[10px] text-muted">Previous</div><div className="text-base tabular-nums text-muted">{p.previousScore ?? '–'}</div></div>
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-label">Risk score</div>
+        <p className="text-[12px] text-muted">0 to 100. Higher means the broker pays more reliably.</p>
+        <div className="mt-2 flex flex-wrap items-baseline gap-x-6 gap-y-1">
+          <div><div className="text-[11px] text-muted">Now</div><div className="text-xl font-semibold tabular-nums text-ink">{broker.score ?? '–'}</div></div>
+          <div><div className="text-[11px] text-muted">Before</div><div className="text-base tabular-nums text-muted">{p.previousScore ?? '–'}</div></div>
           <div>
-            <div className="text-[10px] text-muted">Movement</div>
+            <div className="text-[11px] text-muted">Change</div>
             <div className={`text-sm font-medium ${MOVE_TONE[move.direction]}`}>{move.delta === null ? '–' : `${move.delta > 0 ? '+' : ''}${move.delta} ${MOVE_TEXT[move.direction]}`}</div>
           </div>
-          <div><div className="text-[10px] text-muted">Last calculated</div><div className="text-[12px] text-ink">{when(p.lastCalculatedAt)}</div></div>
+          <div><div className="text-[11px] text-muted">Last calculated</div><div className="text-[12px] text-ink">{when(p.lastCalculatedAt)}</div></div>
         </div>
         {unsaved && <p className="mt-1 text-[11px] text-yellow">The figures changed since the last saved score. “Recalculate &amp; save” records it.</p>}
-        <div className="mt-2"><Sparkline entries={scoreHist ?? []} /></div>
+        <div className="mt-3"><div className="mb-0.5 text-[11px] text-muted">Score over time</div><Sparkline entries={scoreHist ?? []} /></div>
         <details className="mt-1">
           <summary className="cursor-pointer text-[10px] font-semibold uppercase tracking-wider text-label">Saved scores ({scoreHist?.length ?? 0})</summary>
           <ul className="mt-1 max-h-40 overflow-auto text-[11px] text-muted">
@@ -99,11 +113,11 @@ export function BrokerProfileTop({ broker, canManage, onChanged }: { broker: Sco
 
       <div className="rounded-lg border border-border bg-panel p-3">
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-label">Operational status</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-label">Our decision on this broker</span>
           <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS_TONE[p.status]}`}>{STATUS_LABEL[p.status]}</span>
         </div>
         <p className="mt-0.5 text-[11px] text-muted">
-          Set by a person only{p.statusChangedAt ? ` · ${when(p.statusChangedAt)} by ${p.statusChangedBy || 'unknown'}` : ''}{p.statusNote ? ` · “${p.statusNote}”` : ''}. The score never changes it.
+          Chosen by a person, never by the score{p.statusChangedAt ? ` · ${when(p.statusChangedAt)} by ${p.statusChangedBy || 'unknown'}` : ''}{p.statusNote ? ` · “${p.statusNote}”` : ''}. The score never changes it.
         </p>
         {hint && <p className="mt-1 rounded bg-yellow/10 px-2 py-1 text-[11px] text-yellow">{hint}</p>}
         {canManage ? (

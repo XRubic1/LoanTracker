@@ -21,28 +21,20 @@ const tone = (key: string | undefined) => (key === 'low' ? 'bg-green/15 text-gre
 
 function Breakdown({ b }: { b: BrokerScore }) {
   return (
-    <div className="rounded-lg border border-border bg-panel p-3">
-      {b.note && <p className="mb-2 text-xs text-muted">{b.note}</p>}
-      <table className="w-full text-[12px] leading-5">
-        <thead className="text-[10px] uppercase tracking-wider text-muted">
-          <tr><th className="text-left font-normal">Parameter</th><th className="text-right font-normal">Weight</th><th className="text-right font-normal">Score</th><th className="text-right font-normal">Adds</th><th className="pl-3 text-left font-normal">What we measured</th></tr>
-        </thead>
+    <details className="rounded-lg border border-border bg-panel px-3 py-2">
+      <summary className="cursor-pointer select-none text-[12px] text-muted">Score details</summary>
+      <table className="mt-2 w-full text-[12px] leading-6">
         <tbody>
           {b.parameters.map((p) => (
             <tr key={p.key} className={`border-t ${FAINT}`}>
-              <td className="py-0.5 text-ink">{p.label}</td>
-              <td className="text-right tabular-nums text-muted">{p.weight}%{p.score !== null && p.effectiveWeight !== p.weight ? ` → ${p.effectiveWeight}%` : ''}</td>
-              <td className="text-right tabular-nums text-ink">{p.score ?? '–'}</td>
-              <td className="text-right tabular-nums text-ink">{p.contribution ?? '–'}</td>
-              <td className={`pl-3 ${p.missing ? 'text-yellow' : 'text-muted'}`}>{p.missing ? `No data: ${p.missing}` : p.detail}</td>
+              <td className="text-ink">{p.label}</td>
+              <td className={`pl-3 ${p.missing ? 'text-yellow' : 'text-muted'}`}>{p.missing ? 'No data' : p.detail}</td>
+              <td className="pl-3 text-right tabular-nums text-ink">{p.score ?? '–'}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="mt-2 text-[11px] text-muted2">
-        Purchased in the window: {formatMoney(b.exposure.volume)} over {b.exposure.volumeCount} invoices. Open past 45 days: {formatMoney(b.exposure.agingBalance)} over {b.exposure.agingCount} invoices. Data coverage {b.coverage}%.
-      </p>
-    </div>
+    </details>
   );
 }
 
@@ -146,6 +138,14 @@ export function BrokerRiskPage() {
 
   const rows = scores?.brokers ?? [];
   const pages = scores ? Math.max(1, Math.ceil(scores.total / scores.pageSize)) : 1;
+  /** A column header that sorts ALL brokers (the database sorts them, then the page is cut), not only the ones on screen. */
+  const head = (k: ListQuery['sort'], label: string, right = false) => (
+    <th className={`px-2 py-1 font-normal ${right ? 'text-right' : 'text-left'}`} aria-sort={query.sort === k ? (query.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" title="Sorts every broker, not only this page" onClick={() => setQuery((q) => ({ ...q, sort: k, dir: q.sort === k ? (q.dir === 'asc' ? 'desc' : 'asc') : k === 'score' || k === 'name' ? 'asc' : 'desc', page: 0 }))} className="whitespace-nowrap uppercase tracking-wider hover:text-ink">
+        {label} {query.sort === k ? (query.dir === 'asc' ? '▲' : '▼') : ''}
+      </button>
+    </th>
+  );
   const filter = (patch: Partial<ListQuery>) => setQuery((q) => ({ ...q, ...patch, page: 0 }));
 
   return (
@@ -179,6 +179,21 @@ export function BrokerRiskPage() {
               {syncNote && <span className="w-full text-ink">{syncNote}</span>}
             </div>
           )}
+          {scores && scores.clientReads.length > 0 && (
+            <details className="mt-2 rounded-lg border border-border bg-panel px-3 py-2 text-xs text-muted">
+              <summary className="cursor-pointer select-none">
+                Clients behind these scores: {scores.clientReads.filter((c) => c.lastReadAt).length} of {scores.clientReads.length} read from the portal
+              </summary>
+              <ul className="mt-2 grid gap-x-6 gap-y-0.5 sm:grid-cols-2">
+                {[...scores.clientReads].sort((a, b) => (a.lastReadAt ?? '').localeCompare(b.lastReadAt ?? '') || a.label.localeCompare(b.label)).map((c) => (
+                  <li key={c.id} className="flex justify-between gap-2">
+                    <span className="truncate text-ink">{c.label || `Client ${c.id}`}</span>
+                    <span className={`shrink-0 tabular-nums ${c.lastReadAt ? '' : 'text-red'}`}>{c.lastReadAt ? new Date(c.lastReadAt).toLocaleString() : 'never read'}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search broker" className="w-52 rounded border border-border bg-surface px-2 py-1 text-ink" />
             <select value={query.classification} onChange={(e) => filter({ classification: e.target.value })} className="rounded border border-border bg-surface px-2 py-1 text-ink">
@@ -205,13 +220,13 @@ export function BrokerRiskPage() {
             <button type="button" disabled={recalc.busy} onClick={recalculate} className="rounded border border-border px-3 py-1 text-ink hover:bg-surface disabled:opacity-50">{recalc.busy ? 'Recalculating…' : 'Recalculate & save scores'}</button>
             {recalc.message && <span className="text-xs text-muted">{recalc.message}</span>}
           </div>
-          {scores && <p className="mt-1 text-[11px] text-muted2">{scores.total} of {scores.all} brokers{scores.calculatedAt ? ` · scores saved ${new Date(scores.calculatedAt).toLocaleString()} (settings v${scores.version})` : ''}. Scores update when you press Recalculate, after a sync, and nightly.</p>}
+          {scores && <p className="mt-1 text-[11px] text-muted2">{scores.total} of {scores.all} brokers · built from {scores.clients} client{scores.clients === 1 ? '' : 's'} ({scores.scope === 'all' ? 'every team’s clients' : 'your team’s clients only'}){scores.lastReadAt ? ` · portal last read ${new Date(scores.lastReadAt).toLocaleString()}` : ' · portal not read yet'}{scores.calculatedAt ? ` · scores saved ${new Date(scores.calculatedAt).toLocaleString()} (settings v${scores.version})` : ''}. Scores update when you press Recalculate, after a sync, and nightly.</p>}
           <div className={`mt-2 overflow-x-auto rounded-xl border border-border ${loading ? 'opacity-60' : ''}`}>
             <table className="w-full text-[12px] leading-5">
               <thead className="text-[10px] uppercase tracking-wider text-muted">
                 <tr className="border-b border-border">
-                  <th className="w-5" /><th className="px-2 py-1 text-left font-normal">Broker</th><th className="px-2 py-1 text-right font-normal">Score</th><th className="px-2 py-1 text-left font-normal">Risk</th><th className="px-2 py-1 text-left font-normal">Trend</th><th className="px-2 py-1 text-left font-normal">Status</th>
-                  <th className="px-2 py-1 text-right font-normal">Aging balance</th><th className="px-2 py-1 text-right font-normal">Aging invoices</th><th className="px-2 py-1 text-right font-normal">Purchased</th><th className="px-2 py-1 text-right font-normal">Data</th>
+                  <th className="w-5" />{head('name', 'Broker')}{head('score', 'Score', true)}<th className="px-2 py-1 text-left font-normal">Risk</th><th className="px-2 py-1 text-left font-normal">Trend</th><th className="px-2 py-1 text-left font-normal">Status</th>
+                  {head('balance', 'Aging balance', true)}{head('invoices', 'Aging invoices', true)}{head('volume', 'Purchased', true)}<th className="px-2 py-1 text-right font-normal">Data</th>
                 </tr>
               </thead>
               <tbody>
@@ -230,7 +245,7 @@ export function BrokerRiskPage() {
                       <td className={`px-2 text-right tabular-nums ${b.coverage < 100 ? 'text-yellow' : 'text-muted'}`}>{Math.round(b.coverage)}%</td>
                     </tr>
                     {open === b.brokerKey && (
-                      <tr><td colSpan={10} className="px-3 pb-2 pt-1"><BrokerRefresh brokerKey={b.brokerKey} brokerName={b.brokerName} onDone={() => { void load(); setNonce((n) => n + 1); }}><div key={nonce} className="space-y-3"><BrokerProfileTop broker={detail?.brokerKey === b.brokerKey ? detail : b} canManage={scores?.canManage ?? false} onChanged={() => void load()} /><Breakdown b={detail?.brokerKey === b.brokerKey ? detail : b} /><div className="rounded-lg border border-border bg-panel p-3"><BrokerAnalytics brokerKey={b.brokerKey} /></div></div></BrokerRefresh></td></tr>
+                      <tr><td colSpan={10} className="px-3 pb-2 pt-1"><BrokerRefresh brokerKey={b.brokerKey} brokerName={b.brokerName} onDone={() => { void load(); setNonce((n) => n + 1); }}><div key={nonce} className="space-y-3"><div className="rounded-lg border border-border bg-panel p-4"><BrokerAnalytics brokerKey={b.brokerKey} score={b.score} classKey={b.classification?.key} classLabel={b.classification?.label} /></div><BrokerProfileTop broker={detail?.brokerKey === b.brokerKey ? detail : b} canManage={scores?.canManage ?? false} onChanged={() => void load()} /><Breakdown b={detail?.brokerKey === b.brokerKey ? detail : b} /></div></BrokerRefresh></td></tr>
                     )}
                   </Fragment>
                 ))}

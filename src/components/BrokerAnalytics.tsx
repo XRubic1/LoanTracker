@@ -1,7 +1,7 @@
 /**
- * One broker's payment performance and six-month history. The chart shows two different things, kept apart:
- * invoices PURCHASED in each month (by purchase date, and whether they are paid yet) and PAYMENTS RECEIVED in each
- * month (by payment date). The All / Paid / Unpaid filter changes every figure; a month can be opened to see its invoices.
+ * One broker's payment behaviour in plain words: a one-sentence summary, how fast invoices get paid, and a six-month view of
+ * what was bought and what was paid. Two different things are kept apart: invoices BOUGHT in a month (by purchase date) and
+ * money RECEIVED in a month (by payment date). A month can be opened to see its invoices.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { loadBrokerHistory, type HistoryReply } from '@/lib/brokerRiskApi';
@@ -17,16 +17,6 @@ const FILTERS: { id: StatusFilter; label: string }[] = [
   { id: 'paid', label: 'Paid' },
   { id: 'unpaid', label: 'Unpaid' },
 ];
-
-function Stat({ k, v, sub }: { k: string; v: string; sub?: string }) {
-  return (
-    <div className="rounded-lg bg-surface px-3 py-1.5">
-      <div className="text-[10px] uppercase tracking-wider text-muted">{k}</div>
-      <div className="text-[14px] font-semibold tabular-nums text-ink">{v}</div>
-      {sub && <div className="text-[10px] text-muted2">{sub}</div>}
-    </div>
-  );
-}
 
 function InvoiceList({ rows, empty }: { rows: HistoryRow[]; empty: string }) {
   if (rows.length === 0) return <p className="px-3 py-2 text-xs text-muted">{empty}</p>;
@@ -54,56 +44,97 @@ function InvoiceList({ rows, empty }: { rows: HistoryRow[]; empty: string }) {
   );
 }
 
-interface Line {
-  name: string;
-  tone: string;
-  values: number[];
+interface Bar {
+  month: string;
+  parts: { value: number; tone: string }[];
+  label: string;
 }
 
-/** A small line chart, one point per month. Points can be clicked to open that month. Colours come from the text colour classes. */
-function LineChart({ months, lines, labels, onPick }: { months: string[]; lines: Line[]; labels?: string[]; onPick: (month: string) => void }) {
+/** Bars, one per month, stacked by tone. The number above each bar is the month's total; click a bar to open the month. */
+function BarChart({ bars, format, onPick }: { bars: Bar[]; format: (n: number) => string; onPick: (month: string) => void }) {
   const W = 600;
-  const H = 130;
-  const L = 28;
-  const R = 12;
-  const T = 10;
+  const H = 150;
+  const T = 18;
   const B = 22;
-  const top = Math.max(1, ...lines.flatMap((l) => l.values));
-  const x = (i: number) => (months.length <= 1 ? (L + W - R) / 2 : L + (i * (W - L - R)) / (months.length - 1));
-  const y = (v: number) => T + (1 - v / top) * (H - T - B);
+  const top = Math.max(1, ...bars.map((b) => b.parts.reduce((a, p) => a + p.value, 0)));
+  const slot = W / Math.max(1, bars.length);
+  const bw = Math.min(56, slot * 0.6);
   return (
-    <div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="mt-1 w-full" role="img" aria-label="Monthly line chart">
-        {[0, 0.5, 1].map((f) => (
-          <g key={f}>
-            <line x1={L} x2={W - R} y1={y(top * f)} y2={y(top * f)} stroke="rgba(128,128,128,0.25)" strokeDasharray="3 3" />
-            <text x={L - 4} y={y(top * f) + 3} textAnchor="end" fontSize="9" fill="rgba(128,128,128,0.9)">{Math.round(top * f * 10) / 10}</text>
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Monthly bars">
+      <line x1={0} x2={W} y1={H - B} y2={H - B} stroke="rgba(128,128,128,0.35)" />
+      {bars.map((b, i) => {
+        const total = b.parts.reduce((a, p) => a + p.value, 0);
+        const cx = slot * i + slot / 2;
+        let y = H - B;
+        return (
+          <g key={b.month} className="cursor-pointer" onClick={() => onPick(b.month)}>
+            <title>{b.label}</title>
+            {b.parts.map((p, k) => {
+              const h = (p.value / top) * (H - T - B);
+              y -= h;
+              return h > 0 ? <rect key={k} x={cx - bw / 2} y={y} width={bw} height={h} rx={2} fill="currentColor" className={p.tone} /> : null;
+            })}
+            <text x={cx} y={y - 4} textAnchor="middle" fontSize="11" fontWeight="600" fill="currentColor" className="text-ink">{total > 0 ? format(total) : '–'}</text>
+            <text x={cx} y={H - 6} textAnchor="middle" fontSize="11" fill="rgba(128,128,128,0.95)">{monthLabel(b.month)}</text>
           </g>
-        ))}
-        {lines.map((l) => (
-          <g key={l.name} className={l.tone}>
-            <polyline fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" points={l.values.map((v, i) => `${x(i)},${y(v)}`).join(' ')} />
-            {l.values.map((v, i) => (
-              <circle key={months[i]} cx={x(i)} cy={y(v)} r="3.5" fill="currentColor" className="cursor-pointer" onClick={() => onPick(months[i])}>
-                <title>{`${monthLabel(months[i])}: ${v} ${l.name.toLowerCase()}${labels ? ', ' + labels[i] : ''}`}</title>
-              </circle>
-            ))}
-          </g>
-        ))}
-        {months.map((m, i) => (
-          <text key={m} x={x(i)} y={H - 6} textAnchor="middle" fontSize="10" fill="rgba(128,128,128,0.95)">{monthLabel(m)}</text>
-        ))}
-      </svg>
-      {lines.length > 1 && (
-        <div className="flex gap-3 text-[10px] text-muted">
-          {lines.map((l) => <span key={l.name} className="flex items-center gap-1"><i className={`inline-block h-0.5 w-3 bg-current ${l.tone}`} />{l.name}</span>)}
-        </div>
-      )}
+        );
+      })}
+    </svg>
+  );
+}
+
+function Legend({ items }: { items: { name: string; tone: string }[] }) {
+  return (
+    <div className="flex flex-wrap gap-3 text-[11px] text-muted">
+      {items.map((l) => <span key={l.name} className="flex items-center gap-1"><i className={`inline-block h-2.5 w-2.5 rounded-sm bg-current ${l.tone}`} />{l.name}</span>)}
     </div>
   );
 }
 
-export function BrokerAnalytics({ brokerKey }: { brokerKey: string }) {
+const VERDICT: Record<string, { text: string; box: string; dot: string }> = {
+  low: { text: 'Good payer', box: 'border-green/40 bg-green/10', dot: 'bg-green' },
+  moderate: { text: 'Okay payer', box: 'border-yellow/40 bg-yellow/10', dot: 'bg-yellow' },
+  elevated: { text: 'Slow payer: keep an eye on it', box: 'border-red/40 bg-red/10', dot: 'bg-red' },
+  high: { text: 'Risky payer', box: 'border-red/50 bg-red/15', dot: 'bg-red' },
+};
+
+/** A big number with a one-word rating, so it reads at a glance. */
+function Big({ label, value, note, tone }: { label: string; value: string; note?: string; tone: 'green' | 'yellow' | 'red' | 'ink' }) {
+  const c = { green: 'text-green', yellow: 'text-yellow', red: 'text-red', ink: 'text-ink' }[tone];
+  return (
+    <div className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="text-[12px] text-muted">{label}</div>
+      <div className={`text-2xl font-bold tabular-nums leading-tight ${c}`}>{value}</div>
+      {note && <div className={`text-[12px] font-medium ${c}`}>{note}</div>}
+    </div>
+  );
+}
+
+/** One bar split by how long paid invoices took. */
+function SpeedBar({ perf }: { perf: { within30: number | null; within45: number | null; within60: number | null; after60: number | null } }) {
+  const a = perf.within30 ?? 0;
+  const b = Math.max(0, (perf.within45 ?? 0) - a);
+  const c = Math.max(0, (perf.within60 ?? 0) - (perf.within45 ?? 0));
+  const d = perf.after60 ?? 0;
+  const segs = [
+    { name: 'Within 30 days', v: a, tone: 'bg-green' },
+    { name: '31–45 days', v: b, tone: 'bg-accent' },
+    { name: '46–60 days', v: c, tone: 'bg-yellow' },
+    { name: 'Over 60 days', v: d, tone: 'bg-red' },
+  ];
+  return (
+    <div>
+      <div className="flex h-4 overflow-hidden rounded-full bg-border">
+        {segs.map((x) => x.v > 0 && <div key={x.name} className={x.tone} style={{ width: `${x.v}%` }} title={`${x.name}: ${x.v}%`} />)}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-muted">
+        {segs.map((x) => <span key={x.name} className="flex items-center gap-1.5"><i className={`inline-block h-2.5 w-2.5 rounded-sm ${x.tone}`} /><b className="tabular-nums text-ink">{x.v}%</b> {x.name}</span>)}
+      </div>
+    </div>
+  );
+}
+
+export function BrokerAnalytics({ brokerKey, score, classKey, classLabel }: { brokerKey: string; score: number | null; classKey?: string; classLabel?: string }) {
   const [data, setData] = useState<HistoryReply | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<StatusFilter>('all');
@@ -126,93 +157,138 @@ export function BrokerAnalytics({ brokerKey }: { brokerKey: string }) {
   }
 
   const chosen = selected ? series.find((m) => m.month === selected.month) : null;
+  const clients = [...data.rows.reduce((m, r) => {
+    const c = m.get(r.clientLabel) ?? { name: r.clientLabel, invoices: 0, unpaid: 0, unpaidAmount: 0, days: [] as number[] };
+    c.invoices += 1;
+    if (r.balance > 0) {
+      c.unpaid += 1;
+      c.unpaidAmount += r.balance;
+    }
+    const d = daysToPay(r);
+    if (d !== null) c.days.push(d);
+    return m.set(r.clientLabel, c);
+  }, new Map<string, { name: string; invoices: number; unpaid: number; unpaidAmount: number; days: number[] }>()).values()].sort((x, y) => y.unpaidAmount - x.unpaidAmount || y.invoices - x.invoices);
 
   return (
-    <div className="space-y-3">
-      <div>
-        <div className="mb-1 flex items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-label">Payment performance · {perf.total} invoices on record</span>
-          {perf.thin && <span className="rounded bg-yellow/15 px-1.5 text-[10px] text-yellow">only {perf.completed} completed payments: treat as a rough guide</span>}
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-          <Stat k="Avg days to pay" v={perf.avgDays === null ? '–' : String(perf.avgDays)} sub={`over ${perf.completed} paid`} />
-          <Stat k="Median days" v={perf.medianDays === null ? '–' : String(perf.medianDays)} />
-          <Stat k="Paid ≤ 30 days" v={pct(perf.within30)} />
-          <Stat k="Paid ≤ 45 days" v={pct(perf.within45)} />
-          <Stat k="Paid ≤ 60 days" v={pct(perf.within60)} />
-          <Stat k="Paid after 60" v={pct(perf.after60)} />
-          <Stat k="Still outstanding" v={pct(perf.outstandingPct)} sub={`${perf.outstandingCount} · ${formatMoney(perf.outstandingAmount)}`} />
-          {perf.paidWithoutDate > 0 && <Stat k="Paid, no date" v={String(perf.paidWithoutDate)} sub="left out of timing" />}
-        </div>
-        <p className="mt-1 text-[10px] text-muted2">Timing percentages use completed payments only (paid, with a payment date). Days run from the purchase date.</p>
-      </div>
+    <div className="space-y-5">
+      {(() => {
+        const v = VERDICT[classKey ?? ''];
+        const days = perf.avgDays;
+        const daysTone = days === null ? 'ink' : days <= 30 ? 'green' : days <= 45 ? 'yellow' : 'red';
+        const daysNote = days === null ? undefined : days <= 30 ? 'Fast' : days <= 45 ? 'Normal' : days <= 60 ? 'Slow' : 'Very slow';
+        const within45 = perf.within45;
+        const lateTone = within45 === null ? 'ink' : within45 >= 80 ? 'green' : within45 >= 60 ? 'yellow' : 'red';
+        const owes = perf.outstandingCount > 0;
+        return (
+          <>
+            <div className={`flex items-center gap-4 rounded-xl border px-5 py-4 ${v?.box ?? 'border-border bg-surface'}`}>
+              <div className="text-4xl font-bold tabular-nums text-ink">{score ?? '–'}</div>
+              <div>
+                <div className="flex items-center gap-2 text-lg font-semibold text-ink"><i className={`inline-block h-3 w-3 rounded-full ${v?.dot ?? 'bg-muted'}`} />{v?.text ?? classLabel ?? 'Not enough data yet'}</div>
+                <div className="text-[12px] text-muted">Score out of 100 · {perf.total} invoices</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Big label="Pays in about" value={days === null ? '–' : `${days} days`} note={daysNote} tone={daysTone} />
+              <Big label="Paid within 45 days" value={pct(within45)} note={within45 === null ? undefined : within45 >= 80 ? 'Mostly on time' : within45 >= 60 ? 'Sometimes late' : 'Often late'} tone={lateTone} />
+              <Big label="Unpaid right now" value={owes ? formatMoney(perf.outstandingAmount) : '$0'} note={owes ? `${perf.outstandingCount} invoice${perf.outstandingCount === 1 ? '' : 's'}` : 'Nothing open'} tone={owes ? 'yellow' : 'green'} />
+            </div>
+            {perf.avgDays !== null && <SpeedBar perf={perf} />}
+            {perf.thin && <p className="text-[12px] text-yellow">Only {perf.completed} paid invoices so far, so this is a rough guide.</p>}
+          </>
+        );
+      })()}
 
       <div>
-        <div className="mb-1 flex flex-wrap items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-label">Last six months</span>
-          <div className="ml-auto flex gap-1 rounded-lg border border-border p-0.5 text-[11px]">
+        <div className="mb-1.5 flex flex-wrap items-end justify-between gap-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-label">Last six months</div>
+          <div className="flex gap-1 rounded-lg border border-border p-0.5 text-[12px]">
             {FILTERS.map((f) => (
               <button key={f.id} type="button" onClick={() => setFilter(f.id)} className={`rounded px-2.5 py-0.5 ${filter === f.id ? 'bg-accent text-white' : 'text-muted hover:text-ink'}`}>{f.label}</button>
             ))}
           </div>
         </div>
 
-        <div className="rounded-lg border border-border p-2">
-          <div className="text-[10px] font-semibold text-ink">Invoices purchased in the month <span className="font-normal text-muted">(by purchase date)</span></div>
-          <LineChart
-            months={series.map((m) => m.month)}
-            lines={[
-              { name: 'Purchased', tone: 'text-accent', values: series.map((m) => m.purchased) },
-              ...(filter === 'all'
-                ? [
-                    { name: 'Paid', tone: 'text-green', values: series.map((m) => m.paid) },
-                    { name: 'Unpaid', tone: 'text-yellow', values: series.map((m) => m.unpaid) },
-                  ]
-                : []),
-            ]}
-            onPick={(month) => setSelected({ month, view: 'purchased' })}
-          />
-          <div className="mt-3 text-[10px] font-semibold text-ink">Payments received in the month <span className="font-normal text-muted">(by payment date, any purchase month)</span></div>
-          <LineChart
-            months={series.map((m) => m.month)}
-            lines={[{ name: 'Payments', tone: 'text-accent', values: series.map((m) => m.paymentsReceived) }]}
-            labels={series.map((m) => formatMoney(m.paymentsAmount))}
-            onPick={(month) => setSelected({ month, view: 'payments' })}
-          />
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="rounded-lg border border-border p-3">
+            <div className="text-[13px] font-semibold text-ink">Invoices bought each month</div>
+            <BarChart
+              bars={series.map((m) => ({
+                month: m.month,
+                parts: filter === 'unpaid' ? [{ value: m.unpaid, tone: 'text-yellow' }] : filter === 'paid' ? [{ value: m.paid, tone: 'text-green' }] : [{ value: m.paid, tone: 'text-green' }, { value: m.unpaid, tone: 'text-yellow' }],
+                label: `${monthLabel(m.month)}: ${m.purchased} bought, ${m.paid} paid, ${m.unpaid} unpaid`,
+              }))}
+              format={(n) => String(n)}
+              onPick={(month) => setSelected({ month, view: 'purchased' })}
+            />
+            <Legend items={[{ name: 'Paid', tone: 'text-green' }, { name: 'Still unpaid', tone: 'text-yellow' }]} />
+          </div>
+          <div className="rounded-lg border border-border p-3">
+            <div className="text-[13px] font-semibold text-ink">Money received each month</div>
+            <BarChart
+              bars={series.map((m) => ({ month: m.month, parts: [{ value: m.paymentsAmount, tone: 'text-accent' }], label: `${monthLabel(m.month)}: ${m.paymentsReceived} payments, ${formatMoney(m.paymentsAmount)}` }))}
+              format={(n) => formatMoney(n)}
+              onPick={(month) => setSelected({ month, view: 'payments' })}
+            />
+          </div>
         </div>
 
-        <table className="mt-2 w-full text-[11px] leading-5">
-          <thead className="text-[10px] uppercase tracking-wider text-muted">
-            <tr>
-              <th className="px-2 text-left font-normal">Month</th>
-              <th className="border-l border-border px-2 text-right font-normal">Purchased</th><th className="px-2 text-right font-normal">Paid</th><th className="px-2 text-right font-normal">Unpaid</th><th className="px-2 text-right font-normal">% paid</th><th className="px-2 text-right font-normal">Avg days</th>
-              <th className="border-l border-border px-2 text-right font-normal">Payments in month</th><th className="px-2 text-right font-normal">Amount</th><th className="px-2 text-right font-normal">Avg days</th>
-            </tr>
-          </thead>
-          <tbody>
-            {series.map((m) => (
-              <tr key={m.month} className={`border-t ${FAINT} ${selected?.month === m.month ? 'bg-surface' : ''}`}>
-                <td className="px-2 text-ink">{monthLabel(m.month)}</td>
-                <td className="border-l border-border px-2 text-right tabular-nums"><button type="button" className="text-accent hover:underline" onClick={() => setSelected({ month: m.month, view: 'purchased' })}>{m.purchased}</button></td>
-                <td className="px-2 text-right tabular-nums text-muted">{m.paid}</td>
-                <td className="px-2 text-right tabular-nums text-muted">{m.unpaid}</td>
-                <td className="px-2 text-right tabular-nums text-ink">{pct(m.paidPct)}</td>
-                <td className="px-2 text-right tabular-nums text-muted">{m.avgDays ?? '–'}</td>
-                <td className="border-l border-border px-2 text-right tabular-nums"><button type="button" className="text-accent hover:underline" onClick={() => setSelected({ month: m.month, view: 'payments' })}>{m.paymentsReceived}</button></td>
-                <td className="px-2 text-right tabular-nums text-muted">{formatMoney(m.paymentsAmount)}</td>
-                <td className="px-2 text-right tabular-nums text-muted">{m.paymentsAvgDays ?? '–'}</td>
+        <div className="mt-3 overflow-x-auto rounded-lg border border-border">
+          <table className="w-full text-[12px] leading-6">
+            <thead className="bg-surface text-[11px] text-muted">
+              <tr>
+                <th className="px-3 text-left font-medium">Month</th>
+                <th className="px-2 text-right font-medium" title="Invoices we bought from this broker's clients that month">Bought</th>
+                <th className="px-2 text-right font-medium">Paid</th>
+                <th className="px-2 text-right font-medium">Unpaid</th>
+                <th className="px-2 text-right font-medium" title="Of the invoices bought that month, the average days they took to be paid">Days to pay</th>
+                <th className="border-l border-border px-2 text-right font-medium" title="Payments that arrived that month">Payments in</th>
+                <th className="px-3 text-right font-medium">Received</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="mt-1 text-[10px] text-muted2">“Avg days” on the left is for the invoices bought that month that have been paid so far; on the right it is for the payments that arrived that month. {data.withoutPurchaseDate > 0 ? `${data.withoutPurchaseDate} invoices without a purchase date are left out.` : ''}</p>
+            </thead>
+            <tbody>
+              {series.map((m) => (
+                <tr key={m.month} className={`border-t ${FAINT} ${selected?.month === m.month ? 'bg-surface' : ''}`}>
+                  <td className="px-3 text-ink">{monthLabel(m.month)}</td>
+                  <td className="px-2 text-right tabular-nums"><button type="button" className="text-accent hover:underline" onClick={() => setSelected({ month: m.month, view: 'purchased' })}>{m.purchased}</button></td>
+                  <td className="px-2 text-right tabular-nums text-muted">{m.paid}</td>
+                  <td className={`px-2 text-right tabular-nums ${m.unpaid > 0 ? 'text-yellow' : 'text-muted'}`}>{m.unpaid}</td>
+                  <td className="px-2 text-right tabular-nums text-muted">{m.avgDays ?? '–'}</td>
+                  <td className="border-l border-border px-2 text-right tabular-nums"><button type="button" className="text-accent hover:underline" onClick={() => setSelected({ month: m.month, view: 'payments' })}>{m.paymentsReceived}</button></td>
+                  <td className="px-3 text-right tabular-nums text-ink">{formatMoney(m.paymentsAmount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {data.withoutPurchaseDate > 0 && <p className="mt-1 text-[12px] text-muted2">{data.withoutPurchaseDate} invoices without a purchase date are left out.</p>}
+
+        <div className="mt-5 text-[11px] font-semibold uppercase tracking-wider text-label">Clients</div>
+        <div className="mt-1.5 overflow-x-auto rounded-lg border border-border">
+          <table className="w-full text-[12px] leading-6">
+            <thead className="bg-surface text-[11px] text-muted">
+              <tr><th className="px-3 text-left font-medium">Client</th><th className="px-2 text-right font-medium">Invoices</th><th className="px-2 text-right font-medium">Avg days to pay</th><th className="px-2 text-right font-medium">Unpaid</th><th className="px-3 text-right font-medium">Unpaid amount</th></tr>
+            </thead>
+            <tbody>
+              {clients.map((c) => (
+                <tr key={c.name} className={`border-t ${FAINT}`}>
+                  <td className="max-w-[16rem] truncate px-3 text-ink" title={c.name}>{c.name || 'Unknown client'}</td>
+                  <td className="px-2 text-right tabular-nums text-muted">{c.invoices}</td>
+                  <td className="px-2 text-right tabular-nums text-muted">{c.days.length ? Math.round(c.days.reduce((t, d) => t + d, 0) / c.days.length) : '–'}</td>
+                  <td className={`px-2 text-right tabular-nums ${c.unpaid > 0 ? 'text-yellow' : 'text-muted'}`}>{c.unpaid}</td>
+                  <td className="px-3 text-right tabular-nums text-ink">{c.unpaidAmount > 0 ? formatMoney(c.unpaidAmount) : '–'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
 
         {chosen && selected && (
           <div className="mt-2 rounded-lg border border-border">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-1 text-[11px]">
+            <div className="flex items-center gap-3 border-b border-border px-3 py-1.5 text-[12px]">
               <span className="font-semibold text-ink">{monthLabel(chosen.month)}</span>
-              <button type="button" onClick={() => setSelected({ month: chosen.month, view: 'purchased' })} className={selected.view === 'purchased' ? 'text-accent' : 'text-muted'}>Purchased ({chosen.cohortRows.length})</button>
-              <button type="button" onClick={() => setSelected({ month: chosen.month, view: 'payments' })} className={selected.view === 'payments' ? 'text-accent' : 'text-muted'}>Payments received ({chosen.paymentRows.length})</button>
+              <button type="button" onClick={() => setSelected({ month: chosen.month, view: 'purchased' })} className={selected.view === 'purchased' ? 'font-medium text-accent' : 'text-muted'}>Bought ({chosen.cohortRows.length})</button>
+              <button type="button" onClick={() => setSelected({ month: chosen.month, view: 'payments' })} className={selected.view === 'payments' ? 'font-medium text-accent' : 'text-muted'}>Payments received ({chosen.paymentRows.length})</button>
               <button type="button" onClick={() => setSelected(null)} className="ml-auto text-muted hover:text-ink">Close</button>
             </div>
             <InvoiceList rows={selected.view === 'purchased' ? chosen.cohortRows : chosen.paymentRows} empty="No invoices for this month with the current filter." />
