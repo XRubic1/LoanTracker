@@ -99,10 +99,12 @@ export async function syncAccount(
   const runId = Number(run.id);
 
   try {
-    const [allInvoices, batches, tracked] = await Promise.all([
+    const [allInvoices, batches, tracked, paid] = await Promise.all([
       listLastYearInvoices(session),
       listRecentBatches(session, BATCH_LOOKBACK_DAYS),
       admin.from('aging_invoices').select('invoice_key, broker_key').eq('account_id', account.id),
+      // Asked for alongside the rest; a failure is kept and reported with the history below.
+      opts.withHistory ? paymentDays(session).catch((err: unknown) => (err instanceof Error ? err : new Error('failed'))) : null,
     ]);
     if (tracked.error) throw new Error(tracked.error.message);
     // A one-broker refresh looks at that broker's invoices only.
@@ -130,7 +132,8 @@ export async function syncAccount(
     if (opts.withHistory) {
       // The payment history is a second job: if it fails the aging list above is still correct, and the run says so.
       try {
-        await saveBrokerHistory(admin, account.id, invoices, await paymentDays(session), purchaseDates(batches), only);
+        if (paid instanceof Error) throw paid;
+        await saveBrokerHistory(admin, account.id, invoices, paid ?? new Map(), purchaseDates(batches), only);
       } catch (err) {
         historyWarning = `History not refreshed: ${err instanceof Error ? err.message : 'failed'}`.slice(0, 500);
       }

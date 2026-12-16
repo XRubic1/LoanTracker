@@ -5,6 +5,7 @@
 import { getReserveReport, listLastYearInvoices, listRecentBatches, type PortalInvoice, type PortalSession } from '../_shared/truPortal.ts';
 import { parseReserveRows } from '../../../src/lib/reserveAnalysis.ts';
 import type { Admin } from '../_shared/portalAccess.ts';
+import { atMost } from '../../../src/lib/inBatches.ts';
 
 const WORDS = /\b(INC|LLC|LTD|CORP|CORPORATION|CO|COMPANY|LP|LLP)\b/g;
 
@@ -25,11 +26,15 @@ const us = (d: Date) => `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${Strin
 export async function paymentDays(session: PortalSession): Promise<Map<number, string>> {
   const paid = new Map<number, string>();
   const end = new Date();
-  for (let w = 0; w < 4; w += 1) {
+  const windows = await atMost(2, [0, 1, 2, 3], (w) => {
     const to = new Date(end.getTime() - w * 91 * 86_400_000);
     const from = new Date(to.getTime() - 91 * 86_400_000);
-    const rows = parseReserveRows(await getReserveReport(session, us(from), us(to)).catch(() => []));
-    for (const r of rows) {
+    const read = () => getReserveReport(session, us(from), us(to));
+    // A missed window would blank paid dates, so a refused one is asked once more before it is given up.
+    return read().catch(read).catch(() => []);
+  });
+  for (const window of windows) {
+    for (const r of parseReserveRows(window)) {
       if (r.invoiceKey <= 0 || !r.date || !/^pmt$/i.test(r.activity.trim())) continue;
       const cur = paid.get(r.invoiceKey);
       if (!cur || r.date > cur) paid.set(r.invoiceKey, r.date);

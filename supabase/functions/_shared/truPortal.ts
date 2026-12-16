@@ -1,4 +1,5 @@
 /** TruFunding ClientWeb portal: login, batches, file upload, process. Same calls the portal's own page makes. */
+import { atMost } from '../../../src/lib/inBatches.ts';
 import {
   INVOICE_IMAGE_PATH,
   INVOICE_INPUT_PATH,
@@ -253,13 +254,15 @@ async function lastYearRows(session: PortalSession): Promise<PortalInvoice[]> {
   if (whole.length < PORTAL_CAP) return whole;
   const merged = new Map<number, PortalInvoice>();
   const start = aYearBefore(now);
+  const windows: [Date, Date][] = [];
   for (let step = 0; step < 4; step += 1) {
     const from = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + step * 3, start.getUTCDate()));
     const next = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + (step + 1) * 3, start.getUTCDate()));
     const to = step === 3 || next > now ? now : next;
-    for (const invoice of await invoiceRows(session, { lastYear: true }, [from, to])) merged.set(invoice.invoiceKey, invoice);
+    windows.push([from, to]);
     if (to === now) break;
   }
+  for (const rows of await atMost(3, windows, (w) => invoiceRows(session, { lastYear: true }, w))) for (const invoice of rows) merged.set(invoice.invoiceKey, invoice);
   return [...merged.values()];
 }
 
@@ -635,9 +638,11 @@ export async function listRecentBatches(session: PortalSession, days: number): P
   const DAY = 24 * 60 * 60 * 1000;
   const end = Date.now();
   const found = new Map<number, PortalBatchSummary>();
-  for (let from = end - days * DAY; from < end; from += 90 * DAY) {
-    const to = Math.min(end, from + 90 * DAY);
-    for (const hit of await scheduleRows(session, usDate(new Date(from)), usDate(new Date(to)))) {
+  const starts: number[] = [];
+  for (let from = end - days * DAY; from < end; from += 90 * DAY) starts.push(from);
+  const windows = await atMost(3, starts, (from) => scheduleRows(session, usDate(new Date(from)), usDate(new Date(Math.min(end, from + 90 * DAY)))));
+  for (const rows of windows) {
+    for (const hit of rows) {
       const postDate = portalDate(hit.PostDate);
       const transKey = Number(hit.TransKey);
       if (!postDate || !Number.isFinite(transKey)) continue;
