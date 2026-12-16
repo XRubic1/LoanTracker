@@ -202,7 +202,9 @@ export function AdminClientsTab() {
   const stopPull = useRef(false);
   const [setup, setSetup] = useState<ClientLoanSummary | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
-  const [moving, setMoving] = useState<ClientLoanSummary | null>(null);
+  /** Rows picked with Ctrl+click (Cmd on a Mac), and those the move window is open for. */
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState<ClientLoanSummary[] | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -324,6 +326,16 @@ export function AdminClientsTab() {
     });
   }, [summaries, search, viewFilter, webOf]);
 
+  const canMove = useCallback((r: ClientLoanSummary) => r.companyId != null && !!owners.get(r.companyId), [owners]);
+  const togglePick = (key: string) =>
+    setPicked((p) => {
+      const next = new Set(p);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  /** Picks stay while searching or filtering, so clients can be gathered from several searches. */
+  const pickedRows = useMemo(() => summaries.filter((r) => picked.has(r.key)), [summaries, picked]);
+
   const stats = useMemo(() => {
     const risky = summaries.filter((r) => r.risks.length > 0).length;
     const openLoans = summaries.reduce((s, r) => s + r.openLoans, 0);
@@ -433,6 +445,18 @@ export function AdminClientsTab() {
         {!loading && (
           <span className="text-[11px] text-muted2">{filtered.length} shown</span>
         )}
+        {pickedRows.length > 0 ? (
+          <span className="flex items-center gap-2 text-[11px]">
+            <button type="button" onClick={() => setMoving(pickedRows)} className="rounded btn-primary px-2 py-1 font-medium">
+              Move {pickedRows.length} selected
+            </button>
+            <button type="button" onClick={() => setPicked(new Set())} className="text-muted2 underline hover:text-ink">
+              Clear
+            </button>
+          </span>
+        ) : (
+          <span className="text-[11px] text-muted2">Ctrl+click to select several</span>
+        )}
         {duplicateCount > 0 && (
           <button
             type="button"
@@ -497,8 +521,12 @@ export function AdminClientsTab() {
                 {filtered.map((r) => (
                   <tr
                     key={r.key}
-                    className="border-b border-border last:border-b-0 row-hover cursor-pointer"
-                    onClick={() => setSelected(r)}
+                    className={`border-b border-border last:border-b-0 row-hover cursor-pointer select-none ${picked.has(r.key) ? 'bg-accent/15' : ''}`}
+                    aria-selected={picked.has(r.key)}
+                    onClick={(e) => {
+                      if (!e.ctrlKey && !e.metaKey) setSelected(r);
+                      else if (canMove(r)) togglePick(r.key);
+                    }}
                   >
                     <td className="px-3 py-1 font-medium text-ink text-accent hover:underline">
                       {r.clientName}
@@ -552,7 +580,7 @@ export function AdminClientsTab() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setMoving(r);
+                            setMoving([r]);
                           }}
                           className="ml-2 text-[11px] underline hover:text-ink"
                           title="Move this client to another team"
@@ -608,18 +636,17 @@ export function AdminClientsTab() {
           }}
         />
       )}
-      {moving && moving.companyId != null && (
+      {moving && (
         <TransferClientModal
-          clientName={moving.clientName}
-          fromTeam={moving.companyName ?? 'its team'}
-          fromOwnerId={owners.get(moving.companyId) ?? ''}
+          clients={moving.filter(canMove).map((r) => ({ key: r.key, name: r.clientName, team: r.companyName ?? 'its team', ownerId: owners.get(r.companyId!)! }))}
           teams={companies.flatMap((c) => {
             const ownerId = owners.get(c.id);
-            return ownerId && ownerId !== owners.get(moving.companyId!) ? [{ ownerId, name: c.name }] : [];
+            return ownerId ? [{ ownerId, name: c.name }] : [];
           })}
           onClose={() => setMoving(null)}
-          onMoved={() => {
-            setMoving(null);
+          onMoved={(keys) => {
+            // The window stays to say what was refused; those stay selected.
+            setPicked((p) => new Set([...p].filter((k) => !keys.includes(k))));
             setFull(null);
             void load();
           }}
