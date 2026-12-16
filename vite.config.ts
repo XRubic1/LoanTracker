@@ -17,8 +17,8 @@ const appVersion: string = JSON.parse(readFileSync(path.join(__dirname, 'package
 const urgentSince: number = JSON.parse(readFileSync(path.join(__dirname, 'urgent-update.json'), 'utf8')).since;
 
 export default defineConfig({
-  // Required for GitHub Pages: app is served at https://<user>.github.io/LoanTracker/
-  base: '/LoanTracker/',
+  // Vercel serves the app at the root; GitHub Pages serves it at https://<user>.github.io/LoanTracker/
+  base: process.env.VERCEL ? '/' : '/LoanTracker/',
   define: { __BUILD_ID__: JSON.stringify(buildId), __APP_VERSION__: JSON.stringify(appVersion) },
   plugins: [
     react(),
