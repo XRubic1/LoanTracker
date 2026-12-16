@@ -3,6 +3,7 @@
  * Scores come from database figures only; the AI never sets them.
  */
 import { Fragment, useCallback, useEffect, useState } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import { loadBrokerList, loadBrokerScores, loadRiskConfig, recalculateScores, type ConfigReply, type ListQuery, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { BrokerProfileTop, MOVE_TEXT, MOVE_TONE, STATUS_TONE } from '@/components/BrokerProfileTop';
 import { movement, STATUS_LABEL } from '@/lib/brokerStatus';
@@ -38,17 +39,23 @@ function Breakdown({ b }: { b: BrokerScore }) {
   );
 }
 
+/** What the tab last showed, kept while the app is open so coming back to it does not start from nothing. */
+let kept: { user: string; lists: Map<string, ListReply>; query: ListQuery; config: ConfigReply | null } | null = null;
+
 export function BrokerRiskPage() {
+  const user = useAuth().user?.id ?? '';
+  if (kept?.user !== user) kept = null;
+  const startQuery = kept?.query ?? { page: 0, search: '', classification: '', status: '', sort: 'score' as const, dir: 'asc' as const, exposureOnly: false };
   const [tab, setTab] = useState<'brokers' | 'settings' | 'audit'>('brokers');
-  const [scores, setScores] = useState<ListReply | null>(null);
-  const [config, setConfig] = useState<ConfigReply | null>(null);
+  const [scores, setScores] = useState<ListReply | null>(() => kept?.lists.get(JSON.stringify(startQuery)) ?? null);
+  const [config, setConfig] = useState<ConfigReply | null>(() => kept?.config ?? null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
   // The list is slim; the full parameter breakdown of the opened broker is fetched on its own.
   const [detail, setDetail] = useState<ScoredBroker | null>(null);
-  const [search, setSearch] = useState('');
-  const [query, setQuery] = useState<ListQuery>({ page: 0, search: '', classification: '', status: '', sort: 'score', dir: 'asc', exposureOnly: false });
+  const [search, setSearch] = useState(startQuery.search);
+  const [query, setQuery] = useState<ListQuery>(startQuery);
   const [nonce, setNonce] = useState(0);
   const [recalc, setRecalc] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
   const [collecting, setCollecting] = useState<{ done: number; total: number; failed: number } | null>(null);
@@ -56,8 +63,13 @@ export function BrokerRiskPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    // Show what this view held last time while the new answer is on its way.
+    const before = kept?.lists.get(JSON.stringify(query));
+    if (before) setScores(before);
     try {
       const s = await loadBrokerList(query);
+      kept = { user, lists: kept?.lists ?? new Map(), query, config: kept?.config ?? null };
+      kept.lists.set(JSON.stringify(query), s);
       setScores(s);
       setError(null);
     } catch (e) {
@@ -65,12 +77,15 @@ export function BrokerRiskPage() {
     } finally {
       setLoading(false);
     }
-  }, [query]);
+  }, [query, user]);
   useEffect(() => {
     void load();
   }, [load]);
   useEffect(() => {
-    loadRiskConfig().then(setConfig, () => undefined);
+    loadRiskConfig().then((c) => {
+      if (kept) kept.config = c;
+      setConfig(c);
+    }, () => undefined);
   }, []);
   // Typing in the search box waits a moment, then goes back to the first page.
   useEffect(() => {

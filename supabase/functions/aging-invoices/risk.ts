@@ -206,24 +206,31 @@ async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<
   const status = String(body.status ?? '');
   if (isStatus(status)) q = q.eq('status', status);
   if (body.exposureOnly === true) q = q.gt('aging_count', 0);
-  const { data, count, error } = await q.order(sortCol, { ascending: asc, nullsFirst: false }).order('broker_key').range(page * size, page * size + size - 1);
+  // Everything that does not depend on the page of brokers is asked for at the same time.
+  const summary = () => ctx.admin.from('broker_risk_summary');
+  const [pageReply, latestReply, totalReply, accounts, times] = await Promise.all([
+    q.order(sortCol, { ascending: asc, nullsFirst: false }).order('broker_key').range(page * size, page * size + size - 1),
+    summary().select('calculated_at, config_version').eq('owner_id', ctx.ownerId).eq('scope', scope).order('calculated_at', { ascending: false }).limit(1).maybeSingle(),
+    summary().select('broker_key', { count: 'exact', head: true }).eq('owner_id', ctx.ownerId).eq('scope', scope),
+    ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ctx.ownerId)(ctx.admin.from('portal_upload_accounts').select('id, label')).order('id').range(from, to)),
+    ctx.admin.rpc('last_sync_times'),
+  ]);
+  const { data, count, error } = pageReply;
   if (error) return { status: 500, body: { error: error.message } };
+  if (times.error) return { status: 500, body: { error: times.error.message } };
+  const latest = latestReply.data;
+  const total = totalReply.count;
   const keys = (data ?? []).map((r) => String(r.broker_key));
-  const profiles = new Map<string, ProfileRow>();
-  if (keys.length) {
-    const { data: ps } = await ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId).in('broker_key', keys);
-    for (const p of (ps ?? []) as ProfileRow[]) profiles.set(p.broker_key, p);
-  }
-  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('calculated_at, config_version').eq('owner_id', ctx.ownerId).eq('scope', scope).order('calculated_at', { ascending: false }).limit(1).maybeSingle();
-  const { count: total } = await ctx.admin.from('broker_risk_summary').select('broker_key', { count: 'exact', head: true }).eq('owner_id', ctx.ownerId).eq('scope', scope);
-  const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ctx.ownerId)(ctx.admin.from('portal_upload_accounts').select('id, label')).order('id').range(from, to));
   const ids = accounts.map((a) => Number(a.id));
-  const missing = ids.length ? await forAccounts(ctx.scopeAll, ids)(ctx.admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null) : { count: 0 };
-  const runs = ids.length ? await ctx.fetchAll<Record<string, unknown>>((from, to) => forAccounts(ctx.scopeAll, ids)(ctx.admin.from('aging_sync_runs').select('account_id, finished_at').eq('status', 'ok').not('finished_at', 'is', null)).order('finished_at', { ascending: false }).order('id', { ascending: false }).range(from, to)) : [];
-  const readAt = new Map<number, string>();
-  for (const r of runs) if (!readAt.has(Number(r.account_id))) readAt.set(Number(r.account_id), String(r.finished_at));
-  const clientReads = accounts.map((a) => ({ id: Number(a.id), label: String(a.label ?? ''), lastReadAt: readAt.get(Number(a.id)) ?? null }));
-  const lastReadAt = [...readAt.values()].sort().pop() ?? null;
+  const [profileReply, missing] = await Promise.all([
+    keys.length ? ctx.admin.from('broker_profiles').select('*').eq('owner_id', ctx.ownerId).in('broker_key', keys) : Promise.resolve({ data: [] }),
+    ids.length ? forAccounts(ctx.scopeAll, ids)(ctx.admin.from('broker_credit_invoices').select('invoice_key', { count: 'exact', head: true })).is('purchase_date', null) : Promise.resolve({ count: 0 }),
+  ]);
+  const profiles = new Map<string, ProfileRow>();
+  for (const p of (profileReply.data ?? []) as ProfileRow[]) profiles.set(p.broker_key, p);
+  const readAt = (times.data ?? {}) as Record<string, string>;
+  const clientReads = accounts.map((a) => ({ id: Number(a.id), label: String(a.label ?? ''), lastReadAt: readAt[String(a.id)] ?? null }));
+  const lastReadAt = clientReads.map((c) => c.lastReadAt ?? '').sort().pop() || null;
   return {
     status: 200,
     body: {
