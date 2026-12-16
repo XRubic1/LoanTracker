@@ -25,7 +25,7 @@ export interface SyncAllResult {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
-export async function syncAllAgingAndRisk(onProgress: (p: SyncAllProgress) => void): Promise<SyncAllResult> {
+export async function syncAllAgingAndRisk(onProgress: (p: SyncAllProgress) => void, full = false): Promise<SyncAllResult> {
   const { accounts } = await listAgingAccounts();
   const out: SyncAllResult = { clients: accounts.length, failed: 0, firstError: '', agingFound: 0, noPurchaseDate: 0, historyWarnings: 0, brokersScored: 0 };
   let cursor = 0;
@@ -37,7 +37,7 @@ export async function syncAllAgingAndRisk(onProgress: (p: SyncAllProgress) => vo
       while (cursor < accounts.length) {
         const a = accounts[cursor++];
         try {
-          const r = (await syncAgingAccount(a.id)).result;
+          const r = (await syncAgingAccount(a.id, full)).result;
           out.agingFound += r.added + r.updated;
           out.noPurchaseDate += r.noPurchaseDate;
           if (r.historyWarning) out.historyWarnings += 1;

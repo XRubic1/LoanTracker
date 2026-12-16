@@ -10,6 +10,8 @@ import { decryptPassword, resolveCaller, type AccountRow, type Admin } from '../
 import { buildAgingReview } from './agingReview.ts';
 import { buildInvoiceDetail } from './invoiceDetail.ts';
 import { collectBrokerHistory } from './brokerCollect.ts';
+import { syncAccount } from '../aging-invoices/sync.ts';
+import { savedInvoices } from '../aging-invoices/delta.ts';
 import { buildReserveReport, readReserveLedger } from './reserveReport.ts';
 import {
   getAnalysisSnapshot,
@@ -773,11 +775,29 @@ Deno.serve(async (req) => {
       }
     }
 
-    // Invoices still open, read live from the portal; the app works out how old they are.
+    // Invoices still open, from the saved copy the syncs keep; the app works out how old they are. `fresh` reads what
+    // changed since the last sync first. A client never synced is still read live.
     if (action === 'open_invoices') {
       try {
+        const readState = async () => (await admin.from('client_sync_state').select('read_at').eq('account_id', account.id).maybeSingle()).data as { read_at: string } | null;
+        let state = await readState();
+        if (body.fresh === true) {
+          try {
+            await syncAccount(admin, account, await login(account), todayEt(), 'manual', { id: caller.userId, label: caller.email || caller.userId }, { withHistory: true });
+            state = await readState();
+          } catch (err) {
+            // Already running, or the portal is down: show the saved invoices with their own time.
+            if (!state) throw err;
+          }
+        }
+        if (state) {
+          const open = (await savedInvoices(admin, account.id))
+            .filter((r) => Number(r.balance) > 0 && r.invoice_date)
+            .map((r) => ({ invoiceKey: Number(r.invoice_key), invoiceNo: r.invoice_no ?? '', broker: r.broker_name, amount: Number(r.amount), balance: Number(r.balance), date: r.invoice_date as string }));
+          return json({ ok: true, invoices: open, readAt: state.read_at });
+        }
         const session = await login(account);
-        return json({ ok: true, invoices: await listOpenInvoices(session) });
+        return json({ ok: true, invoices: await listOpenInvoices(session), readAt: new Date().toISOString() });
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : 'Could not read the open invoices.' }, 502);
       }

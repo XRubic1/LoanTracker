@@ -3,7 +3,7 @@
  * buckets, open a bucket to see its invoices, click an invoice for who is on it, the expected pay date and what is wrong.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadInvoiceDetail, loadOpenInvoices, loadReserves, type InvoiceDetail, type OpenInvoice, type ReserveClient } from '@/lib/clientAnalysisApi';
+import { loadInvoiceDetail, loadOpenInvoices, loadReserves, openInvoicesReadAt, type InvoiceDetail, type OpenInvoice, type ReserveClient } from '@/lib/clientAnalysisApi';
 import { invoiceAge } from '@/lib/arAging';
 import { arGap, BUCKETS, bucketize, bucketOf, GAP_MIN, overdueSum, type Bucket, type Buckets } from '@/lib/agingBuckets';
 import { formatMoney } from '@/lib/reserveAnalysis';
@@ -190,9 +190,9 @@ export function AgingPage() {
   const today = todayEt();
   const started = useRef(false);
 
-  const fetchOne = useCallback(async (id: number) => {
+  const fetchOne = useCallback(async (id: number, fresh = false) => {
     try {
-      cache.set(id, await loadOpenInvoices(id));
+      cache.set(id, await loadOpenInvoices(id, fresh));
     } catch {
       cache.set(id, 'error');
     }
@@ -210,7 +210,7 @@ export function AgingPage() {
         Array.from({ length: Math.min(PARALLEL, todo.length) }, async () => {
           while (cursor < todo.length) {
             const c = todo[cursor++];
-            await fetchOne(c.id);
+            await fetchOne(c.id, force);
             setProgress({ done: ++done, total: todo.length });
           }
         })
@@ -291,6 +291,9 @@ export function AgingPage() {
     </th>
   );
 
+  /** The oldest read among the clients on screen. */
+  const oldestRead = clients?.map((c) => openInvoicesReadAt.get(c.id)).filter((d): d is string => !!d).sort()[0];
+
   const toggle = (id: number) => {
     setOpenBucket(null);
     setOpenId((cur) => (cur === id ? null : id));
@@ -305,6 +308,7 @@ export function AgingPage() {
       <div className="mb-2 flex items-center justify-between">
         <h1 className="text-lg font-semibold text-ink">Client Aging</h1>
         <div className="flex items-center gap-2">
+          {oldestRead && <span className="text-[11px] text-muted">Invoices as of {new Date(oldestRead).toLocaleString()}</span>}
           <button
             type="button"
             onClick={() => setOnlyGaps((v) => !v)}

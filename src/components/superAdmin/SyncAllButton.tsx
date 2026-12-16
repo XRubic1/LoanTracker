@@ -16,14 +16,14 @@ export function SyncAllButton() {
     loadFullSyncStatus().then(setStatus, () => undefined);
   }, []);
 
-  const start = async (confirmText: string) => {
+  const start = async (confirmText: string, full = false) => {
     if (running.current) return;
     if (!window.confirm(confirmText)) return;
     running.current = true;
     setResult(null);
     setError(null);
     try {
-      setResult(await syncAllAgingAndRisk(setProgress));
+      setResult(await syncAllAgingAndRisk(setProgress, full));
       loadFullSyncStatus().then(setStatus, () => undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The sync did not finish.');
@@ -50,7 +50,7 @@ export function SyncAllButton() {
           <span className="text-muted2">Already synced today{status?.lastFullSyncAt ? ` at ${when(status.lastFullSyncAt)}` : ''}{status?.lastFullSyncBy ? ` by ${status.lastFullSyncBy}` : ''}.</span>
           <button
             type="button"
-            onClick={() => start('A full sync already ran today. Read every client again and recalculate all broker scores anyway? This can take several minutes.')}
+            onClick={() => start('A full sync already ran today. Read every client again in full and recalculate all broker scores anyway? This can take several minutes.', true)}
             className="rounded border border-yellow/40 px-2.5 py-1 font-medium text-yellow hover:bg-yellow/10"
           >
             Run anyway

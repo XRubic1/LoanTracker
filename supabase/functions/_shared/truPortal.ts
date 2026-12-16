@@ -244,11 +244,25 @@ export async function listLastYearInvoices(session: PortalSession): Promise<Port
 /** The portal may cap one list at about this many rows (see findBatch). */
 const PORTAL_CAP = 1000;
 
+/** The last year's invoices, and whether the portal sent them all (no search hit its cap). */
+export async function listLastYearComplete(session: PortalSession): Promise<{ invoices: PortalInvoice[]; complete: boolean }> {
+  const cut = { off: false };
+  const invoices = await lastYearRows(session, cut);
+  return { invoices, complete: !cut.off };
+}
+
+/** Every invoice dated on or after `from`; null when the portal cut the list off, so it cannot be trusted as complete. */
+export async function listInvoicesSince(session: PortalSession, from: Date): Promise<PortalInvoice[] | null> {
+  const rows = await invoiceRows(session, { lastYear: true }, [from, new Date()]);
+  return rows.length < PORTAL_CAP ? rows : null;
+}
+
+
 /**
  * Every invoice of the last year with only the dates filled in. When the portal answers with its cap or more,
  * the list is cut off and the search is repeated for each 3-month window, merged by invoice key.
  */
-async function lastYearRows(session: PortalSession): Promise<PortalInvoice[]> {
+async function lastYearRows(session: PortalSession, cut: { off: boolean } = { off: false }): Promise<PortalInvoice[]> {
   const now = new Date();
   const whole = await invoiceRows(session, { lastYear: true });
   if (whole.length < PORTAL_CAP) return whole;
@@ -262,7 +276,10 @@ async function lastYearRows(session: PortalSession): Promise<PortalInvoice[]> {
     windows.push([from, to]);
     if (to === now) break;
   }
-  for (const rows of await atMost(3, windows, (w) => invoiceRows(session, { lastYear: true }, w))) for (const invoice of rows) merged.set(invoice.invoiceKey, invoice);
+  for (const rows of await atMost(3, windows, (w) => invoiceRows(session, { lastYear: true }, w))) {
+    if (rows.length >= PORTAL_CAP) cut.off = true;
+    for (const invoice of rows) merged.set(invoice.invoiceKey, invoice);
+  }
   return [...merged.values()];
 }
 

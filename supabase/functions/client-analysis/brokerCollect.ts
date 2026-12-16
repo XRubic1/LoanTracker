@@ -50,6 +50,19 @@ export function purchaseDates(batches: { batchNo: number; postDate: string | nul
   return purchase;
 }
 
+export interface SavedInvoice {
+  invoice_key: number;
+  invoice_no: string | null;
+  broker_name: string;
+  debtor_key: number | null;
+  amount: number;
+  balance: number;
+  invoice_date: string | null;
+  purchase_date: string | null;
+  paid_date: string | null;
+  batch_no: string | null;
+}
+
 /** Saves invoices into broker_credit_invoices; `onlyBrokerKey` limits it to one broker (the manual refresh). */
 export async function saveBrokerHistory(
   admin: Admin,
@@ -57,7 +70,9 @@ export async function saveBrokerHistory(
   invoices: PortalInvoice[],
   paid: Map<number, string>,
   purchase: Map<string, string>,
-  onlyBrokerKey?: string
+  onlyBrokerKey?: string,
+  /** What is already saved, kept where a short read does not say (a paid day, a purchase date). */
+  saved?: Map<number, SavedInvoice>
 ): Promise<{ invoices: number; withPaidDate: number }> {
   const now = new Date().toISOString();
   const rows = invoices
@@ -72,8 +87,9 @@ export async function saveBrokerHistory(
       amount: i.amount,
       balance: i.balance,
       invoice_date: i.invoiceDate,
-      paid_date: i.balance <= 0 ? paid.get(i.invoiceKey) ?? null : null,
-      purchase_date: purchase.get(String(i.batchNo).trim()) ?? null,
+      paid_date: i.balance <= 0 ? paid.get(i.invoiceKey) ?? saved?.get(i.invoiceKey)?.paid_date ?? null : null,
+      purchase_date: purchase.get(String(i.batchNo).trim()) ?? saved?.get(i.invoiceKey)?.purchase_date ?? null,
+      batch_no: String(i.batchNo).trim() || null,
       refreshed_at: now,
     }))
     .filter((r) => r.broker_key && (!onlyBrokerKey || r.broker_key === onlyBrokerKey));

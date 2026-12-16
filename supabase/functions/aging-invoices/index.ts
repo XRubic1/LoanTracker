@@ -470,7 +470,7 @@ Deno.serve(async (req) => {
       const account = await ownedAccount(admin, ownerId, body.accountId, scopeAll);
       if (!account) return json({ error: 'Login not found.' }, 404);
       try {
-        const result = await syncAccount(admin, account, await login(account), todayEt(), 'manual', { id: caller.userId, label: caller.email || caller.userId }, { withHistory: true });
+        const result = await syncAccount(admin, account, await login(account), todayEt(), 'manual', { id: caller.userId, label: caller.email || caller.userId }, { withHistory: true, full: body.full === true });
         return json({ ok: true, result });
       } catch (err) {
         return json({ error: err instanceof Error ? err.message : 'Could not synchronise.' }, 502);

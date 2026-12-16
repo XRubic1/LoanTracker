@@ -76,7 +76,7 @@ export const removeCategory = (categoryId: number) => call<{ categories: Invoice
 export const setInvoiceCategories = (accountId: number, invoiceKey: number, add: number[], remove: number[]) =>
   call<{ categoryIds: number[] }>({ action: 'set_categories', accountId, invoiceKey, add, remove });
 export const loadInvoiceNotes = (accountId: number, invoiceKey: number) => call<{ notes: PortalNote[] }>({ action: 'notes', accountId, invoiceKey });
-export const syncAgingAccount = (accountId: number) => call<{ result: SyncResult }>({ action: 'sync', accountId });
+export const syncAgingAccount = (accountId: number, full = false) => call<{ result: SyncResult }>({ action: 'sync', accountId, full });
 
 export interface SummaryRecord {
   id: number;

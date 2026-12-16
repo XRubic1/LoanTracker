@@ -330,10 +330,14 @@ export async function reviewOldInvoices(accountId: number): Promise<AgingReview>
 }
 
 /** Invoices still open in the portal, read live. */
-export async function loadOpenInvoices(accountId: number): Promise<OpenInvoice[]> {
-  const raw = await call<{ ok: true; invoices: OpenInvoice[] }>({ action: 'open_invoices', accountId });
+export async function loadOpenInvoices(accountId: number, fresh = false): Promise<OpenInvoice[]> {
+  const raw = await call<{ ok: true; invoices: OpenInvoice[]; readAt?: string }>({ action: 'open_invoices', accountId, fresh });
+  if (raw.readAt) openInvoicesReadAt.set(accountId, raw.readAt);
   return raw.invoices;
 }
+
+/** When each client's open invoices were last read from the portal. */
+export const openInvoicesReadAt = new Map<number, string>();
 
 /** Reads the portal live: one client's reserve lines after `since` (YYYY-MM-DD). */
 export async function loadReserveLedger(accountId: number, since: string): Promise<ReserveLedger> {

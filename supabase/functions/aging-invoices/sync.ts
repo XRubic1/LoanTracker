@@ -3,12 +3,14 @@
  * older than 45 days (by purchase date), refreshes the ones already listed, and removes the ones now paid.
  * Idempotent and safe to retry; paid invoices leave the list but their categories, notes and history stay. Never calls the AI.
  */
-import { listLastYearInvoices, listRecentBatches, type PortalSession } from '../_shared/truPortal.ts';
+import { listLastYearComplete, listRecentBatches, type PortalSession } from '../_shared/truPortal.ts';
 import type { AccountRow, Admin } from '../_shared/portalAccess.ts';
 import { brokerKeyOf, paymentDays, purchaseDates, saveBrokerHistory } from '../client-analysis/brokerCollect.ts';
 import { decryptPassword } from '../_shared/portalAccess.ts';
 import { normalizePortalUrl, portalLogin } from '../_shared/truPortal.ts';
 import { planSync } from '../../../src/lib/agingInvoices.ts';
+import { canReadChangesOnly, goneInvoices, type SyncState } from '../../../src/lib/deltaSync.ts';
+import { readChanges, savedInvoices } from './delta.ts';
 
 /** Batches are looked up this far back (days) to find each invoice's purchase date. */
 const BATCH_LOOKBACK_DAYS = 430;
@@ -51,6 +53,8 @@ export interface SyncOptions {
   brokerKey?: string;
   /** Also refresh the broker payment history (purchase and payment dates) from the same read. */
   withHistory?: boolean;
+  /** Read the whole year even when only the changes would do. */
+  full?: boolean;
 }
 
 export type SyncTrigger = 'manual' | 'cron' | 'refresh' | 'hourly';
@@ -98,9 +102,25 @@ export async function syncAccount(
   if (runError || !run) throw new Error(runError?.message ?? 'Could not start the synchronisation.');
   const runId = Number(run.id);
 
+  const startedAt = new Date().toISOString();
   try {
-    const [allInvoices, batches, tracked, paid] = await Promise.all([
-      listLastYearInvoices(session),
+    // Only what changed since the last read, when that read is recent and of the same login.
+    const { data: stateRow } = await admin.from('client_sync_state').select('full_read_at, read_at, username').eq('account_id', account.id).maybeSingle();
+    const state = stateRow as SyncState | null;
+    let mode = 'full';
+    if (!opts.full && !opts.brokerKey && opts.withHistory && canReadChangesOnly(state, account.username, new Date())) {
+      const changes = await readChanges(admin, account, session, state);
+      if ('fallback' in changes) mode = `full: ${changes.fallback}`;
+      else {
+        const counts = await listFromSaved(admin, account, today);
+        const { error } = await admin.from('client_sync_state').update({ read_at: startedAt }).eq('account_id', account.id);
+        if (error) throw new Error(error.message);
+        return await finish(admin, account, trigger, actor, { runId, processed: changes.fetched, ...counts, historyWarning: null }, 'changes');
+      }
+    }
+
+    const [{ invoices: allInvoices, complete }, batches, tracked, paid] = await Promise.all([
+      listLastYearComplete(session),
       listRecentBatches(session, BATCH_LOOKBACK_DAYS),
       admin.from('aging_invoices').select('invoice_key, broker_key').eq('account_id', account.id),
       // Asked for alongside the rest; a failure is kept and reported with the history below.
@@ -134,6 +154,11 @@ export async function syncAccount(
       try {
         if (paid instanceof Error) throw paid;
         await saveBrokerHistory(admin, account.id, invoices, paid ?? new Map(), purchaseDates(batches), only);
+        if (!only) {
+          if (complete) await dropGone(admin, account.id, invoices.map((i) => i.invoiceKey));
+          const { error } = await admin.from('client_sync_state').upsert({ account_id: account.id, full_read_at: startedAt, read_at: startedAt, username: account.username });
+          if (error) throw new Error(error.message);
+        }
       } catch (err) {
         historyWarning = `History not refreshed: ${err instanceof Error ? err.message : 'failed'}`.slice(0, 500);
       }
@@ -148,10 +173,66 @@ export async function syncAccount(
       noPurchaseDate: plan.noPurchaseDate,
       historyWarning,
     };
+    return await finish(admin, account, trigger, actor, result, mode);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Synchronisation failed.';
+    await admin.from('aging_sync_runs').update({ status: 'failed', finished_at: new Date().toISOString(), error: message.slice(0, 500) }).eq('id', runId);
+    throw err;
+  }
+}
+
+/** Removes saved open invoices a complete full read no longer found, from both lists. */
+async function dropGone(admin: Admin, accountId: number, returned: number[]) {
+  const gone = goneInvoices(await savedInvoices(admin, accountId), new Set(returned), new Date());
+  for (let i = 0; i < gone.length; i += CHUNK) {
+    for (const table of ['aging_invoices', 'broker_credit_invoices']) {
+      const { error } = await admin.from(table).delete().eq('account_id', accountId).in('invoice_key', gone.slice(i, i + CHUNK));
+      if (error) throw new Error(error.message);
+    }
+  }
+}
+
+/** The aging list worked out from the saved invoices: no portal read. */
+async function listFromSaved(admin: Admin, account: AccountRow, today: string) {
+  const [saved, tracked] = await Promise.all([savedInvoices(admin, account.id), admin.from('aging_invoices').select('invoice_key').eq('account_id', account.id)]);
+  if (tracked.error) throw new Error(tracked.error.message);
+  const trackedKeys = new Set<number>((tracked.data ?? []).map((r) => Number(r.invoice_key)));
+  // planSync looks purchase dates up by batch; here every invoice carries its own, so it is its own "batch".
+  const dates = new Map<string, string>();
+  for (const r of saved) if (r.purchase_date) dates.set(String(r.invoice_key), r.purchase_date);
+  const plan = planSync(
+    saved.map((r) => ({ invoiceKey: Number(r.invoice_key), invoiceNo: r.invoice_no ?? '', debtorName: r.broker_name, debtorKey: Number(r.debtor_key ?? 0), amount: Number(r.amount), balance: Number(r.balance), invoiceDate: r.invoice_date, batchNo: String(r.invoice_key) })),
+    dates,
+    trackedKeys,
+    today
+  );
+  const batchNo = new Map(saved.map((r) => [Number(r.invoice_key), r.batch_no]));
+  const now = new Date().toISOString();
+  const rows = plan.upserts
+    .map((r) => ({ ...r, batch_no: batchNo.get(r.invoice_key) ?? null, account_id: account.id, owner_id: account.owner_id, broker_key: brokerKeyOf(r.broker_name), last_synced_at: now }))
+    .filter((r) => r.broker_key);
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const { error } = await admin.from('aging_invoices').upsert(rows.slice(i, i + CHUNK), { onConflict: 'account_id,invoice_key' });
+    if (error) throw new Error(error.message);
+  }
+  for (let i = 0; i < plan.paidKeys.length; i += CHUNK) {
+    const { error } = await admin.from('aging_invoices').delete().eq('account_id', account.id).in('invoice_key', plan.paidKeys.slice(i, i + CHUNK));
+    if (error) throw new Error(error.message);
+  }
+  return {
+    added: rows.filter((r) => !trackedKeys.has(r.invoice_key)).length,
+    updated: rows.filter((r) => trackedKeys.has(r.invoice_key)).length,
+    removed: plan.paidKeys.length,
+    noPurchaseDate: plan.noPurchaseDate,
+  };
+}
+
+/** Records a successful run. */
+async function finish(admin: Admin, account: AccountRow, trigger: SyncTrigger, actor: { id: string | null; label: string }, result: SyncResult, mode: string): Promise<SyncResult> {
     await admin
       .from('aging_sync_runs')
-      .update({ status: 'ok', error: historyWarning, finished_at: new Date().toISOString(), processed: result.processed, added: result.added, updated: result.updated, removed: result.removed, no_purchase_date: result.noPurchaseDate })
-      .eq('id', runId);
+      .update({ status: 'ok', read_mode: mode, error: result.historyWarning, finished_at: new Date().toISOString(), processed: result.processed, added: result.added, updated: result.updated, removed: result.removed, no_purchase_date: result.noPurchaseDate })
+      .eq('id', result.runId);
     await writeAudit(admin, {
       ownerId: account.owner_id,
       actorId: actor.id,
@@ -162,9 +243,4 @@ export async function syncAccount(
       next: { added: result.added, updated: result.updated, removed: result.removed, noPurchaseDate: result.noPurchaseDate },
     });
     return result;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Synchronisation failed.';
-    await admin.from('aging_sync_runs').update({ status: 'failed', finished_at: new Date().toISOString(), error: message.slice(0, 500) }).eq('id', runId);
-    throw err;
-  }
 }
