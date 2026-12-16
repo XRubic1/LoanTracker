@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   fetchTeamMembers,
-  addTeamMember,
+  setTeamMember,
   removeTeamMember,
   updateTeamMemberAllowedPages,
   sendPasswordResetEmail,
@@ -59,13 +59,43 @@ export function UsersPage() {
     setAdding(true);
     setError(null);
     try {
-      await addTeamMember(effectiveOwnerId, trimmed);
-      setEmail('');
-      await load();
+      if (await saveMember(trimmed)) {
+        setEmail('');
+        await load();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setAdding(false);
+    }
+  };
+
+  /** Saves the address; one that is in another team is moved here only after a warning. */
+  const saveMember = async (next: string, old?: string): Promise<boolean> => {
+    let result = await setTeamMember(next, old);
+    if (result === 'other_team') {
+      if (!window.confirm(`${next} is already in another team. Move them to your team? They will lose access to the other one.`)) return false;
+      result = await setTeamMember(next, old, true);
+    }
+    if (result === 'admin') {
+      setError(`${next} is a team admin or super admin, so it cannot be added or moved.`);
+      return false;
+    }
+    return true;
+  };
+
+  const handleEditEmail = async (memberEmail: string) => {
+    const next = window.prompt(`Correct email for ${memberEmail}. Access moves to the new address.`, memberEmail)?.trim().toLowerCase();
+    if (!next || next === memberEmail.toLowerCase()) return;
+    setError(null);
+    setNotice(null);
+    try {
+      if (await saveMember(next, memberEmail)) {
+        setNotice(`${memberEmail} is now ${next}.`);
+        await load();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -182,7 +212,7 @@ export function UsersPage() {
                 <th className="text-[10px] text-label uppercase tracking-widest py-3 px-4 text-left border-b border-border">
                   Tabs
                 </th>
-                <th className="text-[10px] text-label uppercase tracking-widest py-3 px-4 text-left border-b border-border w-64">
+                <th className="text-[10px] text-label uppercase tracking-widest py-3 px-4 text-left border-b border-border w-80">
                   Actions
                 </th>
               </tr>
@@ -213,6 +243,13 @@ export function UsersPage() {
                         className="text-accent hover:text-accent/80 text-sm"
                       >
                         Manage tabs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleEditEmail(m.email)}
+                        className="text-accent hover:text-accent/80 text-sm"
+                      >
+                        Edit email
                       </button>
                       {m.member_id && (
                         <button

@@ -1650,6 +1650,18 @@ export async function addTeamMember(ownerId: string, email: string): Promise<Tea
   return teamMemberFromRow(data);
 }
 
+/** 'other_team' asks to be called again with move; 'admin' is a team admin or super admin, who is never moved. */
+export type SetMemberResult = 'ok' | 'other_team' | 'admin';
+
+/** Add a team member, or with oldEmail correct one's address. */
+export async function setTeamMember(email: string, oldEmail?: string, move = false): Promise<SetMemberResult> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { data, error } = await supabase.rpc('set_team_member', { p_email: email.trim().toLowerCase(), p_old_email: oldEmail ?? null, p_move: move });
+  if (error) throw new Error(error.message);
+  return data as SetMemberResult;
+}
+
 /** Owner updates which tabs a team member may access. */
 export async function updateTeamMemberAllowedPages(
   ownerId: string,

@@ -19,16 +19,14 @@ import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerKey } from '@/lib/rateConRules';
 import { loadBrokerEmails, type SystemDomains } from '@/lib/systemDomains';
 import { loadFactorsoftBrokers, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
-import { buildHtmlEmailDraft } from '@/lib/emailDraft';
-import { useSignature } from '@/components/SignatureRow';
 import { createPortal } from 'react-dom';
 import { usePopOutWindow } from '@/components/PopOutWindow';
-import { defaultRvEmails, rvBodyHtml, rvGroups, rvLoads, rvRouting, rvSubject, type RvLoad } from '@/lib/rateVerification';
-import { saveBlob } from '@/lib/portalUpload';
+import { defaultRvEmails, rvBodyHtml, rvBodyText, rvGroups, rvLoads, rvRouting, rvSubject, type RvLoad } from '@/lib/rateVerification';
 import { useAuth } from '@/contexts/AuthContext';
 import { claimIsActive, copyIssuesEmail, issueRows, issuesSubject, type InvoiceReview, type ReviewStatus } from '@/lib/invoiceReviews';
 import { loadClaims, loadClientEmail, loadReviews, saveReview, touchClaim, type BatchClaim } from '@/lib/invoiceReviewsDb';
 import { mailtoAddresses } from '@/lib/paperworkClientEmail';
+import { copyRich, loadTeamEmails, mailtoLink, withLoadNumbers } from '@/lib/batchEmail';
 import { classifyPages, findMarks, MARKS, termsFor, type MarkKind, type PageKind, type Term } from '@/lib/reviewPages';
 
 const inputClass = 'border border-border bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent';
@@ -538,41 +536,44 @@ function rvPlan(record: FactorsoftBroker | undefined, loads: RvLoad[]) {
   return { routing, to, named: !!routing?.email, groups: routing && to.length ? rvGroups(routing, loads) : [] };
 }
 
-/** The rate verification buttons in the top bar: a draft email per load (or one for all) with the loads in a table. */
-function RateVerification({ record, loads, accountId, signatureHtml, invoiceNo }: { record: FactorsoftBroker | undefined; loads: RvLoad[]; accountId: number; signatureHtml: string; invoiceNo: string }) {
+/** The rate verification buttons in the top bar: an email per load (or one for all), the table of loads copied to paste into it. */
+function RateVerification({ record, loads, accountId, invoiceNo }: { record: FactorsoftBroker | undefined; loads: RvLoad[]; accountId: number; invoiceNo: string }) {
   const { routing, to, groups } = rvPlan(record, loads);
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  /** With one email per load, how many of them have been opened in turn. */
+  const [step, setStep] = useState(0);
   useEffect(() => setNote(null), [invoiceNo]);
   if (!routing || routing.web || !groups.length) return null;
   const draft = async (group: RvLoad[]) => {
-    // Every load must carry its load number: the ones the batch does not have are looked up in the portal first.
-    const g = await Promise.all(
-      group.map(async (l) => {
-        if (l.load) return l;
-        const found = await searchPortalInvoices({ accountId, invoice: l.invoiceNo }).then(({ invoices }) => invoices.find((i) => i.invoiceNo === l.invoiceNo)?.poId?.trim() ?? '').catch(() => '');
-        return { ...l, load: found };
-      })
-    );
+    // Every load must carry its load number.
+    const g = await withLoadNumbers(accountId, group);
     const none = g.filter((l) => !l.load).map((l) => l.invoiceNo);
     if (none.length) {
       setNote({ text: `No load number for Inv# ${none.join(', ')}`, bad: true });
-      return;
+      return false;
     }
-    const eml = buildHtmlEmailDraft({ to, subject: rvSubject(g), bodyHtml: rvBodyHtml(g), signatureHtml });
-    saveBlob(new Blob([eml], { type: 'message/rfc822' }), `RV-${(g[0].load || g[0].invoiceNo).replace(/[^A-Za-z0-9._-]+/g, '_')}${g.length > 1 ? `-and-${g.length - 1}-more` : ''}.eml`);
-    setNote({ text: 'Draft saved: open it in Outlook', bad: false });
+    try {
+      await copyRich(`<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${rvBodyHtml(g)}</div>`, rvBodyText(g));
+    } catch {
+      window.alert('Could not copy the email. Allow clipboard access and try again.');
+      return false;
+    }
+    setNote({ text: 'Copied: paste it into the email', bad: false });
+    // No CC: this one goes to the broker alone.
+    window.location.href = mailtoLink(to, rvSubject(g));
+    return true;
   };
   const mine = groups.find((g) => g.some((l) => l.invoiceNo === invoiceNo)) ?? groups[0];
   const cls = 'h-7 shrink-0 rounded-md border px-2.5 text-xs';
   return (
     <>
       {note && <span className={`shrink-0 text-[11px] ${note.bad ? 'text-red' : 'text-green'}`}>{note.text}</span>}
-      <button type="button" onClick={() => void draft(mine)} className={`${cls} border-border text-ink hover:border-accent`} title={`Draft the rate verification email to ${to.join(', ')} with ${mine.length === 1 ? 'this load' : `${mine.length} loads`} listed. Open it in Outlook, check it and press Send.`}>
+      <button type="button" onClick={() => void draft(mine)} className={`${cls} border-border text-ink hover:border-accent`} title={`Copy ${mine.length === 1 ? 'this load' : `these ${mine.length} loads`} as a table and open an email to ${to.join(', ')} to paste it into.`}>
         ✉ Verify rate{mine.length > 1 ? `s (${mine.length})` : ''}
       </button>
       {groups.length > 1 && (
-        <button type="button" onClick={() => groups.forEach((g, i) => window.setTimeout(() => void draft(g), i * 400))} className={`${cls} border-accent font-semibold text-accent`} title="One draft per load of this broker">
-          Verify all {groups.length}
+        <button type="button" onClick={() => void draft(groups[step % groups.length]).then((ok) => ok && setStep((n) => n + 1))} className={`${cls} border-accent font-semibold text-accent`} title="This broker wants one load per email: each press opens the next one. Paste and send it before pressing again.">
+          Verify next ({(step % groups.length) + 1}/{groups.length})
         </button>
       )}
     </>
@@ -683,7 +684,6 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: s
 }
 
 function ReviewWindow({ account, batch, userEmail, rules, facts, system, records, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; records: Record<string, FactorsoftBroker>; invoiceLengths: Record<string, number>; onClose: () => void }) {
-  const signature = useSignature();
   const pop = usePopOutWindow();
   const [popBlocked, setPopBlocked] = useState(false);
   const [sort, setSort] = useState<{ by: SortBy; desc: boolean }>({ by: 'debtor', desc: false });
@@ -907,10 +907,11 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
   const held = useMemo(() => issueRows(batch.invoices, reviews), [batch.invoices, reviews]);
   const emailIssues = async () => {
     try {
-      await copyIssuesEmail(held);
+      const [rows, cc] = await Promise.all([withLoadNumbers(account.id, held), loadTeamEmails()]);
+      await copyIssuesEmail(rows);
       setEmailed(true);
       window.setTimeout(() => setEmailed(false), 4000);
-      window.location.href = `mailto:${mailtoAddresses(clientEmail)}?subject=${encodeURIComponent(issuesSubject(batch.batch_no))}`;
+      window.location.href = mailtoLink(mailtoAddresses(clientEmail).split(',').filter(Boolean), issuesSubject(batch.batch_no), cc);
     } catch {
       window.alert('Could not copy the email. Allow clipboard access and try again.');
     }
@@ -1044,7 +1045,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                 );
               })()}
             </div>
-            <RateVerification record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} accountId={account.id} signatureHtml={signature.html} invoiceNo={invoice.invoice_no} />
+            <RateVerification record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} accountId={account.id} invoiceNo={invoice.invoice_no} />
             {held.length > 0 && (
               <button type="button" className="h-7 rounded-md border border-border px-2.5 text-xs text-ink hover:border-accent" onClick={() => void emailIssues()} title="Copy the issues as a table and open an email to the client to paste it into">
                 {emailed ? 'Copied: paste it in the email' : `Email issues (${held.length})`}
@@ -1177,11 +1178,12 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
   const emailBatchIssues = async (b: DayBatch) => {
     if (!account) return;
     try {
-      await copyIssuesEmail(issueRows(b.invoices, holds));
+      const [rows, cc] = await Promise.all([withLoadNumbers(account.id, issueRows(b.invoices, holds)), loadTeamEmails()]);
+      await copyIssuesEmail(rows);
       setEmailedBatch(b.trans_key);
       window.setTimeout(() => setEmailedBatch(null), 4000);
       const to = account.client_id != null ? await loadClientEmail(account.client_id).catch(() => '') : '';
-      window.location.href = `mailto:${mailtoAddresses(to)}?subject=${encodeURIComponent(issuesSubject(b.batch_no))}`;
+      window.location.href = mailtoLink(mailtoAddresses(to).split(',').filter(Boolean), issuesSubject(b.batch_no), cc);
     } catch {
       window.alert('Could not copy the email. Allow clipboard access and try again.');
     }
