@@ -18,6 +18,7 @@ import { brokerKey } from '@/lib/brokerSplit';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
 import { RiskRulesButton } from '@/components/RiskRulesButton';
+import { RecalcAll } from '@/components/RecalcAll';
 import { brokersOf, loadAssignments, type Assignment } from '@/lib/collections';
 import {
   buildBrokerHub,
@@ -510,6 +511,7 @@ export function BrokersPage() {
             ))}
           </div>
         )}
+        <RecalcAll />
         <RiskRulesButton />
         {busy && (
           <span className="flex items-center gap-2 rounded-full border border-accent/40 bg-accent/10 px-3 py-0.5 text-[12px] font-medium text-accent" role="status" title={savedAt ? `Showing the copy saved at ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} until the fresh read is done` : undefined}>

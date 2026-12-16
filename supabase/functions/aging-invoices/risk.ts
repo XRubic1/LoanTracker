@@ -265,7 +265,7 @@ async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<
  * Whose saved all-teams list everyone reads. Every admin and collections user can have one, some only part way built, so
  * it is the one holding the most brokers, not the one touched last (saving a single score would otherwise swap the lists).
  */
-async function allTeamsList(ctx: RiskCtx): Promise<{ owner_id: string; calculated_at: string; config_version: number | null } | null> {
+export async function allTeamsList(ctx: RiskCtx): Promise<{ owner_id: string; calculated_at: string; config_version: number | null } | null> {
   const owners: { owner_id: string; calculated_at: string; config_version: number | null; rows: number }[] = [];
   // There are only a few such lists: the newest row of each, skipping the owners already seen.
   while (owners.length < 10) {

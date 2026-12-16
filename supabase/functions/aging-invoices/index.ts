@@ -13,6 +13,7 @@ import { handleRisk } from './risk.ts';
 import { runHourly } from './hourly.ts';
 import { handleRefresh } from './refresh.ts';
 import { runScheduled } from './schedule.ts';
+import { recalcSlice, recalcStart, recalcStatus } from './recalcAll.ts';
 import { buildUserMessage, emptySummary, parseSummary, SUMMARY_PROMPT, type SummaryFacts } from '../../../src/lib/invoiceSummary.ts';
 import { ageInDays } from '../../../src/lib/agingInvoices.ts';
 import { cleanCategoryName, DEFAULT_CATEGORIES, queryList, type ListQuery, type ListRow } from '../../../src/lib/agingInvoices.ts';
@@ -84,10 +85,11 @@ Deno.serve(async (req) => {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     // The schedule (pg_cron) calls with no sign-in; it answers with counts only.
     const signedIn = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
-    if ((body.trigger === 'cron' || body.trigger === 'hourly') && !signedIn) {
+    if ((body.trigger === 'cron' || body.trigger === 'hourly' || body.trigger === 'recalc') && !signedIn) {
       // Only the database's own schedule knows the secret.
       const { data: cfg } = await admin.from('risk_sync_settings').select('cron_secret').eq('id', 1).maybeSingle();
       if (!cfg?.cron_secret || body.secret !== cfg.cron_secret) return json({ error: 'Not allowed.' }, 401);
+      if (body.trigger === 'recalc') return json(recalcSlice(admin, String(body.runId ?? ''), todayEt(), fetchAll));
       return json(body.trigger === 'hourly' ? await runHourly(admin, todayEt(), fetchAll) : await runScheduled(admin, todayEt(), fetchAll));
     }
 
@@ -174,6 +176,13 @@ Deno.serve(async (req) => {
       const { data: lastRun } = await scoped(admin.from('aging_sync_runs').select('finished_at')).eq('status', 'ok').order('finished_at', { ascending: false }).limit(1).maybeSingle();
       const q = (body.query ?? {}) as ListQuery;
       return json({ ok: true, scope: scopeAll ? 'all' : 'team', today, categories, brokers, lastSync: lastRun?.finished_at ?? null, accounts: [...labels.entries()].map(([id, label]) => ({ id, label })), ...queryList(rows, q, today) });
+    }
+
+    // Everyone sees how the shared recalculation is going; starting it reads every team's clients.
+    if (action === 'recalc_status') return json(await recalcStatus(admin, !!platformAdmin || !!collectionsUser));
+    if (action === 'recalc_start') {
+      if (!platformAdmin && !collectionsUser) return json({ error: 'Only platform admins and the collections team can recalculate everything.' }, 403);
+      return json(await recalcStart(admin, caller.email || caller.userId));
     }
 
     if (action.startsWith('risk_') || action.startsWith('broker_')) {

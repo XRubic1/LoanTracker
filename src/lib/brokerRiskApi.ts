@@ -194,3 +194,21 @@ export interface HourlyRun {
 export interface HourlyRunsReply { hourlyEnabled: boolean; last24: { checks: number; failed: number; paid: number; balanceChanged: number; synced: number }; total: number; pageSize: number; runs: HourlyRun[] }
 export const loadHourlyRuns = (page: number, status: string, onlyChanges: boolean) => call<HourlyRunsReply>({ action: 'admin_hourly_runs', page, status, onlyChanges });
 export const loadAdminRuns = (page: number, trigger: string, status: string) => call<AdminRunsReply>({ action: 'admin_runs', page, trigger, status });
+
+/** The shared "Recalculate all" job. */
+export interface RecalcStatus {
+  canStart: boolean;
+  running: boolean;
+  phase: 'clients' | 'scores';
+  done: number;
+  total: number;
+  failed: number;
+  brokersLeft: number | null;
+  startedBy: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  /** The newest saved all-teams score, for before anyone has run it. */
+  scoresAt: string | null;
+}
+export const loadRecalcStatus = () => call<RecalcStatus>({ action: 'recalc_status' });
+export const startRecalcAll = () => call<RecalcStatus>({ action: 'recalc_start' });

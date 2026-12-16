@@ -18,7 +18,7 @@ export function RiskRulesButton() {
 
   return (
     <>
-      <button type="button" onClick={show} className="ml-auto rounded-lg border border-border bg-panel px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent hover:text-accent">
+      <button type="button" onClick={show} className="rounded-lg border border-border bg-panel px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent hover:text-accent">
         How risk is calculated
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title="How risk is calculated" panelClassName="panel-surface rounded-xl p-5 w-[760px] max-w-[95vw] max-h-[86vh] overflow-auto">
