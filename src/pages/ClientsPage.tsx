@@ -151,7 +151,13 @@ export function ClientsPage({
     try {
       await onDeleteClient(id);
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : String(err));
+      // A database refusal is a plain object, not an Error. 23503: saved batches still point at this client.
+      const { code, message } = (err ?? {}) as { code?: string; message?: string };
+      window.alert(
+        code === '23503'
+          ? `"${name}" has worksheet batches, so the client cannot be deleted. To remove only its portal login, open Portal on its row and choose Remove login.`
+          : message ?? String(err)
+      );
     } finally {
       setDeletingId(null);
     }
