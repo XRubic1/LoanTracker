@@ -15,6 +15,7 @@ import { loadSystemDomains } from '@/lib/systemDomains';
 import { loadFactorsoftBrokers } from '@/lib/brokerFactorsoft';
 import { fillChunks, fillFromFactorsoft, lookupSource } from '@/lib/mcLookupApi';
 import { brokerKey } from '@/lib/brokerSplit';
+import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
 import { RiskRulesButton } from '@/components/RiskRulesButton';
@@ -149,10 +150,6 @@ function AgingTable({ name, riskKey, nonce = 0 }: { name: string; riskKey?: stri
  * every client for a platform admin), saves them, recalculates its score, and asks FactorSoft for its record again.
  * It touches this broker only. A client that cannot be read keeps its last saved figures.
  */
-/** How the server files a broker's invoices (brokerKeyOf in the client-analysis function), for brokers with no saved score. */
-const invoiceKeyOf = (name: string) =>
-  name.toUpperCase().replace(/\(.*?\)/g, ' ').replace(/[^A-Z0-9 ]/g, ' ').replace(/\b(INC|LLC|LTD|CORP|CORPORATION|CO|COMPANY|LP|LLP)\b/g, ' ').replace(/\s+/g, ' ').trim();
-
 function RecalcButton({ record, onDone, label = 'Recalc' }: { record: BrokerHubRecord; onDone: () => void; label?: string }) {
   const [text, setText] = useState<string | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -206,16 +203,22 @@ function RecalcButton({ record, onDone, label = 'Recalc' }: { record: BrokerHubR
         }
       }
       const mc = record.factorsoft?.mc;
-      if (mc) {
-        setText('Asking FactorSoft…');
-        try {
+      setText('Asking FactorSoft…');
+      try {
+        if (mc) {
           const answer = await lookupSource(mc, 'trufunding');
           if (!answer.ok) problems.push(`FactorSoft (${answer.error ?? 'no answer'})`);
-        } catch (e) {
-          problems.push(`FactorSoft (${errText(e)})`);
+        } else {
+          // No record yet, so there is no MC number to ask by: it is looked up by its name.
+          const answer = await fillFromFactorsoft([record.name]);
+          if (answer.ambiguous.length) problems.push('its FactorSoft record (several brokers have this name)');
+          else if (answer.missing.length) problems.push('its FactorSoft record (no broker of exactly this name)');
+          else if (answer.failed.length) problems.push('FactorSoft');
         }
+      } catch (e) {
+          problems.push(`FactorSoft (${errText(e)})`);
       }
-      setNote(problems.length ? { ok: false, text: `Updated, but could not read ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ` and ${problems.length - 3} more` : ''}. Those keep their last saved figures.` } : { ok: true, text: changedCount !== null ? (changedCount ? `Up to date. ${changedCount} client${changedCount === 1 ? '' : 's'} had changed.` : 'Up to date. Nothing had changed.') : key || mc ? 'Up to date.' : 'Nothing to read for this broker yet.' });
+      setNote(problems.length ? { ok: false, text: `Updated, but could not read ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ` and ${problems.length - 3} more` : ''}. Those keep their last saved figures.` } : { ok: true, text: changedCount !== null ? (changedCount ? `Up to date. ${changedCount} client${changedCount === 1 ? '' : 's'} had changed.` : 'Up to date. Nothing had changed.') : 'Up to date.' });
       onDone();
     } catch (e) {
       setNote({ ok: false, text: `Did not finish: ${errText(e)} The last saved figures are still shown.` });
@@ -295,7 +298,7 @@ export function BrokersPage() {
         if (!alive) return;
         const map = new Map<string, { balance: number; invoices: number }>();
         for (const b of r.brokers) {
-          const k = brokerKey(b.name);
+          const k = invoiceKeyOf(b.name);
           const was = map.get(k);
           map.set(k, { balance: (was?.balance ?? 0) + b.balance, invoices: (was?.invoices ?? 0) + b.invoices });
         }
@@ -402,7 +405,7 @@ export function BrokersPage() {
       if (sort.col === 'credit') return r.factorsoft?.credit?.score ?? null;
       if (sort.col === 'paydex') return r.factorsoft?.credit?.paydex ?? null;
       if (sort.col === 'limit') return r.factorsoft?.creditLimit || null;
-      if (sort.col === 'balance') return balances.get(brokerKey(r.name))?.balance ?? null;
+      if (sort.col === 'balance') return balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name))?.balance ?? null;
       return r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : null;
     };
     return [...matched].sort((a, b) => {
@@ -639,7 +642,7 @@ export function BrokersPage() {
                   <td className="px-2 py-1 text-muted">{r.factorsoft?.credit ? `${r.factorsoft.credit.rating || '–'} · ${r.factorsoft.credit.score ?? '–'}` : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.credit?.paydex ?? '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.creditLimit ? dollars(r.factorsoft.creditLimit) : '–'}</td>
-                  <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(brokerKey(r.name)) ? `${balances.get(brokerKey(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(brokerKey(r.name)) ? formatMoney(balances.get(brokerKey(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name)) ? `${balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name)) ? formatMoney(balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
                   <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : '–'}</td>
                 </tr>
                 {dropped.has(r.key) && (

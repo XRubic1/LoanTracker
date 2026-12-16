@@ -561,9 +561,9 @@ async function brokerAgingAll(ctx: RiskCtx, body: Record<string, unknown>): Prom
 
 /** Open balance of every broker over all clients of all teams, for the Brokers page. */
 async function brokerOpenBalances(ctx: RiskCtx): Promise<RiskReply> {
-  const { data, error } = await ctx.admin.rpc('broker_open_balances');
-  if (error) return { status: 500, body: { error: error.message } };
-  const brokers = (data ?? []).map((r: Record<string, unknown>) => ({ name: String(r.broker_name), balance: Number(r.balance), invoices: Number(r.invoices) }));
+  // Read in pages: one answer is capped at 1,000 rows and there are more brokers than that.
+  const data = await ctx.fetchAll<Record<string, unknown>>((from, to) => ctx.admin.rpc('broker_open_balances').order('broker_name').order('balance').range(from, to));
+  const brokers = data.map((r: Record<string, unknown>) => ({ name: String(r.broker_name), balance: Number(r.balance), invoices: Number(r.invoices) }));
   return { status: 200, body: { ok: true, brokers } };
 }
 
