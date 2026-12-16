@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { brokerAddressText } from '@/lib/contactFormat';
 import { useSignature } from '@/components/SignatureRow';
 import { buildEmailDraft, hasBrokerAddress, paperworkEmail, paperworkRecipients, splitEmails } from '@/lib/emailDraft';
 import type { PaperworkPacket } from '@/lib/packet';
@@ -137,7 +138,7 @@ export function BrokerEmailPanel({
                 onClick={() => setTo(paperworkRecipients(c.email))}
                 className="w-full px-3 py-2 text-left text-xs text-ink hover:bg-surface"
               >
-                {brokerLine(c)} · {c.email}
+                {brokerLine(c)} · {brokerAddressText(c.email)}
               </button>
             </li>
           ))}

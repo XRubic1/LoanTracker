@@ -3,8 +3,10 @@
  * (the broker list, the portal's contacts, what was learned from invoices, logos, Broker Risk) and shows them as one
  * record per broker. It changes nothing; the older tabs keep working until they read from here.
  */
+import { brokerAddresses } from '@/lib/contactFormat';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { readCache, writeCache } from '@/lib/hubCache';
+import { useAuth } from '@/contexts/AuthContext';
 import { finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, loadBrokerOpenBalances, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { loadBrokerList } from '@/lib/brokerList';
 import { loadFacts } from '@/lib/brokerKnowledgeDb';
@@ -12,9 +14,9 @@ import { loadLogos } from '@/lib/brokerLogosDb';
 import { loadSystemDomains } from '@/lib/systemDomains';
 import { loadFactorsoftBrokers } from '@/lib/brokerFactorsoft';
 import { fillChunks, fillFromFactorsoft, lookupSource } from '@/lib/mcLookupApi';
-import { STATUS_LABEL } from '@/lib/brokerStatus';
 import { brokerKey } from '@/lib/brokerSplit';
 import { formatMoney } from '@/lib/reserveAnalysis';
+import { BrokerPanel } from '@/components/BrokerPanel';
 import {
   buildBrokerHub,
   HUB_SOURCE_NAMES,
@@ -32,7 +34,6 @@ const RISK_AT_ONCE = 5;
 const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
-const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'never');
 
 const allTeamsPage = (page: number) => loadAllTeamsBrokers({ page, search: '', sort: 'volume', dir: 'desc' });
 const teamPage = (page: number) => loadTeamBrokers({ page, search: '', classification: '', status: '', sort: 'volume', dir: 'desc', exposureOnly: false });
@@ -70,28 +71,9 @@ async function loadAllRisk(onPartial: (brokers: ScoredBroker[], scope: 'all' | '
 const tone = (label: string | null) =>
   !label ? 'bg-border text-muted' : /low/i.test(label) ? 'bg-green/15 text-green' : /moderate|medium/i.test(label) ? 'bg-yellow/15 text-yellow' : 'bg-red/15 text-red';
 
-function Section({ title, source, children }: { title: string; source: string; children: React.ReactNode }) {
-  return (
-    <section className={`border-t ${FAINT} py-3`}>
-      <div className="mb-1.5 flex items-baseline justify-between">
-        <h3 className="text-[10px] font-medium uppercase tracking-widest text-label">{title}</h3>
-        <span className="text-[10px] text-muted">{source}</span>
-      </div>
-      {children}
-    </section>
-  );
-}
-
 const Chip = ({ children, cls = 'bg-border text-muted' }: { children: React.ReactNode; cls?: string }) => (
   <span className={`rounded px-1.5 py-px text-[11px] ${cls}`}>{children}</span>
 );
-
-const FACT_TONE: Record<string, string> = {
-  confirmed: 'bg-green/15 text-green',
-  candidate: 'bg-yellow/15 text-yellow',
-  rejected: 'bg-red/15 text-red',
-  ignored: 'bg-border text-muted',
-};
 
 /** Open balance per client in aging brackets, like the FactorSoft debtor page: every client of every team that has this broker open. */
 function AgingTable({ name, riskKey, nonce = 0 }: { name: string; riskKey?: string; nonce?: number }) {
@@ -223,182 +205,34 @@ function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () 
   );
 }
 
-function Detail({ r, onClose, onRefreshed }: { r: BrokerHubRecord; onClose: () => void; onRefreshed: () => void }) {
-  const none = <span className="text-[12px] text-muted">Nothing on file.</span>;
-  const f = r.factorsoft;
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-  // One read of the broker's MC at FactorSoft; the lookup keeps what it finds, and the page then reloads it.
-  const refresh = async () => {
-    if (!f?.mc) return;
-    setBusy(true);
-    setNote(null);
-    try {
-      const answer = await lookupSource(f.mc, 'trufunding');
-      if (!answer.ok) throw new Error(answer.error ?? 'FactorSoft did not answer.');
-      onRefreshed();
-    } catch (e) {
-      setNote(errText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <aside className="rounded-xl border border-border bg-panel p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="text-sm font-semibold text-ink">{r.name}</div>
-          <div className="text-[11px] text-muted">Key: {r.key}</div>
-        </div>
-        <button type="button" onClick={onClose} className="text-[12px] text-muted hover:text-ink" aria-label="Close broker">
-          Close
-        </button>
-      </div>
+/**
+ * What the last visit loaded, kept while the app stays open, so reopening the tab is instant. Data younger than
+ * KEEP_FOR_MS is used as it is; older data still shows at once while it is read again. Never shared between accounts.
+ */
+const KEEP_FOR_MS = 5 * 60_000;
+let lastVisit: { user: string; at: number; sources: HubSources; balances: Map<string, { balance: number; invoices: number }>; scope: 'all' | 'team' } | null = null;
 
-      <Section title="FactorSoft record" source={`${HUB_SOURCE_NAMES.factorsoft} · read ${day(f?.fetchedAt ?? f?.creditFetchedAt ?? null)}`}>
-        {f ? (
-          <div className="space-y-1 text-[12px]">
-            <div>
-              <span className="text-muted">MC </span>
-              <span className="text-ink">{f.mc || '–'}</span>
-              <span className="text-muted"> · DOT </span>
-              <span className="text-ink">{f.dot || '–'}</span>
-            </div>
-            <div className="text-ink">{[f.address, [f.city, f.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '–'}</div>
-            {f.phones.length > 0 && <div className="text-ink">{f.phones.join(' · ')}</div>}
-            <div>
-              <span className="text-muted">Emails: </span>
-              {f.emails.length ? <span className="text-ink">{f.emails.join(' · ')}</span> : <span className="text-muted">none held</span>}
-            </div>
-            <div>
-              <span className="text-muted">Credit limit: </span>
-              <span className="text-ink">{f.creditLimit ? dollars(f.creditLimit) : '–'}</span>
-            </div>
-            {f.warning && <div className="text-yellow">{f.warning}</div>}
-            {f.notes && (
-              <details className="rounded border border-border px-2 py-1">
-                <summary className="cursor-pointer text-muted">Broker notes</summary>
-                <pre className="mt-1 whitespace-pre-wrap font-sans text-[11px] text-ink">{f.notes}</pre>
-              </details>
-            )}
-            {f.mc && (
-              <div className="pt-1">
-                <button type="button" onClick={() => void refresh()} disabled={busy} className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-60">
-                  {busy ? 'Reading…' : 'Read again from FactorSoft'}
-                </button>
-                {note && <span className="ml-2 text-red">{note}</span>}
-              </div>
-            )}
-          </div>
-        ) : (
-          <span className="text-[12px] text-muted">Not read yet. It is kept the first time the broker is looked up in MC Check or a batch check.</span>
-        )}
-      </Section>
-
-      <Section title="Credit" source={`${HUB_SOURCE_NAMES.factorsoft} · rated ${f?.credit?.rateDate ? f.credit.rateDate.slice(0, 10) : day(f?.creditFetchedAt ?? null)}`}>
-        {f?.credit ? (
-          <div className="space-y-1 text-[12px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <Chip>Rating {f.credit.rating || '–'}</Chip>
-              <Chip>Score {f.credit.score ?? '–'}</Chip>
-              <Chip>Paydex {f.credit.paydex ?? '–'}</Chip>
-              {f.credit.noBuy && <Chip cls="bg-red/15 text-red">{f.credit.noBuy}</Chip>}
-            </div>
-            <div className="text-muted">
-              Days to pay {f.credit.daysToPay[0] ?? '–'} overall · {f.credit.daysToPay[1] ?? '–'} last 90 days · {f.credit.daysToPay[2] ?? '–'} last 60 days
-            </div>
-            <div className="text-muted">Invoices behind it: {f.credit.invoices[0]?.toLocaleString('en-US') ?? '–'}</div>
-            {f.credit.note && <div className="text-yellow">{f.credit.note}</div>}
-          </div>
-        ) : (
-          none
-        )}
-      </Section>
-
-      <Section title="Contacts" source={`${HUB_SOURCE_NAMES.system} · asked ${day(r.contacts?.checkedAt ?? null)}`}>
-        {r.contacts ? (
-          <div className="space-y-1 text-[12px]">
-            <div>
-              <span className="text-muted">Emails: </span>
-              {r.contacts.emails.length ? <span className="text-ink">{r.contacts.emails.join(' · ')}</span> : <span className="text-muted">none held</span>}
-            </div>
-            <div>
-              <span className="text-muted">Business domains: </span>
-              {r.contacts.domains.length ? <span className="text-ink">{r.contacts.domains.join(' · ')}</span> : <span className="text-muted">none</span>}
-            </div>
-          </div>
-        ) : (
-          none
-        )}
-      </Section>
-
-      <Section title="Risk" source={`${HUB_SOURCE_NAMES.risk} · calculated ${day(r.risk?.calculatedAt ?? null)}`}>
-        {r.risk ? (
-          <div className="space-y-1 text-[12px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-lg font-semibold tabular-nums text-ink">{r.risk.score ?? '–'}</span>
-              {r.risk.classification && <Chip cls={tone(r.risk.classification)}>{r.risk.classification}</Chip>}
-              <Chip>{STATUS_LABEL[r.risk.status as keyof typeof STATUS_LABEL] ?? r.risk.status}</Chip>
-            </div>
-            <div className="text-muted">
-              Open aging {formatMoney(r.risk.agingBalance)} on {r.risk.agingCount} invoices · bought {formatMoney(r.risk.volume)} recently
-            </div>
-          </div>
-        ) : (
-          none
-        )}
-      </Section>
-
-      <Section title="Learned from invoices" source={HUB_SOURCE_NAMES.facts}>
-        {r.learned.domains.length + r.learned.loadFormats.length + r.learned.logos === 0 ? (
-          none
-        ) : (
-          <div className="space-y-2 text-[12px]">
-            {r.learned.domains.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-muted">Domains</span>
-                {r.learned.domains.map((d) => (
-                  <Chip key={d.value} cls={FACT_TONE[d.status]}>
-                    {d.value} · {d.status} · {d.invoices}
-                  </Chip>
-                ))}
-              </div>
-            )}
-            {r.learned.loadFormats.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-muted">Load formats</span>
-                {r.learned.loadFormats.map((f) => (
-                  <Chip key={f.value} cls={FACT_TONE[f.status]}>
-                    {f.value}
-                    {f.example ? ` (${f.example})` : ''} · {f.status}
-                  </Chip>
-                ))}
-              </div>
-            )}
-            {r.learned.logos > 0 && (
-              <div>
-                <span className="text-muted">Logos saved: </span>
-                <span className="text-ink">{r.learned.logos}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </Section>
-    </aside>
-  );
-}
+type SortCol = 'name' | 'risk' | 'credit' | 'limit' | 'balance' | 'emails';
 
 export function BrokersPage() {
-  const [sources, setSources] = useState<HubSources>({});
+  const user = useAuth().user?.id ?? '';
+  const [kept] = useState(() => (lastVisit?.user === user ? lastVisit : null));
+  const [recent] = useState(() => !!kept && Date.now() - kept.at < KEEP_FOR_MS);
+  /** When the data on screen was read, and whether the balances could not be. */
+  const readAt = useRef(kept?.at ?? 0);
+  const balancesFailed = useRef(false);
+  const [sources, setSources] = useState<HubSources>(kept?.sources ?? {});
   const [failed, setFailed] = useState<Partial<Record<HubSource, string>>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!recent);
   /** When the copy kept in this browser was saved, shown until the fresh read replaces it. */
   const [savedAt, setSavedAt] = useState<number | null>(null);
   /** Sources whose fresh read has finished. */
-  const [fresh, setFresh] = useState<HubSource[]>([]);
+  const [fresh, setFresh] = useState<HubSource[]>(recent ? (Object.keys(HUB_SOURCE_NAMES) as HubSource[]) : []);
   const [search, setSearch] = useState('');
   const [onlyRisk, setOnlyRisk] = useState(false);
   const [shown, setShown] = useState(PAGE_SIZE);
+  /** The column the whole list is sorted by (null = the usual order). */
+  const [sort, setSort] = useState<{ col: SortCol; dir: 1 | -1 } | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   /** Bumped after a broker is recalculated, so open aging tables read again. */
   const [agingNonce, setAgingNonce] = useState(0);
@@ -412,9 +246,10 @@ export function BrokersPage() {
     });
   const [reload, setReload] = useState(0);
   /** Open balance per broker over all clients of all teams, by the broker's key. */
-  const [balancesReady, setBalancesReady] = useState(false);
-  const [balances, setBalances] = useState<Map<string, { balance: number; invoices: number }>>(new Map());
+  const [balancesReady, setBalancesReady] = useState(!!kept);
+  const [balances, setBalances] = useState<Map<string, { balance: number; invoices: number }>>(kept?.balances ?? new Map());
   useEffect(() => {
+    if (recent && reload === 0) return;
     let alive = true;
     loadBrokerOpenBalances()
       .then((r) => {
@@ -428,18 +263,22 @@ export function BrokersPage() {
         setBalances(map);
         setBalancesReady(true);
       })
-      .catch(() => alive && setBalancesReady(true));
+      .catch(() => {
+        balancesFailed.current = true;
+        if (alive) setBalancesReady(true);
+      });
     return () => {
       alive = false;
     };
   }, [reload]);
-  const [riskScope, setRiskScope] = useState<'all' | 'team'>('all');
+  const [riskScope, setRiskScope] = useState<'all' | 'team'>(kept?.scope ?? 'all');
   const [fill, setFill] = useState<{ total: number; done: number; saved: number; missing: number; ambiguous: number; failed: number; running: boolean; error: string | null } | null>(null);
   const stopFill = useRef(false);
   /** Keys of the brokers FactorSoft was asked about this visit, so one it does not have is not asked again at once. */
   const asked = useRef(new Set<string>());
 
   useEffect(() => {
+    if (recent) return;
     let alive = true;
     // Each source loads on its own: one that fails is named, and the rest still show.
     const steps: [HubSource, () => Promise<unknown>][] = [
@@ -488,6 +327,7 @@ export function BrokersPage() {
       })
     ).finally(() => {
       if (!alive) return;
+      readAt.current = Date.now();
       setLoading(false);
       setSavedAt(null);
     });
@@ -504,8 +344,47 @@ export function BrokersPage() {
       .catch((e) => setFailed((f) => ({ ...f, factorsoft: errText(e) })));
   }, [reload]);
 
+  useEffect(() => {
+    if (loading || !balancesReady || balancesFailed.current || Object.keys(failed).length > 0) return;
+    lastVisit = { user, at: readAt.current, sources, balances, scope: riskScope };
+  }, [user, loading, balancesReady, failed, sources, balances, riskScope]);
+
   const records = useMemo(() => buildBrokerHub(sources), [sources]);
   const matched = useMemo(() => searchHub(onlyRisk ? records.filter((r) => r.risk) : records, search), [records, search, onlyRisk]);
+  // Sorts every matching broker and only then cuts the page, so the top of the list is the top of all of them.
+  const sorted = useMemo(() => {
+    if (!sort) return matched;
+    const value = (r: (typeof matched)[number]): string | number | null => {
+      if (sort.col === 'name') return r.name;
+      if (sort.col === 'risk') return r.risk?.score ?? null;
+      if (sort.col === 'credit') return r.factorsoft?.credit?.score ?? null;
+      if (sort.col === 'limit') return r.factorsoft?.creditLimit || null;
+      if (sort.col === 'balance') return balances.get(brokerKey(r.name))?.balance ?? null;
+      return r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : null;
+    };
+    return [...matched].sort((a, b) => {
+      const x = value(a);
+      const y = value(b);
+      // Brokers with nothing in the column stay at the bottom either way.
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+      return (typeof x === 'string' ? x.localeCompare(String(y)) : x - Number(y)) * sort.dir;
+    });
+  }, [matched, sort, balances]);
+  const head = (col: SortCol, label: string, className: string) => (
+    <th className={`${className} py-2 font-normal`} aria-sort={sort?.col === col ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}>
+      <button
+        type="button"
+        title="Sorts all brokers, not only the ones shown"
+        onClick={() => {
+          setSort((s) => (s?.col === col ? { col, dir: s.dir === 1 ? -1 : 1 } : { col, dir: col === 'name' ? 1 : -1 }));
+          setShown(PAGE_SIZE);
+        }}
+        className="whitespace-nowrap uppercase tracking-widest hover:text-ink"
+      >
+        {label} {sort?.col === col ? (sort.dir === 1 ? '▲' : '▼') : ''}
+      </button>
+    </th>
+  );
   // Brokers FactorSoft has not been asked about. Those it has none of stay on the list, so they are asked again only on request.
   const unfilled = useMemo(() => records.filter((r) => !r.factorsoft && !asked.current.has(r.key)).map((r) => r), [records, fill]);
 
@@ -626,19 +505,19 @@ export function BrokersPage() {
 
       <div className={`grid gap-4 ${current ? 'lg:grid-cols-[minmax(0,1fr)_26rem]' : ''}`}>
         <div className="overflow-x-auto rounded-xl border border-border bg-panel">
-          <table className="w-full text-[12px] leading-5">
+          <table data-no-sort className="w-full text-[12px] leading-5">
             <thead className="text-[10px] uppercase tracking-widest text-label">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">Broker</th>
-                <th className="px-2 py-2 text-left font-normal">Risk</th>
-                <th className="px-2 py-2 text-left font-normal">Credit</th>
-                <th className="px-2 py-2 text-right font-normal">Limit</th>
-                <th className="px-2 py-2 text-right font-normal">Open balance</th>
-                <th className="px-3 py-2 text-right font-normal">Emails</th>
+                {head('name', 'Broker', 'px-3 text-left')}
+                {head('risk', 'Risk', 'px-2 text-left')}
+                {head('credit', 'Credit', 'px-2 text-left')}
+                {head('limit', 'Limit', 'px-2 text-right')}
+                {head('balance', 'Open balance', 'px-2 text-right')}
+                {head('emails', 'Emails', 'px-3 text-right')}
               </tr>
             </thead>
             <tbody>
-              {matched.slice(0, shown).map((r) => (
+              {sorted.slice(0, shown).map((r) => (
                 <Fragment key={r.key}>
                 <tr
                   onClick={() => setOpen(r.key === open ? null : r.key)}
@@ -676,7 +555,7 @@ export function BrokersPage() {
                   <td className="px-2 py-1 text-muted">{r.factorsoft?.credit ? `${r.factorsoft.credit.rating || '–'} · ${r.factorsoft.credit.score ?? '–'}` : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.creditLimit ? dollars(r.factorsoft.creditLimit) : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(brokerKey(r.name)) ? `${balances.get(brokerKey(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(brokerKey(r.name)) ? formatMoney(balances.get(brokerKey(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
-                  <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])]).size : '–'}</td>
+                  <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : '–'}</td>
                 </tr>
                 {dropped.has(r.key) && (
                   <tr className="bg-surface/60">
@@ -712,7 +591,7 @@ export function BrokersPage() {
             </button>
           )}
         </div>
-        {current && <Detail key={current.key} r={current} onClose={() => setOpen(null)} onRefreshed={() => setReload((n) => n + 1)} />}
+        {current && <BrokerPanel key={current.key} r={current} onClose={() => setOpen(null)} />}
       </div>
     </div>
   );

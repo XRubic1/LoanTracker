@@ -156,6 +156,11 @@ export interface BrokerAging {
 }
 /** One broker's open balance in every client of every team, split into aging brackets. */
 export const loadBrokerAging = (brokerName: string, brokerKey?: string) => call<BrokerAging>({ action: 'broker_aging_all', brokerName, brokerKey });
+/** Why one broker scores what it does, over all teams, with no client names. */
+export interface BrokerWhy {
+  parameters: BrokerScore['parameters'];
+}
+export const loadBrokerWhy = (brokerKey: string) => call<BrokerWhy>({ action: 'broker_why', brokerKey });
 /** Every broker's open balance over all clients of all teams. */
 export const loadBrokerOpenBalances = () => call<{ brokers: { name: string; balance: number; invoices: number }[] }>({ action: 'broker_open_balances' });
 export const loadAllTeamsBrokers = (q: Pick<ListQuery, 'page' | 'search' | 'sort' | 'dir'>) => call<ListReply>({ action: 'broker_list_all', ...q, pageSize: 1000 });

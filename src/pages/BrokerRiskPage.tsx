@@ -222,7 +222,7 @@ export function BrokerRiskPage() {
           </div>
           {scores && <p className="mt-1 text-[11px] text-muted2">{scores.total} of {scores.all} brokers · built from {scores.clients} client{scores.clients === 1 ? '' : 's'} ({scores.scope === 'all' ? 'every team’s clients' : 'your team’s clients only'}){scores.lastReadAt ? ` · portal last read ${new Date(scores.lastReadAt).toLocaleString()}` : ' · portal not read yet'}{scores.calculatedAt ? ` · scores saved ${new Date(scores.calculatedAt).toLocaleString()} (settings v${scores.version})` : ''}. Scores update when you press Recalculate, after a sync, and nightly.</p>}
           <div className={`mt-2 overflow-x-auto rounded-xl border border-border ${loading ? 'opacity-60' : ''}`}>
-            <table className="w-full text-[12px] leading-5">
+            <table data-no-sort className="w-full text-[12px] leading-5">
               <thead className="text-[10px] uppercase tracking-wider text-muted">
                 <tr className="border-b border-border">
                   <th className="w-5" />{head('name', 'Broker')}{head('score', 'Score', true)}<th className="px-2 py-1 text-left font-normal">Risk</th><th className="px-2 py-1 text-left font-normal">Trend</th><th className="px-2 py-1 text-left font-normal">Status</th>

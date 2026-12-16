@@ -3,6 +3,7 @@
  * the rate con on one side and the BOLs / other documents on the other. What the batch check looks at (amounts,
  * load number, email domains, pickup and delivery, broker) is marked right on the pages.
  */
+import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { FloatingWindow } from '@/components/FloatingWindow';
@@ -645,8 +646,8 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: s
         {record ? (
           <div className="space-y-0.5">
             {line('Address', [record.address, [record.city, record.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || '–')}
-            {line('Phone', record.phones.length ? record.phones.join(' · ') : '–')}
-            {line('Email', record.emails.length ? record.emails.join(' · ') : '–')}
+            {line('Phone', record.phones.length ? record.phones.map(formatPhone).join(' · ') : '–')}
+            {line('Email', brokerAddresses(record.emails).join(' · ') || '–')}
             {line('MC / DOT', [record.mc, record.dot].filter(Boolean).join(' / ') || '–')}
             {line('Limit', record.creditLimit ? `$${Math.round(record.creditLimit).toLocaleString('en-US')}` : '–')}
             {record.credit && line('Credit', [record.credit.rating && `Rating ${record.credit.rating}`, record.credit.score != null && `Score ${record.credit.score}`, record.credit.dbRate && `D&B ${record.credit.dbRate}`, record.credit.paydex != null && `Paydex ${record.credit.paydex}`].filter(Boolean).join(' · ') || '–')}

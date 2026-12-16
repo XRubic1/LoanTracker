@@ -1,0 +1,179 @@
+/** The side panel of the Brokers page: who the broker is, how to reach them, their credit, days to pay and why the risk score is what it is. */
+import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
+import { useEffect, useState } from 'react';
+import { loadBrokerWhy, type BrokerWhy } from '@/lib/brokerRiskApi';
+import { STATUS_LABEL } from '@/lib/brokerStatus';
+import type { BrokerHubRecord } from '@/lib/brokerHub';
+
+const FAINT = 'border-[rgba(128,128,128,0.16)]';
+const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+
+/** "3h ago" rather than a date: what matters is how old the reading is. */
+function ago(iso: string | null | undefined): string {
+  const at = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(at)) return 'never read';
+  const min = Math.floor((Date.now() - at) / 60_000);
+  if (min < 1) return 'read just now';
+  if (min < 60) return `read ${min}m ago`;
+  if (min < 48 * 60) return `read ${Math.floor(min / 60)}h ago`;
+  return `read ${Math.floor(min / 1440)}d ago`;
+}
+
+const scoreTone = (n: number) => (n >= 80 ? 'bg-green' : n >= 60 ? 'bg-yellow' : 'bg-red');
+const unique = (values: string[]) => [...new Map(values.filter((v) => v.trim()).map((v) => [v.trim().toLowerCase(), v.trim()])).values()];
+
+function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
+  return (
+    <section className={`border-t ${FAINT} py-3`}>
+      <div className="mb-2 flex items-baseline justify-between gap-2">
+        <h3 className="text-[11px] font-semibold uppercase tracking-widest text-label">{title}</h3>
+        {note && <span className="text-[11px] text-muted">{note}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted">{label}</dt>
+      <dd className="min-w-0 break-words text-ink">{children}</dd>
+    </>
+  );
+}
+
+function Tile({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div className="rounded-lg bg-surface px-2 py-1.5 text-center">
+      <div className="text-[10px] text-muted">{label}</div>
+      <div className="text-base font-semibold tabular-nums text-ink">{value}</div>
+    </div>
+  );
+}
+
+export function BrokerPanel({ r, onClose }: { r: BrokerHubRecord; onClose: () => void }) {
+  const f = r.factorsoft;
+  const emails = brokerAddresses(unique([...(f?.emails ?? []), ...(r.contacts?.emails ?? [])]));
+  const phones = unique((f?.phones ?? []).map(formatPhone));
+  const riskKey = r.risk?.brokerKey;
+  const [why, setWhy] = useState<BrokerWhy | null>(null);
+  const [whyError, setWhyError] = useState(false);
+
+  useEffect(() => {
+    if (!riskKey) return;
+    let live = true;
+    loadBrokerWhy(riskKey).then((w) => live && setWhy(w), () => live && setWhyError(true));
+    return () => {
+      live = false;
+    };
+  }, [riskKey]);
+
+  const days = f?.credit?.daysToPay ?? [];
+  // What drags the score down most comes first.
+  const reasons = (why?.parameters ?? []).filter((p) => p.score !== null).sort((a, b) => (a.score as number) - (b.score as number));
+  const address = [f?.address, [f?.city, f?.state].filter(Boolean).join(', ')].filter(Boolean);
+
+  return (
+    <aside className="rounded-xl border border-border bg-panel p-4">
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-base font-semibold text-ink">{r.name}</div>
+          <div className="text-[11px] text-muted">{ago(f?.fetchedAt ?? f?.creditFetchedAt)}</div>
+        </div>
+        <button type="button" onClick={onClose} className="text-[12px] text-muted hover:text-ink" aria-label="Close broker">
+          Close
+        </button>
+      </div>
+
+      {f ? (
+        <dl className="mb-3 grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-1 text-[12px]">
+          <Field label="MC">{f.mc.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
+          <Field label="DOT">{f.dot.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
+          <Field label="Address">{address.length ? address.map((line) => <div key={line}>{line}</div>) : '–'}</Field>
+          <Field label="Credit limit">{f.creditLimit ? dollars(f.creditLimit) : '–'}</Field>
+        </dl>
+      ) : null}
+      {f?.warning && <p className="mb-3 rounded-lg bg-yellow/10 px-2 py-1 text-[12px] text-yellow">{f.warning}</p>}
+      {f?.notes && (
+        <details className="mb-3 rounded-lg border border-border px-2 py-1 text-[12px]">
+          <summary className="cursor-pointer text-muted">Broker notes</summary>
+          <pre className="mt-1 whitespace-pre-wrap font-sans text-[11px] text-ink">{f.notes}</pre>
+        </details>
+      )}
+
+      <Section title="Contacts">
+        {emails.length + phones.length === 0 ? (
+          <span className="text-[12px] text-muted">No email or phone on file.</span>
+        ) : (
+          <div className="space-y-0.5 text-[12px]">
+            {phones.map((p) => (
+              <div key={p}>
+                <a href={`tel:${p.replace(/[^0-9+]/g, '')}`} className="text-ink hover:text-accent">{p}</a>
+              </div>
+            ))}
+            {emails.map((e) => (
+              <div key={e} className="break-all">
+                <a href={`mailto:${e}`} className="text-accent hover:underline">{e}</a>
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section title="Credit">
+        {f?.credit ? (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              <Tile label="Rating" value={f.credit.rating || '–'} />
+              <Tile label="Score" value={f.credit.score ?? '–'} />
+              <Tile label="Paydex" value={f.credit.paydex ?? '–'} />
+            </div>
+            {f.credit.noBuy && <p className="mt-2 rounded-lg bg-red/15 px-2 py-1 text-[12px] font-semibold text-red">{f.credit.noBuy}</p>}
+            {f.credit.note && <p className="mt-2 text-[12px] text-yellow">{f.credit.note}</p>}
+          </>
+        ) : (
+          <span className="text-[12px] text-muted">No credit record yet.</span>
+        )}
+      </Section>
+
+      <Section title="Days to pay">
+        <div className="grid grid-cols-3 gap-2">
+          <Tile label="Overall" value={days[0] ?? '–'} />
+          <Tile label="Last 90 days" value={days[1] ?? '–'} />
+          <Tile label="Last 60 days" value={days[2] ?? '–'} />
+        </div>
+      </Section>
+
+      <Section title="Risk" note={r.risk ? (r.risk.calculatedAt ? ago(r.risk.calculatedAt).replace('read', 'scored') : undefined) : undefined}>
+        {r.risk ? (
+          <div className="space-y-2 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-2xl font-bold tabular-nums text-ink">{r.risk.score ?? '–'}</span>
+              <span className="font-semibold text-ink">{r.risk.classification ?? 'Not enough data'}</span>
+              <span className="rounded bg-border px-1.5 py-px text-[11px] text-muted">{STATUS_LABEL[r.risk.status as keyof typeof STATUS_LABEL] ?? r.risk.status}</span>
+            </div>
+            {!why && !whyError && <p className="text-muted">Reading why…</p>}
+            {whyError && <p className="text-muted">Could not read the reasons.</p>}
+            {why && reasons.length === 0 && <p className="text-muted">Not enough data to explain the score.</p>}
+            {reasons.length > 0 && <p className="text-muted">Why, weakest first (each out of 100):</p>}
+            {reasons.map((p) => (
+              <div key={p.key}>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-ink">{p.label}</span>
+                  <span className="font-semibold tabular-nums text-ink">{p.score}</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-border">
+                  <div className={`h-full ${scoreTone(p.score as number)}`} style={{ width: `${p.score}%` }} />
+                </div>
+                <div className="text-[11px] text-muted">{p.detail}</div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[12px] text-muted">No score yet.</span>
+        )}
+      </Section>
+    </aside>
+  );
+}

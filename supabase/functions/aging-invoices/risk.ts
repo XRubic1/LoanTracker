@@ -544,6 +544,15 @@ async function brokerOpenBalances(ctx: RiskCtx): Promise<RiskReply> {
   return { status: 200, body: { ok: true, brokers } };
 }
 
+/** For the Brokers page: what the score is made of, over every team. Aggregates only. */
+async function brokerWhy(ctx: RiskCtx, key: string): Promise<RiskReply> {
+  // The same settings as the scores the Brokers page lists, so the reasons match the number shown.
+  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('owner_id').eq('scope', 'all').order('calculated_at', { ascending: false }).limit(1).maybeSingle();
+  const all = { ...ctx, scopeAll: true, ownerId: latest ? String(latest.owner_id) : ctx.ownerId };
+  const { scored } = await computeScores(all, key);
+  return { status: 200, body: { ok: true, parameters: scored[0]?.parameters ?? [] } };
+}
+
 export async function handleRisk(action: string, body: Record<string, unknown>, ctx: RiskCtx): Promise<RiskReply | null> {
   if (action === 'risk_config') return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
   if (action === 'risk_config_save' || action === 'risk_config_reset') {
@@ -575,6 +584,10 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   if (action === 'broker_list_all') return await brokerListAll(ctx, body);
   if (action === 'broker_aging_all') return await brokerAgingAll(ctx, body);
   if (action === 'broker_open_balances') return await brokerOpenBalances(ctx);
+  if (action === 'broker_why') {
+    const key = String(body.brokerKey ?? '');
+    return key ? await brokerWhy(ctx, key) : { status: 400, body: { error: 'Missing broker.' } };
+  }
   if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
   return null;
 }

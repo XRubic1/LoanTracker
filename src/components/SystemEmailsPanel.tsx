@@ -1,4 +1,5 @@
 /** The email addresses the portal's broker search holds for each broker, as pulled and kept. */
+import { brokerAddresses } from '@/lib/contactFormat';
 import { useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
 import type { SystemDomains } from '@/lib/systemDomains';
@@ -14,9 +15,9 @@ export function SystemEmailsPanel({ rows }: { rows: Record<string, SystemDomains
   const all = useMemo(() => Object.values(rows).sort((a, b) => a.brokerName.localeCompare(b.brokerName)), [rows]);
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return all.filter((r) => (!onlyEmpty || r.emails.length === 0) && (!q || `${r.brokerName} ${r.emails.join(' ')}`.toLowerCase().includes(q)));
+    return all.filter((r) => (!onlyEmpty || brokerAddresses(r.emails).length === 0) && (!q || `${r.brokerName} ${r.emails.join(' ')}`.toLowerCase().includes(q)));
   }, [all, search, onlyEmpty]);
-  const none = all.filter((r) => r.emails.length === 0).length;
+  const none = all.filter((r) => brokerAddresses(r.emails).length === 0).length;
 
   return (
     <Section title="System email" count={String(all.length)}>
@@ -52,7 +53,7 @@ export function SystemEmailsPanel({ rows }: { rows: Record<string, SystemDomains
                   <tr key={r.brokerKey} className="border-t border-border align-top text-ink">
                     <td className="py-1 pr-3">{r.brokerName}</td>
                     <td className="break-all py-1 pr-3 font-mono">
-                      {r.emails.length ? r.emails.map((e) => <div key={e}>{e}</div>) : <span className="font-sans text-muted">none in the system</span>}
+                      {brokerAddresses(r.emails).length ? brokerAddresses(r.emails).map((e) => <div key={e}>{e}</div>) : <span className="font-sans text-muted">none in the system</span>}
                     </td>
                     <td className="py-1 pr-3 font-mono">{r.domains.length ? r.domains.join(', ') : <span className="font-sans text-muted">–</span>}</td>
                     <td className="py-1 text-right tabular-nums text-muted">{day(r.checkedAt)}</td>

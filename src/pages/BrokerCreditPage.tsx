@@ -1,6 +1,7 @@
 /**
  * Broker Credit: a carrier calls, type the broker's MC and see how it pays at every credit source, with a work-with verdict.
  */
+import { brokerAddresses } from '@/lib/contactFormat';
 import { useState } from 'react';
 import { lookupMotusInsurance } from '@/lib/motusInsuranceClient';
 import { summarizeBroker, type BrokerMotus } from '@/lib/brokerMotus';
@@ -200,7 +201,7 @@ function McCheck() {
                             {(r.noBuy || r.warning || r.creditNote) && <div className="text-[11px] text-yellow">{[r.noBuy, r.warning, r.creditNote].filter(Boolean).join(' · ')}</div>}
                             {(r.creditLimit || r.email) && (
                               <div className="text-[11px] text-muted">
-                                {[r.creditLimit ? `Limit ${money(r.creditLimit)}` : '', ...[r.email ?? []].flat().map((e) => e.trim()).filter(Boolean).slice(0, 3)].filter(Boolean).join(' · ')}
+                                {[r.creditLimit ? `Limit ${money(r.creditLimit)}` : '', ...brokerAddresses([r.email ?? []].flat().flatMap((e) => e.split(/[;,]/)).map((e) => e.trim()).filter(Boolean)).slice(0, 3)].filter(Boolean).join(' · ')}
                               </div>
                             )}
                           </td>
