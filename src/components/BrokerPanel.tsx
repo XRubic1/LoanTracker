@@ -1,7 +1,8 @@
 /** The side panel of the Brokers page: who the broker is, how to reach them, their credit, days to pay and why the risk score is what it is. */
 import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
 import { useEffect, useState } from 'react';
-import { loadBrokerWhy, type BrokerWhy } from '@/lib/brokerRiskApi';
+import { loadBrokerAging, loadBrokerWhy, type BrokerAging, type BrokerWhy } from '@/lib/brokerRiskApi';
+import { formatMoney } from '@/lib/reserveAnalysis';
 import { STATUS_LABEL } from '@/lib/brokerStatus';
 import type { BrokerHubRecord } from '@/lib/brokerHub';
 import { riskReasons } from '@/lib/riskReasons';
@@ -53,7 +54,7 @@ function Tile({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-export function BrokerPanel({ r, onClose, onScored }: { r: BrokerHubRecord; onClose: () => void; onScored: (score: number, level: string | null) => void }) {
+export function BrokerPanel({ r, nonce, recalc, onClose, onScored }: { r: BrokerHubRecord; /** Bumped after a recalculation: the balance and score are read again. */ nonce: number; recalc: React.ReactNode; onClose: () => void; onScored: (score: number, level: string | null) => void }) {
   const f = r.factorsoft;
   const emails = brokerAddresses(unique([...(f?.emails ?? []), ...(r.contacts?.emails ?? [])]));
   const phones = unique((f?.phones ?? []).map(formatPhone));
@@ -76,12 +77,25 @@ export function BrokerPanel({ r, onClose, onScored }: { r: BrokerHubRecord; onCl
       )
       .finally(() => setWorking(false));
   };
-  // A broker that already has a score gets its reasons at once; the others when the button is pressed.
+  const [aging, setAging] = useState<BrokerAging | null>(null);
+  const [agingError, setAgingError] = useState<string | null>(null);
   useEffect(() => {
-    // Worked out again and saved, so the row in the table and the reasons here always agree.
-    if (riskKey) calculate(true);
+    let live = true;
+    setAging(null);
+    setAgingError(null);
+    loadBrokerAging(r.name, riskKey).then(
+      (d) => live && setAging(d),
+      (e) => live && setAgingError(e instanceof Error ? e.message : 'Something went wrong.')
+    );
+    return () => {
+      live = false;
+    };
     // The panel is made anew for each broker.
-  }, []);
+  }, [nonce]);
+  // Worked out again and saved, so the row in the table and the reasons here always agree.
+  useEffect(() => {
+    if (riskKey || nonce > 0) calculate(true);
+  }, [nonce]);
 
   const score = why?.score ?? r.risk?.score ?? null;
   const level = why?.classification ?? r.risk?.classification ?? null;
@@ -101,6 +115,19 @@ export function BrokerPanel({ r, onClose, onScored }: { r: BrokerHubRecord; onCl
         <button type="button" onClick={onClose} className="text-[12px] text-muted hover:text-ink" aria-label="Close broker">
           Close
         </button>
+      </div>
+
+      <div className="mb-3 rounded-lg bg-surface px-3 py-2">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] text-muted">Open balance, all clients</div>
+            <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : agingError ? '–' : '…'}</div>
+            <div className="text-[11px] text-muted">
+              {agingError ? <span className="text-yellow">Could not read it: {agingError}</span> : !aging ? 'Reading…' : aging.invoices === 0 ? 'No open invoices held for this broker' : `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}`}
+            </div>
+          </div>
+          <div className="text-right">{recalc}</div>
+        </div>
       </div>
 
       {f ? (

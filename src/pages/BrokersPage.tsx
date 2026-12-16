@@ -7,7 +7,7 @@ import { brokerAddresses } from '@/lib/contactFormat';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { readCache, writeCache } from '@/lib/hubCache';
 import { useAuth } from '@/contexts/AuthContext';
-import { finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, loadBrokerOpenBalances, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
+import { checkBrokerAccount, finishBrokerRefresh, loadAllTeamsBrokers, loadBrokerAging, loadBrokerOpenBalances, refreshBrokerAccount, startBrokerRefresh, loadBrokerList as loadTeamBrokers, type BrokerAging, type ListReply, type ScoredBroker } from '@/lib/brokerRiskApi';
 import { loadBrokerList } from '@/lib/brokerList';
 import { loadFacts } from '@/lib/brokerKnowledgeDb';
 import { loadLogos } from '@/lib/brokerLogosDb';
@@ -18,6 +18,7 @@ import { brokerKey } from '@/lib/brokerSplit';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
 import { RiskRulesButton } from '@/components/RiskRulesButton';
+import { brokersOf, loadAssignments, type Assignment } from '@/lib/collections';
 import {
   buildBrokerHub,
   HUB_SOURCE_NAMES,
@@ -147,11 +148,15 @@ function AgingTable({ name, riskKey, nonce = 0 }: { name: string; riskKey?: stri
  * every client for a platform admin), saves them, recalculates its score, and asks FactorSoft for its record again.
  * It touches this broker only. A client that cannot be read keeps its last saved figures.
  */
-function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () => void }) {
+/** How the server files a broker's invoices (brokerKeyOf in the client-analysis function), for brokers with no saved score. */
+const invoiceKeyOf = (name: string) =>
+  name.toUpperCase().replace(/\(.*?\)/g, ' ').replace(/[^A-Z0-9 ]/g, ' ').replace(/\b(INC|LLC|LTD|CORP|CORPORATION|CO|COMPANY|LP|LLP)\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+function RecalcButton({ record, onDone, label = 'Recalc' }: { record: BrokerHubRecord; onDone: () => void; label?: string }) {
   const [text, setText] = useState<string | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const running = useRef(false);
-  const key = record.risk?.brokerKey;
+  const key = record.risk?.brokerKey ?? invoiceKeyOf(record.name);
   const run = async () => {
     if (running.current) return;
     running.current = true;
@@ -159,22 +164,45 @@ function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () 
     let token: string | null = null;
     const problems: string[] = [];
     try {
+      let changedCount: number | null = null;
       if (key) {
         setText('Starting…');
-        const start = await startBrokerRefresh(key);
-        token = start.token;
-        for (let i = 0; i < start.accounts.length; i += 1) {
-          setText(`Reading ${start.accounts[i].label || 'client'} (${i + 1} of ${start.accounts.length})…`);
-          try {
-            const r = await refreshBrokerAccount(key, token, start.accounts[i].id);
-            if (r.result.historyWarning) problems.push(`the payment history of ${start.accounts[i].label || 'a client'}`);
-          } catch (e) {
-            problems.push(`${start.accounts[i].label || 'a client'} (${errText(e)})`);
+        // A broker no client has invoices for is not an error here: FactorSoft is still asked.
+        const start = await startBrokerRefresh(key, record.name).catch((e) => {
+          if (!/No client has invoices/.test(errText(e))) throw e;
+          return null;
+        });
+        if (!start) problems.push('any client with invoices for this broker');
+        token = start?.token ?? null;
+        const accounts = start?.accounts ?? [];
+        let next = 0;
+        let done = 0;
+        let changed = 0;
+        const worker = async () => {
+          while (next < accounts.length) {
+            const account = accounts[next++];
+            const who = account.label || 'a client';
+            try {
+              // The small question first; only a client whose total differs is read in full.
+              if (!start!.quick || (await checkBrokerAccount(key, record.name, token!, account.id)).changed) {
+                changed += 1;
+                const r = await refreshBrokerAccount(key, token!, account.id);
+                if (r.result.historyWarning) problems.push(`the payment history of ${who}`);
+              }
+            } catch (e) {
+              problems.push(`${who} (${errText(e)})`);
+            }
+            done += 1;
+            setText(`Checking clients ${done} of ${accounts.length}${changed ? ` · ${changed} updating` : ''}…`);
           }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, accounts.length) }, worker));
+        if (start?.quick) changedCount = changed;
+        if (token) {
+          setText('Recalculating…');
+          await finishBrokerRefresh(key, token, false);
+          token = null;
         }
-        setText('Recalculating…');
-        await finishBrokerRefresh(key, token, false);
-        token = null;
       }
       const mc = record.factorsoft?.mc;
       if (mc) {
@@ -186,7 +214,7 @@ function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () 
           problems.push(`FactorSoft (${errText(e)})`);
         }
       }
-      setNote(problems.length ? { ok: false, text: `Updated, but could not read ${problems.join('; ')}. Those keep their last saved figures.` } : { ok: true, text: key || mc ? 'Up to date.' : 'Nothing to read for this broker yet.' });
+      setNote(problems.length ? { ok: false, text: `Updated, but could not read ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ` and ${problems.length - 3} more` : ''}. Those keep their last saved figures.` } : { ok: true, text: changedCount !== null ? (changedCount ? `Up to date. ${changedCount} client${changedCount === 1 ? '' : 's'} had changed.` : 'Up to date. Nothing had changed.') : key || mc ? 'Up to date.' : 'Nothing to read for this broker yet.' });
       onDone();
     } catch (e) {
       setNote({ ok: false, text: `Did not finish: ${errText(e)} The last saved figures are still shown.` });
@@ -199,7 +227,7 @@ function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () 
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <button type="button" onClick={run} disabled={!!text} className="rounded border border-border px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-surface disabled:opacity-50">
-        {text ?? 'Recalc'}
+        {text ?? label}
       </button>
       {note && <span className={`text-[11px] ${note.ok ? 'text-green' : 'text-yellow'}`}>{note.text}</span>}
     </span>
@@ -216,7 +244,16 @@ let lastVisit: { user: string; at: number; sources: HubSources; balances: Map<st
 type SortCol = 'name' | 'risk' | 'credit' | 'paydex' | 'limit' | 'balance' | 'emails';
 
 export function BrokersPage() {
-  const user = useAuth().user?.id ?? '';
+  const auth = useAuth();
+  const user = auth.user?.id ?? '';
+  const email = auth.user?.email?.trim().toLowerCase() ?? '';
+  /** Collections: everyone's assignments, and whether only the signed-in person's brokers are listed. */
+  const [people, setPeople] = useState<Assignment[]>([]);
+  const [onlyMine, setOnlyMine] = useState(true);
+  useEffect(() => {
+    // Not a collector, or the table is not there yet: the page is simply the whole list.
+    loadAssignments().then(setPeople, () => setPeople([]));
+  }, [email]);
   const [kept] = useState(() => (lastVisit?.user === user ? lastVisit : null));
   const [recent] = useState(() => !!kept && Date.now() - kept.at < KEEP_FOR_MS);
   /** When the data on screen was read, and whether the balances could not be. */
@@ -351,7 +388,10 @@ export function BrokersPage() {
   }, [user, loading, balancesReady, failed, sources, balances, riskScope]);
 
   const records = useMemo(() => buildBrokerHub(sources), [sources]);
-  const matched = useMemo(() => searchHub(onlyRisk ? records.filter((r) => r.risk) : records, search), [records, search, onlyRisk]);
+  const collector = people.some((p) => p.email === email);
+  const mine = useMemo(() => (collector ? brokersOf(email, records, people) : records), [collector, email, records, people]);
+  const listed = collector && onlyMine ? mine : records;
+  const matched = useMemo(() => searchHub(onlyRisk ? listed.filter((r) => r.risk) : listed, search), [listed, search, onlyRisk]);
   // Sorts every matching broker and only then cuts the page, so the top of the list is the top of all of them.
   const sorted = useMemo(() => {
     if (!sort) return matched;
@@ -453,6 +493,23 @@ export function BrokersPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold text-ink">Brokers</h1>
+        {collector && (
+          <div className="flex gap-1 rounded-lg border border-border p-0.5 text-[12px]">
+            {[true, false].map((v) => (
+              <button
+                key={String(v)}
+                type="button"
+                onClick={() => {
+                  setOnlyMine(v);
+                  setShown(PAGE_SIZE);
+                }}
+                className={`rounded px-3 py-1 ${onlyMine === v ? 'bg-accent text-white' : 'text-muted hover:text-ink'}`}
+              >
+                {v ? `My brokers (${mine.length.toLocaleString('en-US')})` : 'All brokers'}
+              </button>
+            ))}
+          </div>
+        )}
         <RiskRulesButton />
         {busy && (
           <span className="flex items-center gap-2 rounded-full border border-accent/40 bg-accent/10 px-3 py-0.5 text-[12px] font-medium text-accent" role="status" title={savedAt ? `Showing the copy saved at ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} until the fresh read is done` : undefined}>
@@ -617,7 +674,21 @@ export function BrokersPage() {
             </button>
           )}
         </div>
-        {current && <BrokerPanel key={current.key} r={current} onClose={() => setOpen(null)} onScored={(score, level) => addScore(current.key, current.name, score, level)} />}
+        {current && <BrokerPanel
+            key={current.key}
+            r={current}
+            nonce={agingNonce}
+            recalc={
+              <RecalcButton
+                record={current}
+                label="Recalculate"
+                onDone={() => {
+                  setAgingNonce((n) => n + 1);
+                  setReload((n) => n + 1);
+                }}
+              />
+            }
+            onClose={() => setOpen(null)} onScored={(score, level) => addScore(current.key, current.name, score, level)} />}
       </div>
     </div>
   );

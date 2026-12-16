@@ -75,8 +75,13 @@ export const setBrokerStatus = (brokerKey: string, brokerName: string, status: B
 export interface RefreshStart {
   token: string;
   accounts: { id: number; label: string }[];
+  /** True when each client can first be asked for the broker's total; the list is then every client. */
+  quick?: boolean;
 }
-export const startBrokerRefresh = (brokerKey: string) => call<RefreshStart>({ action: 'broker_refresh_start', brokerKey });
+export const startBrokerRefresh = (brokerKey: string, brokerName?: string) => call<RefreshStart>({ action: 'broker_refresh_start', brokerKey, brokerName, quick: !!brokerName });
+/** Whether one client's open total with the broker differs from what is saved. */
+export const checkBrokerAccount = (brokerKey: string, brokerName: string, token: string, accountId: number) =>
+  call<{ portal: number; saved: number; changed: boolean }>({ action: 'broker_refresh_check', brokerKey, brokerName, token, accountId });
 export const refreshBrokerAccount = (brokerKey: string, token: string, accountId: number) =>
   call<{ result: { added: number; updated: number; removed: number; historyWarning: string | null } }>({ action: 'broker_refresh_account', brokerKey, token, accountId });
 export const finishBrokerRefresh = (brokerKey: string, token: string, failed: boolean, error?: string) =>
