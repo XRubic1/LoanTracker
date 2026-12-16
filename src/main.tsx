@@ -8,9 +8,11 @@ import { AaaFuelPortal } from '@/pages/AaaFuelPortal';
 import './index.css';
 import './styles/ui-v2.css';
 import { installTableSort } from '@/lib/tableSort';
+import { installMovedBanner } from '@/lib/movedBanner';
 import { ClassicOnly } from '@/lib/uiV2';
 
 installTableSort();
+installMovedBanner();
 
 /** The AAA Fuel sister company only ever gets its own portal, never the main app. */
 function Root() {
