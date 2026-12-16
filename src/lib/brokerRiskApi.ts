@@ -158,9 +158,12 @@ export interface BrokerAging {
 export const loadBrokerAging = (brokerName: string, brokerKey?: string) => call<BrokerAging>({ action: 'broker_aging_all', brokerName, brokerKey });
 /** Why one broker scores what it does, over all teams, with no client names. */
 export interface BrokerWhy {
+  score: number | null;
+  classification: string | null;
   parameters: BrokerScore['parameters'];
 }
-export const loadBrokerWhy = (brokerKey: string) => call<BrokerWhy>({ action: 'broker_why', brokerKey });
+/** Works the score out now from the invoices held; with `save` it is kept for the all-teams list. A broker with no key yet is found by its name. */
+export const loadBrokerWhy = (brokerKey: string | undefined, brokerName: string, save = false) => call<BrokerWhy>({ action: 'broker_why', brokerKey, brokerName, save });
 /** Every broker's open balance over all clients of all teams. */
 export const loadBrokerOpenBalances = () => call<{ brokers: { name: string; balance: number; invoices: number }[] }>({ action: 'broker_open_balances' });
 export const loadAllTeamsBrokers = (q: Pick<ListQuery, 'page' | 'search' | 'sort' | 'dir'>) => call<ListReply>({ action: 'broker_list_all', ...q, pageSize: 1000 });

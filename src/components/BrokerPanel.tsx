@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { loadBrokerWhy, type BrokerWhy } from '@/lib/brokerRiskApi';
 import { STATUS_LABEL } from '@/lib/brokerStatus';
 import type { BrokerHubRecord } from '@/lib/brokerHub';
+import { riskReasons } from '@/lib/riskReasons';
 
 const FAINT = 'border-[rgba(128,128,128,0.16)]';
 const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -22,10 +23,10 @@ function ago(iso: string | null | undefined): string {
 const scoreTone = (n: number) => (n >= 80 ? 'bg-green' : n >= 60 ? 'bg-yellow' : 'bg-red');
 const unique = (values: string[]) => [...new Map(values.filter((v) => v.trim()).map((v) => [v.trim().toLowerCase(), v.trim()])).values()];
 
-function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
+function Section({ title, note, children }: { title: string; note?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className={`border-t ${FAINT} py-3`}>
-      <div className="mb-2 flex items-baseline justify-between gap-2">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="text-[11px] font-semibold uppercase tracking-widest text-label">{title}</h3>
         {note && <span className="text-[11px] text-muted">{note}</span>}
       </div>
@@ -52,26 +53,42 @@ function Tile({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-export function BrokerPanel({ r, onClose }: { r: BrokerHubRecord; onClose: () => void }) {
+export function BrokerPanel({ r, onClose, onScored }: { r: BrokerHubRecord; onClose: () => void; onScored: (score: number, level: string | null) => void }) {
   const f = r.factorsoft;
   const emails = brokerAddresses(unique([...(f?.emails ?? []), ...(r.contacts?.emails ?? [])]));
   const phones = unique((f?.phones ?? []).map(formatPhone));
   const riskKey = r.risk?.brokerKey;
   const [why, setWhy] = useState<BrokerWhy | null>(null);
-  const [whyError, setWhyError] = useState(false);
+  const [whyError, setWhyError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
 
+  /** `save` keeps the score and puts it in the table. */
+  const calculate = (save: boolean) => {
+    setWorking(true);
+    setWhyError(null);
+    loadBrokerWhy(riskKey, r.name, save)
+      .then(
+        (w) => {
+          setWhy(w);
+          if (save && w.score !== null) onScored(w.score, w.classification);
+        },
+        (e) => setWhyError(e instanceof Error ? e.message : 'Something went wrong.')
+      )
+      .finally(() => setWorking(false));
+  };
+  // A broker that already has a score gets its reasons at once; the others when the button is pressed.
   useEffect(() => {
-    if (!riskKey) return;
-    let live = true;
-    loadBrokerWhy(riskKey).then((w) => live && setWhy(w), () => live && setWhyError(true));
-    return () => {
-      live = false;
-    };
-  }, [riskKey]);
+    // Worked out again and saved, so the row in the table and the reasons here always agree.
+    if (riskKey) calculate(true);
+    // The panel is made anew for each broker.
+  }, []);
+
+  const score = why?.score ?? r.risk?.score ?? null;
+  const level = why?.classification ?? r.risk?.classification ?? null;
 
   const days = f?.credit?.daysToPay ?? [];
   // What drags the score down most comes first.
-  const reasons = (why?.parameters ?? []).filter((p) => p.score !== null).sort((a, b) => (a.score as number) - (b.score as number));
+  const reasons = riskReasons(why?.parameters ?? []);
   const address = [f?.address, [f?.city, f?.state].filter(Boolean).join(', ')].filter(Boolean);
 
   return (
@@ -145,34 +162,43 @@ export function BrokerPanel({ r, onClose }: { r: BrokerHubRecord; onClose: () =>
         </div>
       </Section>
 
-      <Section title="Risk" note={r.risk ? (r.risk.calculatedAt ? ago(r.risk.calculatedAt).replace('read', 'scored') : undefined) : undefined}>
-        {r.risk ? (
-          <div className="space-y-2 text-[12px]">
+      <Section
+        title="Risk"
+        note={
+          !r.risk && score === null && !why ? (
+            <button type="button" onClick={() => calculate(true)} disabled={working} className="rounded-lg bg-accent px-3 py-1 text-[12px] font-semibold normal-case text-white disabled:opacity-60">
+              {working ? 'Calculating…' : 'Calculate score'}
+            </button>
+          ) : r.risk?.calculatedAt ? (
+            ago(r.risk.calculatedAt).replace('read', 'scored')
+          ) : undefined
+        }
+      >
+        <div className="space-y-2 text-[12px]">
+          {(r.risk || score !== null) && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-2xl font-bold tabular-nums text-ink">{r.risk.score ?? '–'}</span>
-              <span className="font-semibold text-ink">{r.risk.classification ?? 'Not enough data'}</span>
-              <span className="rounded bg-border px-1.5 py-px text-[11px] text-muted">{STATUS_LABEL[r.risk.status as keyof typeof STATUS_LABEL] ?? r.risk.status}</span>
+              <span className="text-2xl font-bold tabular-nums text-ink">{score ?? '–'}</span>
+              <span className="font-semibold text-ink">{level ?? 'Not enough data'}</span>
+              {r.risk && <span className="rounded bg-border px-1.5 py-px text-[11px] text-muted">{STATUS_LABEL[r.risk.status as keyof typeof STATUS_LABEL] ?? r.risk.status}</span>}
             </div>
-            {!why && !whyError && <p className="text-muted">Reading why…</p>}
-            {whyError && <p className="text-muted">Could not read the reasons.</p>}
-            {why && reasons.length === 0 && <p className="text-muted">Not enough data to explain the score.</p>}
-            {reasons.length > 0 && <p className="text-muted">Why, weakest first (each out of 100):</p>}
-            {reasons.map((p) => (
-              <div key={p.key}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-ink">{p.label}</span>
-                  <span className="font-semibold tabular-nums text-ink">{p.score}</span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-border">
-                  <div className={`h-full ${scoreTone(p.score as number)}`} style={{ width: `${p.score}%` }} />
-                </div>
-                <div className="text-[11px] text-muted">{p.detail}</div>
+          )}
+          {!r.risk && score === null && <p className="text-muted">{why ? 'No invoices on record for this broker, so there is nothing to score.' : 'No score yet.'}</p>}
+          {working && r.risk && <p className="text-muted">Reading why…</p>}
+          {whyError && <p className="text-yellow">Could not calculate: {whyError}</p>}
+          {why && score !== null && reasons.length === 0 && <p className="text-muted">Nothing open or overdue against this broker.</p>}
+          {reasons.map((p) => (
+            <div key={p.key}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-ink">{p.label}</span>
+                <span className="font-semibold tabular-nums text-ink">{p.score}</span>
               </div>
-            ))}
-          </div>
-        ) : (
-          <span className="text-[12px] text-muted">No score yet.</span>
-        )}
+              <div className="h-1.5 overflow-hidden rounded-full bg-border">
+                <div className={`h-full ${scoreTone(p.score as number)}`} style={{ width: `${p.score}%` }} />
+              </div>
+              <div className="text-[11px] text-muted">{p.detail}</div>
+            </div>
+          ))}
+        </div>
       </Section>
     </aside>
   );

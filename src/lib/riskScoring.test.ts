@@ -69,13 +69,13 @@ describe('scoreBroker', () => {
     expect(s.score).toBeNull();
     expect(s.note).toMatch(/Not enough data/);
   });
-  it('lets financial exposure separate brokers with the same number of invoices', () => {
-    const small = Array.from({ length: 10 }, () => old(200, 70));
+  it('separates brokers by how large the late money is against what is bought from them', () => {
+    const small = Array.from({ length: 10 }, () => old(20, 70));
     const big = Array.from({ length: 10 }, () => old(15000, 70));
     const a = scoreBroker(broker({ history, aging: small }), DEFAULT_CONFIG, TODAY);
     const b = scoreBroker(broker({ history, aging: big }), DEFAULT_CONFIG, TODAY);
     expect(a.score!).toBeGreaterThan(b.score!);
-    expect(a.exposure.agingBalance).toBe(2000);
+    expect(a.exposure.agingBalance).toBe(200);
     expect(b.exposure.agingBalance).toBe(150000);
   });
   it('counts each aging invoice in exactly one age group', () => {

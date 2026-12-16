@@ -17,6 +17,7 @@ import { fillChunks, fillFromFactorsoft, lookupSource } from '@/lib/mcLookupApi'
 import { brokerKey } from '@/lib/brokerSplit';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
+import { RiskRulesButton } from '@/components/RiskRulesButton';
 import {
   buildBrokerHub,
   HUB_SOURCE_NAMES,
@@ -212,7 +213,7 @@ function RecalcButton({ record, onDone }: { record: BrokerHubRecord; onDone: () 
 const KEEP_FOR_MS = 5 * 60_000;
 let lastVisit: { user: string; at: number; sources: HubSources; balances: Map<string, { balance: number; invoices: number }>; scope: 'all' | 'team' } | null = null;
 
-type SortCol = 'name' | 'risk' | 'credit' | 'limit' | 'balance' | 'emails';
+type SortCol = 'name' | 'risk' | 'credit' | 'paydex' | 'limit' | 'balance' | 'emails';
 
 export function BrokersPage() {
   const user = useAuth().user?.id ?? '';
@@ -358,6 +359,7 @@ export function BrokersPage() {
       if (sort.col === 'name') return r.name;
       if (sort.col === 'risk') return r.risk?.score ?? null;
       if (sort.col === 'credit') return r.factorsoft?.credit?.score ?? null;
+      if (sort.col === 'paydex') return r.factorsoft?.credit?.paydex ?? null;
       if (sort.col === 'limit') return r.factorsoft?.creditLimit || null;
       if (sort.col === 'balance') return balances.get(brokerKey(r.name))?.balance ?? null;
       return r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : null;
@@ -385,6 +387,27 @@ export function BrokersPage() {
       </button>
     </th>
   );
+  /** A score just calculated in the side panel, put into the loaded list so its row shows it at once. */
+  const addScore = (key: string, name: string, score: number, level: string | null) => {
+    const entry = {
+      brokerKey: key,
+      brokerName: name,
+      score,
+      classification: level ? { key: '', label: level } : null,
+      coverage: 0,
+      parameters: [],
+      note: null,
+      exposure: { agingBalance: 0, agingCount: 0, volume: 0, volumeCount: 0 },
+      profile: { status: 'normal', statusNote: '', statusChangedAt: null, statusChangedBy: '', lastSavedScore: score, previousScore: null, lastCalculatedAt: new Date().toISOString() },
+    } as ScoredBroker;
+    setSources((s) => {
+      // What a person decided about the broker stays as it was; only the score is new.
+      const was = (s.risk ?? []).find((b) => brokerKey(b.brokerName) === key);
+      const next = was ? { ...entry, brokerKey: was.brokerKey, exposure: was.exposure, profile: { ...was.profile, lastSavedScore: score, lastCalculatedAt: entry.profile.lastCalculatedAt } } : entry;
+      return { ...s, risk: [...(s.risk ?? []).filter((b) => b !== was), next] };
+    });
+  };
+
   // Brokers FactorSoft has not been asked about. Those it has none of stay on the list, so they are asked again only on request.
   const unfilled = useMemo(() => records.filter((r) => !r.factorsoft && !asked.current.has(r.key)).map((r) => r), [records, fill]);
 
@@ -430,6 +453,7 @@ export function BrokersPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold text-ink">Brokers</h1>
+        <RiskRulesButton />
         {busy && (
           <span className="flex items-center gap-2 rounded-full border border-accent/40 bg-accent/10 px-3 py-0.5 text-[12px] font-medium text-accent" role="status" title={savedAt ? `Showing the copy saved at ${new Date(savedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} until the fresh read is done` : undefined}>
             <span className="h-3 w-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />
@@ -511,6 +535,7 @@ export function BrokersPage() {
                 {head('name', 'Broker', 'px-3 text-left')}
                 {head('risk', 'Risk', 'px-2 text-left')}
                 {head('credit', 'Credit', 'px-2 text-left')}
+                {head('paydex', 'Paydex', 'px-2 text-right')}
                 {head('limit', 'Limit', 'px-2 text-right')}
                 {head('balance', 'Open balance', 'px-2 text-right')}
                 {head('emails', 'Emails', 'px-3 text-right')}
@@ -553,13 +578,14 @@ export function BrokersPage() {
                     )}
                   </td>
                   <td className="px-2 py-1 text-muted">{r.factorsoft?.credit ? `${r.factorsoft.credit.rating || '–'} · ${r.factorsoft.credit.score ?? '–'}` : '–'}</td>
+                  <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.credit?.paydex ?? '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.creditLimit ? dollars(r.factorsoft.creditLimit) : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(brokerKey(r.name)) ? `${balances.get(brokerKey(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(brokerKey(r.name)) ? formatMoney(balances.get(brokerKey(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
                   <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : '–'}</td>
                 </tr>
                 {dropped.has(r.key) && (
                   <tr className="bg-surface/60">
-                    <td colSpan={6} className="px-3 pb-3 pt-1">
+                    <td colSpan={7} className="px-3 pb-3 pt-1">
                       <div className="mb-2 flex items-center justify-between gap-3">
                         <RecalcButton
                           record={r}
@@ -578,7 +604,7 @@ export function BrokersPage() {
               ))}
               {!loading && matched.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-6 text-center text-muted">
+                  <td colSpan={7} className="px-3 py-6 text-center text-muted">
                     No broker matches.
                   </td>
                 </tr>
@@ -591,7 +617,7 @@ export function BrokersPage() {
             </button>
           )}
         </div>
-        {current && <BrokerPanel key={current.key} r={current} onClose={() => setOpen(null)} />}
+        {current && <BrokerPanel key={current.key} r={current} onClose={() => setOpen(null)} onScored={(score, level) => addScore(current.key, current.name, score, level)} />}
       </div>
     </div>
   );

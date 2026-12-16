@@ -177,7 +177,7 @@ Deno.serve(async (req) => {
     }
 
     if (action.startsWith('risk_') || action.startsWith('broker_')) {
-      const ctx = { admin, ownerId, actor: { ownerId, actorId: caller.userId, actorLabel: caller.email || caller.userId }, canManage, scopeAll, today: todayEt(), fetchAll };
+      const ctx = { admin, ownerId, actor: { ownerId, actorId: caller.userId, actorLabel: caller.email || caller.userId }, canManage, canEditRules: !!platformAdmin || !!collectionsUser, scopeAll, today: todayEt(), fetchAll };
       const reply = (await handleRisk(action, body, ctx)) ?? (await handleRefresh(action, body, ctx));
       if (reply) return json(reply.body, reply.status);
     }

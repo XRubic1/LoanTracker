@@ -40,9 +40,9 @@ export function RiskSettings({ reply, onSaved }: { reply: ConfigReply; onSaved: 
 
   return (
     <div className="space-y-3">
-      {ro && <p className="rounded-lg border border-border bg-panel px-3 py-2 text-xs text-muted">You can view the scoring settings. Only the team owner can change them.</p>}
+      {ro && <p className="rounded-lg border border-border bg-panel px-3 py-2 text-xs text-muted">You can view how risk is calculated. Only platform admins and the collections team can change it.</p>}
       <p className="text-xs text-muted">
-        Each parameter turns what we know about a broker into 0 to 100 (100 = best). The score is the weighted average of the parameters that are on and have data. Current version: <b className="text-ink">{reply.version}</b>.
+        Each parameter turns what we know about a broker into 0 to 100 (100 = best). The score is the weighted average of the parameters that are on and have data. These rules are shared by every account. Current version: <b className="text-ink">{reply.version}</b>.
       </p>
 
       <div className="rounded-xl border border-border">

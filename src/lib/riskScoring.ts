@@ -21,13 +21,13 @@ export interface ParamSpec {
 const bucketThresholds = [
   { key: 'ratioBest', label: 'Best (full marks) up to', unit: '% of purchased volume' },
   { key: 'ratioWorst', label: 'Worst (zero) from', unit: '% of purchased volume' },
-  { key: 'amountBest', label: 'Best (full marks) up to', unit: '$ outstanding' },
-  { key: 'amountWorst', label: 'Worst (zero) from', unit: '$ outstanding' },
+  { key: 'amountBest', label: 'No purchase history: full marks up to', unit: '$ outstanding' },
+  { key: 'amountWorst', label: 'No purchase history: zero from', unit: '$ outstanding' },
 ];
 
 /** What each parameter measures and which thresholds it takes. The numbers themselves are in the configuration. */
 export const PARAM_CATALOG: Record<ParamKey, ParamSpec> = {
-  bucket_46_60: { label: 'Invoices 46 to 60 days', description: 'Open balance purchased 46 to 60 days ago. Scored on the share of the broker’s purchased volume and on the dollars, whichever data exists (the two scores are averaged).', thresholds: bucketThresholds },
+  bucket_46_60: { label: 'Invoices 46 to 60 days', description: 'Open balance purchased 46 to 60 days ago. Scored on its share of what was purchased from this broker, so big and small brokers are judged alike. The dollar limits are used only when the purchased volume is unknown.', thresholds: bucketThresholds },
   bucket_61_90: { label: 'Invoices 61 to 90 days', description: 'Open balance purchased 61 to 90 days ago. Counted only here, not in the other age groups.', thresholds: bucketThresholds },
   bucket_90_plus: { label: 'Invoices over 90 days', description: 'Open balance purchased more than 90 days ago. Counted only here.', thresholds: bucketThresholds },
   payment_performance: {
@@ -285,8 +285,9 @@ export function scoreBroker(b: BrokerInputs, config: RiskConfig, today: string):
     const amountScore = interpolate(amount, t.amountBest, t.amountWorst);
     if (volume > 0) {
       const pct = (amount / volume) * 100;
-      const ratioScore = interpolate(pct, t.ratioBest, t.ratioWorst);
-      return { score: (amountScore + ratioScore) / 2, detail: `${group.length} invoice${group.length === 1 ? '' : 's'}, ${money(amount)} ${label} = ${r1(pct)}% of ${money(volume)} purchased` };
+      // Against the broker's own size only: a few thousand dollars late is nothing for a broker we buy millions from.
+      // The dollar limits are used just when there is no purchased volume to compare with.
+      return { score: interpolate(pct, t.ratioBest, t.ratioWorst), detail: `${group.length} invoice${group.length === 1 ? '' : 's'}, ${money(amount)} ${label} = ${r1(pct)}% of ${money(volume)} purchased` };
     }
     return { score: amountScore, detail: `${group.length} invoice${group.length === 1 ? '' : 's'}, ${money(amount)} ${label}; purchased volume unknown, dollars only` };
   };

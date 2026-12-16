@@ -21,6 +21,8 @@ export interface RiskCtx {
   scopeAll: boolean;
   today: string;
   fetchAll: <T>(page: Page<T>) => Promise<T[]>;
+  /** May change the scoring rules, which every account shares. */
+  canEditRules?: boolean;
 }
 
 export interface RiskReply {
@@ -45,17 +47,20 @@ function merge(stored: Partial<RiskConfig> | null): RiskConfig {
   };
 }
 
-async function latestConfig(admin: Admin, ownerId: string) {
-  const { data } = await admin.from('risk_scoring_configs').select('version, config, created_at, created_by_label').eq('owner_id', ownerId).order('version', { ascending: false }).limit(1).maybeSingle();
+/** One set of scoring rules for every account. It is stored under this owner, which is nobody's. */
+const SHARED_RULES = '00000000-0000-0000-0000-000000000000';
+
+async function latestConfig(admin: Admin) {
+  const { data } = await admin.from('risk_scoring_configs').select('version, config, created_at, created_by_label').eq('owner_id', SHARED_RULES).order('version', { ascending: false }).limit(1).maybeSingle();
   return data;
 }
 
-/** The team's active configuration; the first read saves the built-in defaults as version 1. */
-async function activeConfig(admin: Admin, ownerId: string): Promise<{ version: number; config: RiskConfig }> {
-  let row = await latestConfig(admin, ownerId);
+/** The rules in use. The first read saves the built-in defaults, as version 2 so that scores saved under each team's version 1 are worked out again. */
+async function activeConfig(admin: Admin): Promise<{ version: number; config: RiskConfig }> {
+  let row = await latestConfig(admin);
   if (!row) {
-    await admin.from('risk_scoring_configs').insert({ owner_id: ownerId, version: 1, config: DEFAULT_CONFIG, note: 'Default settings', created_by_label: 'system default' });
-    row = await latestConfig(admin, ownerId);
+    await admin.from('risk_scoring_configs').insert({ owner_id: SHARED_RULES, version: 2, config: DEFAULT_CONFIG, note: 'Shared settings for all accounts', created_by_label: 'system default' });
+    row = await latestConfig(admin);
   }
   if (!row) throw new Error('Could not read the scoring settings.');
   return { version: Number(row.version), config: merge(row.config as Partial<RiskConfig>) };
@@ -64,9 +69,9 @@ async function activeConfig(admin: Admin, ownerId: string): Promise<{ version: n
 async function saveConfig(ctx: RiskCtx, config: RiskConfig, action: 'risk_config_changed' | 'risk_config_reset', note: string): Promise<RiskReply> {
   const errors = validateConfig(config);
   if (errors.length) return { status: 400, body: { error: errors[0], errors } };
-  const before = await activeConfig(ctx.admin, ctx.ownerId);
+  const before = await activeConfig(ctx.admin);
   const { error } = await ctx.admin.from('risk_scoring_configs').insert({
-    owner_id: ctx.ownerId,
+    owner_id: SHARED_RULES,
     version: before.version + 1,
     config,
     note,
@@ -79,12 +84,12 @@ async function saveConfig(ctx: RiskCtx, config: RiskConfig, action: 'risk_config
 }
 
 async function configReply(ctx: RiskCtx) {
-  const { version, config } = await activeConfig(ctx.admin, ctx.ownerId);
-  const { data } = await ctx.admin.from('risk_scoring_configs').select('version, note, created_at, created_by_label').eq('owner_id', ctx.ownerId).order('version', { ascending: false }).limit(15);
+  const { version, config } = await activeConfig(ctx.admin);
+  const { data } = await ctx.admin.from('risk_scoring_configs').select('version, note, created_at, created_by_label').eq('owner_id', SHARED_RULES).order('version', { ascending: false }).limit(15);
   return {
     version,
     config,
-    canManage: ctx.canManage,
+    canManage: !!ctx.canEditRules,
     versions: (data ?? []).map((v) => ({ version: Number(v.version), note: v.note ?? '', createdAt: String(v.created_at), by: String(v.created_by_label ?? '') })),
   };
 }
@@ -94,7 +99,7 @@ async function computeScores(ctx: RiskCtx, brokerKey: string | string[] | null):
   const { admin, ownerId, today } = ctx;
   /** The brokers asked for: one, a batch, or null for every broker. */
   const only = brokerKey === null ? null : Array.isArray(brokerKey) ? brokerKey : [brokerKey];
-  const { version, config } = await activeConfig(admin, ownerId);
+  const { version, config } = await activeConfig(admin);
   const accounts = await ctx.fetchAll<Record<string, unknown>>((from, to) => inScope(ctx.scopeAll, ownerId)(admin.from('portal_upload_accounts').select('id')).order('id').range(from, to));
   const ids = accounts.map((a) => Number(a.id));
   if (!ids.length) return { version, scored: [], purchaseDateMissing: 0 };
@@ -256,8 +261,26 @@ async function brokerList(ctx: RiskCtx, body: Record<string, unknown>): Promise<
  * it holds each broker's open aging and volume summed over all teams. Only broker figures leave here: no client
  * names, no team names and no invoices, so a team member sees nothing about another team's clients.
  */
+/**
+ * Whose saved all-teams list everyone reads. Every admin and collections user can have one, some only part way built, so
+ * it is the one holding the most brokers, not the one touched last (saving a single score would otherwise swap the lists).
+ */
+async function allTeamsList(ctx: RiskCtx): Promise<{ owner_id: string; calculated_at: string; config_version: number | null } | null> {
+  const owners: { owner_id: string; calculated_at: string; config_version: number | null; rows: number }[] = [];
+  // There are only a few such lists: the newest row of each, skipping the owners already seen.
+  while (owners.length < 10) {
+    let q = ctx.admin.from('broker_risk_summary').select('owner_id, calculated_at, config_version').eq('scope', 'all').order('calculated_at', { ascending: false }).limit(1);
+    if (owners.length) q = q.not('owner_id', 'in', `(${owners.map((o) => o.owner_id).join(',')})`);
+    const { data } = await q.maybeSingle();
+    if (!data) break;
+    const { count } = await ctx.admin.from('broker_risk_summary').select('broker_key', { count: 'exact', head: true }).eq('owner_id', data.owner_id).eq('scope', 'all');
+    owners.push({ owner_id: String(data.owner_id), calculated_at: String(data.calculated_at), config_version: data.config_version, rows: count ?? 0 });
+  }
+  return owners.sort((a, b) => b.rows - a.rows)[0] ?? null;
+}
+
 async function brokerListAll(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
-  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('owner_id, calculated_at, config_version').eq('scope', 'all').order('calculated_at', { ascending: false }).limit(1).maybeSingle();
+  const latest = await allTeamsList(ctx);
   const empty = { ok: true, scope: 'all', clients: 0, lastReadAt: null, clientReads: [], canManage: false, today: ctx.today, total: 0, all: 0, pageSize: 50, calculatedAt: null, version: null, purchaseDateMissing: 0, brokers: [] };
   if (!latest) return { status: 200, body: empty };
   const owner = String(latest.owner_id);
@@ -393,7 +416,7 @@ export async function recalculateAllTeamsChunk(ctx: RiskCtx, opts: { budgetMs: n
     admin.from('broker_risk_summary').select('broker_key, calculated_at, config_version').eq('owner_id', ownerId).eq('scope', 'all').order('broker_key').range(from, to)
   );
   const scoredWith = new Map(existing.map((r) => [r.broker_key, r.config_version]));
-  const activeVersion = (await activeConfig(admin, ownerId)).version;
+  const activeVersion = (await activeConfig(admin)).version;
   const savedAt = new Map(existing.map((r) => [r.broker_key, Date.parse(r.calculated_at)]));
   const live = new Set(keyRows.map((r) => r.broker_key));
 
@@ -414,7 +437,7 @@ export async function recalculateAllTeamsChunk(ctx: RiskCtx, opts: { budgetMs: n
   const due = [...live].filter(isDue).sort((a, b) => (savedAt.get(a) ?? 0) - (savedAt.get(b) ?? 0));
   const BATCH = 100;
   let done = 0;
-  let version = (await activeConfig(admin, ownerId)).version;
+  let version = (await activeConfig(admin)).version;
   for (let i = 0; i < due.length && Date.now() - started < opts.budgetMs; i += BATCH) {
     const batch = due.slice(i, i + BATCH);
     version = (await recalculateAndSave(ctx, batch, opts.manual ? 'manual' : 'cron', { audit: false })).version;
@@ -545,18 +568,43 @@ async function brokerOpenBalances(ctx: RiskCtx): Promise<RiskReply> {
 }
 
 /** For the Brokers page: what the score is made of, over every team. Aggregates only. */
-async function brokerWhy(ctx: RiskCtx, key: string): Promise<RiskReply> {
+async function brokerWhy(ctx: RiskCtx, key: string, save: boolean): Promise<RiskReply> {
   // The same settings as the scores the Brokers page lists, so the reasons match the number shown.
-  const { data: latest } = await ctx.admin.from('broker_risk_summary').select('owner_id').eq('scope', 'all').order('calculated_at', { ascending: false }).limit(1).maybeSingle();
+  const latest = await allTeamsList(ctx);
   const all = { ...ctx, scopeAll: true, ownerId: latest ? String(latest.owner_id) : ctx.ownerId };
-  const { scored } = await computeScores(all, key);
-  return { status: 200, body: { ok: true, parameters: scored[0]?.parameters ?? [] } };
+  const { version, scored } = await computeScores(all, key);
+  const b = scored[0];
+  // Saved under the same owner the all-teams list is read from, so the row shows it for everyone. No list yet, nothing to add to.
+  if (save && latest && b && b.score !== null) {
+    const { data: profile } = await ctx.admin.from('broker_profiles').select('status').eq('owner_id', all.ownerId).eq('broker_key', b.brokerKey).maybeSingle();
+    const { error } = await ctx.admin.from('broker_risk_summary').upsert(
+      {
+        owner_id: all.ownerId,
+        scope: 'all',
+        broker_key: b.brokerKey,
+        broker_name: b.brokerName,
+        score: b.score,
+        class_key: b.classification?.key ?? null,
+        class_label: b.classification?.label ?? null,
+        coverage: b.coverage,
+        aging_balance: b.exposure.agingBalance,
+        aging_count: b.exposure.agingCount,
+        volume: b.exposure.volume,
+        status: profile?.status ?? 'normal',
+        config_version: version,
+        calculated_at: new Date().toISOString(),
+      },
+      { onConflict: 'owner_id,scope,broker_key' }
+    );
+    if (error) return { status: 500, body: { error: error.message } };
+  }
+  return { status: 200, body: { ok: true, score: b?.score ?? null, classification: b?.classification?.label ?? null, parameters: b?.parameters ?? [] } };
 }
 
 export async function handleRisk(action: string, body: Record<string, unknown>, ctx: RiskCtx): Promise<RiskReply | null> {
   if (action === 'risk_config') return { status: 200, body: { ok: true, ...(await configReply(ctx)) } };
   if (action === 'risk_config_save' || action === 'risk_config_reset') {
-    if (!ctx.canManage) return { status: 403, body: { error: 'Only the team owner can change the scoring settings.' } };
+    if (!ctx.canEditRules) return { status: 403, body: { error: 'Only platform admins and the collections team can change how risk is calculated: it applies to every account.' } };
     if (action === 'risk_config_reset') return await saveConfig(ctx, merge(null), 'risk_config_reset', 'Restored default settings');
     return await saveConfig(ctx, merge(body.config as Partial<RiskConfig>), 'risk_config_changed', String(body.note ?? '').slice(0, 200));
   }
@@ -585,8 +633,9 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   if (action === 'broker_aging_all') return await brokerAgingAll(ctx, body);
   if (action === 'broker_open_balances') return await brokerOpenBalances(ctx);
   if (action === 'broker_why') {
-    const key = String(body.brokerKey ?? '');
-    return key ? await brokerWhy(ctx, key) : { status: 400, body: { error: 'Missing broker.' } };
+    // A broker with no saved score has no key of its own yet: it is made from the name, as the invoices are filed.
+    const key = String(body.brokerKey ?? '') || brokerKeyOf(String(body.brokerName ?? ''));
+    return key ? await brokerWhy(ctx, key, body.save === true) : { status: 400, body: { error: 'Missing broker.' } };
   }
   if (action === 'broker_scores') return await brokerScores(ctx, typeof body.brokerKey === 'string' && body.brokerKey ? body.brokerKey : null);
   return null;
