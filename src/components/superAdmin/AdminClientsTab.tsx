@@ -23,6 +23,7 @@ import {
 } from '@/lib/utils';
 import { AdminIcon } from '@/components/superAdmin/AdminIcon';
 import { MergeClientsModal, WebSetupModal } from '@/components/superAdmin/AdminClientTools';
+import { TransferClientModal } from '@/components/superAdmin/TransferClientModal';
 import { findDuplicateClients, type MergeCandidate } from '@/lib/clientMerge';
 import { nameKey } from '@/lib/watchList';
 import { refreshAnalysis } from '@/lib/clientAnalysisApi';
@@ -201,6 +202,7 @@ export function AdminClientsTab() {
   const stopPull = useRef(false);
   const [setup, setSetup] = useState<ClientLoanSummary | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [moving, setMoving] = useState<ClientLoanSummary | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -543,7 +545,22 @@ export function AdminClientsTab() {
                     >
                       {fmt(r.outstanding)}
                     </td>
-                    <td className="px-3 py-1 text-muted2">{r.companyName ?? 'Unassigned'}</td>
+                    <td className="px-3 py-1 text-muted2">
+                      {r.companyName ?? 'Unassigned'}
+                      {r.companyId != null && owners.get(r.companyId) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMoving(r);
+                          }}
+                          className="ml-2 text-[11px] underline hover:text-ink"
+                          title="Move this client to another team"
+                        >
+                          Move
+                        </button>
+                      )}
+                    </td>
                     <td className="px-3 py-1">
                       {r.risks.length === 0 ? (
                         <span className="text-muted2">—</span>
@@ -588,6 +605,23 @@ export function AdminClientsTab() {
           onSaved={() => {
             setSetup(null);
             void reloadPortalAccounts();
+          }}
+        />
+      )}
+      {moving && moving.companyId != null && (
+        <TransferClientModal
+          clientName={moving.clientName}
+          fromTeam={moving.companyName ?? 'its team'}
+          fromOwnerId={owners.get(moving.companyId) ?? ''}
+          teams={companies.flatMap((c) => {
+            const ownerId = owners.get(c.id);
+            return ownerId && ownerId !== owners.get(moving.companyId!) ? [{ ownerId, name: c.name }] : [];
+          })}
+          onClose={() => setMoving(null)}
+          onMoved={() => {
+            setMoving(null);
+            setFull(null);
+            void load();
           }}
         />
       )}

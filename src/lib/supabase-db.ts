@@ -167,7 +167,7 @@ export async function insertClient(payload: Omit<Client, 'id'>, ownerId?: string
   if (!supabase) throw new Error('Supabase not configured');
   const row = clientToRow({ ...payload, id: 0 }, ownerId);
   const { data, error } = await supabase.from('clients').insert(row).select('*').single();
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return clientFromRow(data as ClientRow)!;
 }
 
@@ -176,7 +176,7 @@ export async function updateClient(id: number, record: Client): Promise<Client> 
   if (!supabase) throw new Error('Supabase not configured');
   const row = clientToRow(record, record.owner_id ?? null);
   const { data, error } = await supabase.from('clients').update(row).eq('id', id).select('*').single();
-  if (error) throw error;
+  if (error) throw new Error(error.message);
   return clientFromRow(data as ClientRow)!;
 }
 
@@ -1048,6 +1048,14 @@ export async function adminMergeClientNames(ownerId: string, keepName: string, d
   const { data, error } = await supabase.rpc('admin_merge_client_names', { p_owner: ownerId, p_keep: keepName, p_drop: dropName });
   if (error) throw error;
   return data as MergeResult;
+}
+
+/** Super admin: move a client and everything written under it to another team. */
+export async function adminTransferClient(fromOwnerId: string, toOwnerId: string, name: string): Promise<void> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const { error } = await supabase.rpc('admin_transfer_client', { p_from: fromOwnerId, p_to: toOwnerId, p_name: name });
+  if (error) throw new Error(error.message);
 }
 
 /** One client's portal row from the admin_ar_sales function. */

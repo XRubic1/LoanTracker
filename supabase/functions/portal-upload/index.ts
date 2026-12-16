@@ -303,6 +303,22 @@ Deno.serve(async (req) => {
       if (!portalUrl) return json({ error: 'The portal address must be an https trufunding.net address.' }, 400);
       if (id == null && !password) return json({ error: 'Enter the password.' }, 400);
 
+      // One portal login belongs to one client: the same username would file one carrier's invoices under two.
+      // Checked for new logins and changed usernames only, across every team.
+      const { data: current } = id != null ? await admin.from('portal_upload_accounts').select('username').eq('id', id).maybeSingle() : { data: null };
+      if (String(current?.username ?? '').toLowerCase() !== username.toLowerCase()) {
+        const { data: taken, error: takenError } = await admin
+          .from('portal_upload_accounts')
+          .select('id, label')
+          .ilike('username', username.replace(/[\\%_]/g, '\\$&'))
+          .eq('portal_url', portalUrl)
+          .neq('id', id ?? 0)
+          .limit(1)
+          .maybeSingle();
+        if (takenError) return json({ error: takenError.message }, 400);
+        if (taken) return json({ error: `This portal login is already set up for ${taken.label}. Each client needs its own.` }, 409);
+      }
+
       // Make sure the credentials work before saving them.
       let checkPassword = password;
       if (id != null && !password) {
