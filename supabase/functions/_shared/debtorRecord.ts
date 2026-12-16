@@ -225,3 +225,17 @@ export function mergeEmails(...lists: (string | string[] | null | undefined)[]):
 export const nameForm = (name: string): string => name.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 
 export const sameBrokerName = (a: string, b: string): boolean => nameForm(a) !== '' && nameForm(a) === nameForm(b);
+
+/**
+ * The search row that is this broker: the one with a FactorSoft key our invoices already carry (most billed first),
+ * else the only broker of exactly that name. Never a guess between two that share the name.
+ */
+export function pickBrokerRow(rows: SearchRow[], name: string, billedKeys: number[]): SearchRow | 'missing' | 'ambiguous' {
+  for (const key of billedKeys) {
+    const billed = rows.find((r) => Number(r.DebtorKey) === key);
+    if (billed) return billed;
+  }
+  const same = rows.filter((r) => r.DebtorKey && sameBrokerName(String(r.company ?? ''), name));
+  const keys = new Set(same.map((r) => String(r.DebtorKey)));
+  return keys.size === 0 ? 'missing' : keys.size > 1 ? 'ambiguous' : same[0];
+}

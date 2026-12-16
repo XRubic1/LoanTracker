@@ -3,7 +3,7 @@
  * portal's broker search, and only a broker whose name is the same (case and punctuation aside) is taken. The full
  * record is read too, so what is kept matches what an MC Check lookup keeps. Logs in once with the lookup's own login.
  */
-import { brokerRowFrom, readDebtorRecord, sameBrokerName, type SearchRow } from './debtorRecord.ts'
+import { brokerRowFrom, pickBrokerRow, readDebtorRecord, type SearchRow } from './debtorRecord.ts'
 
 export type BulkKept = ReturnType<typeof brokerRowFrom>
 
@@ -21,7 +21,7 @@ const AT_ONCE = 3
 
 const env = (name: string): string | undefined => Deno.env.get(name)?.trim() || undefined
 
-export async function readBrokersByName(names: string[]): Promise<BulkResult> {
+export async function readBrokersByName(names: string[], billedKeys: (name: string) => Promise<number[]> = async () => []): Promise<BulkResult> {
   const username = env('TRUFUNDING_USERNAME')
   const password = env('TRUFUNDING_PASSWORD')
   if (!username || !password) throw new Error('TruFunding is not configured (TRUFUNDING_USERNAME / TRUFUNDING_PASSWORD).')
@@ -50,11 +50,8 @@ export async function readBrokersByName(names: string[]): Promise<BulkResult> {
       })
       if (!response.ok) throw new Error(`search ${response.status}`)
       const rows = (await response.json()) as SearchRow[]
-      const same = (Array.isArray(rows) ? rows : []).filter((r) => r.DebtorKey && sameBrokerName(String(r.company ?? ''), name))
-      const keys = new Set(same.map((r) => String(r.DebtorKey)))
-      if (keys.size === 0) return void result.missing.push(name)
-      if (keys.size > 1) return void result.ambiguous.push(name)
-      const row = same[0]
+      const row = pickBrokerRow(Array.isArray(rows) ? rows : [], name, await billedKeys(name))
+      if (row === 'missing' || row === 'ambiguous') return void result[row].push(name)
       let record = null
       if (session.ClientNo) {
         const info = await fetch(

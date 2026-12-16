@@ -7,6 +7,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { resolveCaller } from '../_shared/portalAccess.ts';
 import { readBrokersByName } from '../_shared/truBrokerBulk.ts';
+import { invoiceKeyOf } from '../../../src/lib/invoiceKey.ts';
 import { runMcCreditSource, type KeptBroker, type McCreditSource } from '../_shared/mcCreditSources.ts';
 
 const cors = {
@@ -32,7 +33,15 @@ Deno.serve(async (req) => {
     if (Array.isArray(body.names)) {
       const names = [...new Set(body.names.map((n) => String(n ?? '').trim()).filter((n) => n && n.length <= 200))].slice(0, 12);
       if (!names.length) return json({ saved: 0, missing: [], ambiguous: [], failed: [] });
-      const found = await readBrokersByName(names);
+      // FactorSoft's own keys on this broker's invoices, the most billed first: they say which record is meant
+      // when several share the name.
+      const billedKeys = async (name: string) => {
+        const { data } = await admin.from('broker_credit_invoices').select('debtor_key').eq('broker_key', invoiceKeyOf(name)).not('debtor_key', 'is', null).order('purchase_date', { ascending: false, nullsFirst: false }).limit(1000);
+        const count = new Map<number, number>();
+        for (const r of data ?? []) count.set(Number(r.debtor_key), (count.get(Number(r.debtor_key)) ?? 0) + 1);
+        return [...count].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+      };
+      const found = await readBrokersByName(names, billedKeys);
       let saved = 0;
       if (found.kept.length) {
         const { error } = await admin.from('broker_factorsoft').upsert(found.kept, { onConflict: 'debtor_key' });
