@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import {
   createCompanyWithTeamAdminInvite,
   fetchCompaniesForAdmin,
+  sendPasswordResetEmail,
   updateCompanyStatus,
 } from '@/lib/supabase-db';
 import { CompanyClientSharingPanel } from '@/components/superAdmin/CompanyClientSharingPanel';
@@ -15,6 +16,8 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
   const [rows, setRows] = useState<CompanyAdminRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [creating, setCreating] = useState(false);
@@ -69,6 +72,21 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
     }
   };
 
+  const handleResetPassword = async (email: string) => {
+    if (!window.confirm(`Send a password reset email to ${email}?`)) return;
+    setResetting(email);
+    setError(null);
+    setNotice(null);
+    try {
+      await sendPasswordResetEmail(email);
+      setNotice(`Password reset email sent to ${email}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetting(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <p className="text-muted2 text-[13px] max-w-2xl">
@@ -79,6 +97,12 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
       {error && (
         <div className="rounded-lg border border-red/30 bg-red/5 px-4 py-2 text-[13px] text-red">
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-lg border border-green/30 bg-green/5 px-4 py-2 text-[13px] text-green">
+          {notice}
         </div>
       )}
 
@@ -130,7 +154,7 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
                 <th className="text-left font-normal px-4 py-2.5 min-w-[140px]">Shared clients</th>
                 <th className="text-center font-normal px-4 py-2.5 w-20">Status</th>
                 <th className="text-right font-normal px-4 py-2.5 w-16">Members</th>
-                <th className="text-right font-normal px-4 py-2.5 w-28">Actions</th>
+                <th className="text-right font-normal px-4 py-2.5 w-52">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -155,7 +179,7 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
                       <td className="px-4 py-3 font-medium text-ink">{r.name}</td>
                       <td className="px-4 py-3 text-[12px] text-muted2">
                         {r.owner_id
-                          ? 'Active account'
+                          ? r.teamAdminEmail ?? 'Active account'
                           : r.teamAdminPending
                             ? `Pending: ${r.teamAdminEmail}`
                             : r.teamAdminEmail ?? '—'}
@@ -188,7 +212,17 @@ export function CompaniesTab({ createdBy }: CompaniesTabProps) {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">{r.memberCount}</td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {r.owner_id && r.teamAdminEmail && (
+                          <button
+                            type="button"
+                            onClick={() => void handleResetPassword(r.teamAdminEmail!)}
+                            disabled={resetting !== null}
+                            className="mr-4 text-[12px] text-accent hover:underline disabled:opacity-50"
+                          >
+                            {resetting === r.teamAdminEmail ? 'Sending…' : 'Reset password'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void toggleStatus(r)}

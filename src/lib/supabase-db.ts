@@ -633,7 +633,7 @@ export async function fetchCompaniesForAdmin(): Promise<CompanyAdminRow[]> {
 
   const { data: allInvites } = await supabase
     .from('company_invites')
-    .select('company_id, email, role, claimed_at')
+    .select('company_id, email, role, claimed_at, claimed_by')
     .in('company_id', companyIds)
     .eq('role', 'team_admin');
 
@@ -691,11 +691,12 @@ export async function fetchCompaniesForAdmin(): Promise<CompanyAdminRow[]> {
 
   return list.map((c) => {
     const pendingAdmin = (invites ?? []).find((i) => i.company_id === c.id);
-    const claimedAdmin = (allInvites ?? []).find((i) => i.company_id === c.id && i.claimed_at);
+    const claimed = (allInvites ?? []).filter((i) => i.company_id === c.id && i.claimed_at);
+    // An active account's email is the invite its owner claimed, never someone else's.
     const teamAdminEmail =
       c.owner_id != null
-        ? null
-        : pendingAdmin?.email ?? claimedAdmin?.email ?? null;
+        ? claimed.find((i) => i.claimed_by === c.owner_id)?.email ?? null
+        : pendingAdmin?.email ?? claimed[0]?.email ?? null;
     const oid = c.owner_id ?? '';
 
     const linkedCompanies: CompanyClientLink[] = [];
