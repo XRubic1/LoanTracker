@@ -1,8 +1,8 @@
 /** The decisions of a short sync (only what changed since the last one). See supabase/functions/aging-invoices/delta.ts. */
 const DAY = 24 * 60 * 60 * 1000;
 
-/** A client is read in full again after this many days. */
-export const FULL_EVERY_DAYS = 7;
+/** Every client is read in full each Saturday; a sync does it itself only when that was missed. */
+export const FULL_EVERY_DAYS = 8;
 /** Payments post the day after and portal dates are whole days: look this far behind the last read. */
 export const OVERLAP_DAYS = 3;
 /** Invoices dated this long before the last read are searched again: they can be bought days after their date. */

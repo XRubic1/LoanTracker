@@ -11,7 +11,7 @@ describe('canReadChangesOnly', () => {
   it('reads in full for a new client, another login or a week-old full read', () => {
     expect(canReadChangesOnly(null, 'acme', now)).toBe(false);
     expect(canReadChangesOnly(state, 'other', now)).toBe(false);
-    expect(canReadChangesOnly({ ...state, full_read_at: '2026-12-09T11:00:00Z' }, 'acme', now)).toBe(false);
+    expect(canReadChangesOnly({ ...state, full_read_at: '2026-12-08T11:00:00Z' }, 'acme', now)).toBe(false);
   });
 });
 

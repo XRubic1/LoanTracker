@@ -164,7 +164,7 @@ async function slice(admin: Admin, runId: string, todayEt: string, fetchAll: Ris
       await Promise.all(
         ((rows ?? []) as AccountRow[]).map(async (account) => {
           try {
-            await syncAccount(admin, account, await portalSessionFor(account), todayEt, 'refresh', { id: null, label: 'recalculate all' }, { withHistory: true });
+            await syncAccount(admin, account, await portalSessionFor(account), todayEt, 'refresh', { id: null, label: job.started_by === WEEKLY ? 'weekly full read' : 'recalculate all' }, { withHistory: true, full: job.started_by === WEEKLY });
           } catch (err) {
             failed += 1;
             console.log('aging-invoices recalculate all: account', account.id, err instanceof Error ? err.message : 'failed');
@@ -214,6 +214,28 @@ async function slice(admin: Admin, runId: string, todayEt: string, fetchAll: Ris
 
   await save({ lease_until: null });
   if ((await read(admin)).status === 'running') await callAgain(admin, runId);
+}
+
+/** The name the Saturday job runs under; it reads every client's whole year. */
+const WEEKLY = 'Saturday full read';
+
+/**
+ * Called by the schedule all Saturday morning: starts the full read once, and picks it up again if its chain of calls
+ * broke. A run someone else started is left to finish first.
+ */
+export async function weeklyFull(admin: Admin): Promise<Record<string, unknown>> {
+  const { data: settings } = await admin.from('risk_sync_settings').select('weekly_full_enabled, weekly_full_at').eq('id', 1).maybeSingle();
+  if (!settings?.weekly_full_enabled) return { ok: true, skipped: 'The Saturday full read is switched off.' };
+  const job = await read(admin);
+  if (job.status === 'running') {
+    await recalcStatus(admin, false);
+    return { ok: true, running: true };
+  }
+  if (Date.now() - Date.parse(String(settings.weekly_full_at ?? '1970-01-01')) < 24 * 60 * 60 * 1000) return { ok: true, skipped: 'Already run today.' };
+  await recalcStart(admin, WEEKLY);
+  const { error } = await admin.from('risk_sync_settings').update({ weekly_full_at: new Date().toISOString() }).eq('id', 1);
+  if (error) throw new Error(error.message);
+  return { ok: true, started: true };
 }
 
 /** Answer at once and do the slice in the background. */

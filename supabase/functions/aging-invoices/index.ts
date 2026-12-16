@@ -13,7 +13,7 @@ import { handleRisk } from './risk.ts';
 import { runHourly } from './hourly.ts';
 import { handleRefresh } from './refresh.ts';
 import { runScheduled } from './schedule.ts';
-import { recalcSlice, recalcStart, recalcStatus } from './recalcAll.ts';
+import { recalcSlice, weeklyFull, recalcStart, recalcStatus } from './recalcAll.ts';
 import { buildUserMessage, emptySummary, parseSummary, SUMMARY_PROMPT, type SummaryFacts } from '../../../src/lib/invoiceSummary.ts';
 import { ageInDays } from '../../../src/lib/agingInvoices.ts';
 import { cleanCategoryName, DEFAULT_CATEGORIES, queryList, type ListQuery, type ListRow } from '../../../src/lib/agingInvoices.ts';
@@ -85,11 +85,12 @@ Deno.serve(async (req) => {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     // The schedule (pg_cron) calls with no sign-in; it answers with counts only.
     const signedIn = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
-    if ((body.trigger === 'cron' || body.trigger === 'hourly' || body.trigger === 'recalc') && !signedIn) {
+    if ((body.trigger === 'cron' || body.trigger === 'hourly' || body.trigger === 'recalc' || body.trigger === 'weekly') && !signedIn) {
       // Only the database's own schedule knows the secret.
       const { data: cfg } = await admin.from('risk_sync_settings').select('cron_secret').eq('id', 1).maybeSingle();
       if (!cfg?.cron_secret || body.secret !== cfg.cron_secret) return json({ error: 'Not allowed.' }, 401);
       if (body.trigger === 'recalc') return json(recalcSlice(admin, String(body.runId ?? ''), todayEt(), fetchAll));
+      if (body.trigger === 'weekly') return json(await weeklyFull(admin));
       return json(body.trigger === 'hourly' ? await runHourly(admin, todayEt(), fetchAll) : await runScheduled(admin, todayEt(), fetchAll));
     }
 
