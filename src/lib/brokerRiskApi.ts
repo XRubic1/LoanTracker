@@ -199,7 +199,7 @@ export const loadAdminRuns = (page: number, trigger: string, status: string) => 
 export interface RecalcStatus {
   canStart: boolean;
   running: boolean;
-  phase: 'clients' | 'scores';
+  phase: 'clients' | 'scores' | 'factorsoft';
   done: number;
   total: number;
   failed: number;

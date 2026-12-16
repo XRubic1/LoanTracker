@@ -32,7 +32,7 @@ export function RecalcAll() {
   }, [running, take]);
 
   const start = async () => {
-    if (!window.confirm('Read every client from the portal again and recalculate all brokers? It runs on the server for a while; you can leave this page.')) return;
+    if (!window.confirm('Read every client from the portal again, recalculate all brokers and fetch their FactorSoft details? It runs on the server for a while; you can leave this page.')) return;
     setStarting(true);
     setError(null);
     setFinished(false);
@@ -55,7 +55,9 @@ export function RecalcAll() {
           <span className="h-3 w-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />
           {status.phase === 'clients'
             ? `Recalculating · clients ${status.done} of ${status.total}${share !== null ? ` (${share}%)` : ''}`
-            : `Recalculating · scoring brokers${status.brokersLeft ? `, ${status.brokersLeft.toLocaleString('en-US')} left` : ''}`}
+            : status.phase === 'factorsoft'
+              ? `Recalculating · FactorSoft details ${status.done.toLocaleString('en-US')} of ${status.total.toLocaleString('en-US')}`
+              : `Recalculating · scoring brokers${status.brokersLeft ? `, ${status.brokersLeft.toLocaleString('en-US')} left` : ''}`}
           {who(status.startedBy)}
         </span>
       ) : (

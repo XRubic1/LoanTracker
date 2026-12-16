@@ -1,10 +1,11 @@
 /**
- * "Recalculate all": reads every client from the portal (aging list and payment history), then works the all-teams
- * scores out again. It runs on the server in slices: each call does about a minute of work in the background and then
+ * "Recalculate all": reads every client from the portal (aging list and payment history), works the all-teams scores
+ * out again, then reads the FactorSoft record (contacts, credit, days to pay) of the brokers with open invoices. It runs on the server in slices: each call does about a minute of work in the background and then
  * calls the function again, so nothing depends on anyone's browser staying open. No AI is called.
  */
 import type { Admin, AccountRow } from '../_shared/portalAccess.ts';
 import { portalSessionFor, syncAccount } from './sync.ts';
+import { readBrokersByName } from '../_shared/truBrokerBulk.ts';
 import { allTeamsList, recalculateAllTeamsChunk, type RiskCtx } from './risk.ts';
 
 /** No new client is started after this long; the ones under way still finish inside the function's time limit. */
@@ -17,7 +18,7 @@ const STALLED_MS = 4 * 60_000;
 interface Job {
   status: 'idle' | 'running' | 'done';
   run_id: string | null;
-  phase: 'clients' | 'scores';
+  phase: 'clients' | 'scores' | 'factorsoft';
   queue: number[];
   total: number;
   done: number;
@@ -95,6 +96,48 @@ export async function recalcStart(admin: Admin, who: string): Promise<Record<str
   return await recalcStatus(admin, true);
 }
 
+/** A FactorSoft record read this recently is not asked for again. */
+const RECORD_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+/** Brokers asked about together. */
+const BROKERS_AT_ONCE = 12;
+
+/** FactorSoft's keys of the brokers with open invoices whose record is missing or old. */
+async function brokersToRead(admin: Admin, fetchAll: RiskCtx['fetchAll']): Promise<number[]> {
+  const since = new Date(Date.now() - RECORD_FRESH_MS).toISOString();
+  const [open, fresh] = await Promise.all([
+    fetchAll<{ debtor_key: number }>((from, to) => admin.from('broker_credit_invoices').select('debtor_key').gt('balance', 0).not('debtor_key', 'is', null).order('account_id').order('invoice_key').range(from, to)),
+    fetchAll<{ debtor_key: number }>((from, to) => admin.from('broker_factorsoft').select('debtor_key').gte('credit_fetched_at', since).order('debtor_key').range(from, to)),
+  ]);
+  const have = new Set(fresh.map((r) => Number(r.debtor_key)));
+  // The brokers with the most open invoices first.
+  const count = new Map<number, number>();
+  for (const r of open) count.set(Number(r.debtor_key), (count.get(Number(r.debtor_key)) ?? 0) + 1);
+  return [...count].filter(([key]) => key > 0 && !have.has(key)).sort((a, b) => b[1] - a[1]).map(([key]) => key);
+}
+
+/** Read these brokers' records and keep them. One FactorSoft does not answer for keeps what it had. */
+async function readRecords(admin: Admin, keys: number[]) {
+  const named = await Promise.all(
+    keys.map(async (key) => {
+      const { data } = await admin.from('broker_credit_invoices').select('broker_name').eq('debtor_key', key).limit(1).maybeSingle();
+      return { key, name: String(data?.broker_name ?? '').trim() };
+    })
+  );
+  // Two keys can carry one name: each round asks for a name once, with its own key.
+  let left = named.filter((b) => b.name);
+  while (left.length) {
+    const round = new Map<string, number>();
+    const later: typeof left = [];
+    for (const b of left) if (round.has(b.name)) later.push(b); else round.set(b.name, b.key);
+    const found = await readBrokersByName([...round.keys()], async (name) => [round.get(name) as number]);
+    if (found.kept.length) {
+      const { error } = await admin.from('broker_factorsoft').upsert(found.kept, { onConflict: 'debtor_key' });
+      if (error) throw new Error(error.message);
+    }
+    left = later;
+  }
+}
+
 async function slice(admin: Admin, runId: string, todayEt: string, fetchAll: RiskCtx['fetchAll']) {
   const started = Date.now();
   const nowIso = () => new Date().toISOString();
@@ -133,17 +176,39 @@ async function slice(admin: Admin, runId: string, todayEt: string, fetchAll: Ris
       await save({ queue, done, failed });
     }
     if (!queue.length) await save({ phase: 'scores' });
+  } else if (job.phase === 'factorsoft') {
+    let queue = job.queue.map(Number);
+    let done = job.done;
+    try {
+      while (queue.length && Date.now() - started < SLICE_MS) {
+        const keys = queue.slice(0, BROKERS_AT_ONCE);
+        await readRecords(admin, keys);
+        queue = queue.slice(keys.length);
+        done += keys.length;
+        await save({ queue, done });
+      }
+      if (!queue.length) await save({ status: 'done', finished_at: nowIso() });
+    } catch (err) {
+      // The balances and scores are already in; the records are picked up by the next run.
+      console.log('aging-invoices recalculate all: FactorSoft records:', err instanceof Error ? err.message : 'failed');
+      await save({ status: 'done', finished_at: nowIso() });
+    }
   } else {
+    const records = async () => {
+      const queue = await brokersToRead(admin, fetchAll);
+      await save(queue.length ? { phase: 'factorsoft', queue, total: queue.length, done: 0 } : { status: 'done', finished_at: nowIso() });
+    };
     const owner = (await allTeamsList({ admin } as RiskCtx))?.owner_id;
     if (!owner) {
-      await save({ status: 'done', finished_at: nowIso() });
+      await records();
     } else {
       const ctx: RiskCtx = { admin, ownerId: owner, actor: { ownerId: owner, actorId: '', actorLabel: 'system' }, canManage: false, scopeAll: true, today: todayEt, fetchAll };
       // Everything saved before the job began is due; what this job has saved is not, so it comes to an end.
       const r = await recalculateAllTeamsChunk(ctx, { budgetMs: SLICE_MS, maxAgeMs: Date.now() - Date.parse(job.started_at ?? nowIso()) });
       // A broker that cannot be scored stays "due" for ever: a slice that gets no further ends the job.
       const stuck = job.brokers_left !== null && r.remaining >= job.brokers_left;
-      await save(r.remaining === 0 || stuck ? { brokers_left: r.remaining, status: 'done', finished_at: nowIso() } : { brokers_left: r.remaining });
+      await save({ brokers_left: r.remaining });
+      if (r.remaining === 0 || stuck) await records();
     }
   }
 

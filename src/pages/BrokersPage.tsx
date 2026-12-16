@@ -683,6 +683,7 @@ export function BrokersPage() {
             key={current.key}
             r={current}
             nonce={agingNonce}
+            onFetched={() => setReload((n) => n + 1)}
             recalc={
               <RecalcButton
                 record={current}

@@ -6,6 +6,7 @@ import { formatMoney } from '@/lib/reserveAnalysis';
 import { STATUS_LABEL } from '@/lib/brokerStatus';
 import type { BrokerHubRecord } from '@/lib/brokerHub';
 import { riskReasons } from '@/lib/riskReasons';
+import { fillFromFactorsoft } from '@/lib/mcLookupApi';
 
 const FAINT = 'border-[rgba(128,128,128,0.16)]';
 const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -54,7 +55,7 @@ function Tile({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-export function BrokerPanel({ r, nonce, recalc, onClose, onScored }: { r: BrokerHubRecord; /** Bumped after a recalculation: the balance and score are read again. */ nonce: number; recalc: React.ReactNode; onClose: () => void; onScored: (score: number, level: string | null) => void }) {
+export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: { r: BrokerHubRecord; /** Bumped after a recalculation: the balance and score are read again. */ nonce: number; recalc: React.ReactNode; onClose: () => void; onScored: (score: number, level: string | null) => void; /** A FactorSoft record was just saved: the records are read again. */ onFetched: () => void }) {
   const f = r.factorsoft;
   const emails = brokerAddresses(unique([...(f?.emails ?? []), ...(r.contacts?.emails ?? [])]));
   const phones = unique((f?.phones ?? []).map(formatPhone));
@@ -76,6 +77,11 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored }: { r: Broker
         (e) => setWhyError(e instanceof Error ? e.message : 'Something went wrong.')
       )
       .finally(() => setWorking(false));
+  };
+  /** Calculate score also fetches the broker's FactorSoft record when there is none yet. */
+  const calculateAndFetch = () => {
+    calculate(true);
+    if (!f) fillFromFactorsoft([r.name]).then((a) => a.saved > 0 && onFetched(), () => undefined);
   };
   const [aging, setAging] = useState<BrokerAging | null>(null);
   const [agingError, setAgingError] = useState<string | null>(null);
@@ -193,7 +199,7 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored }: { r: Broker
         title="Risk"
         note={
           !r.risk && score === null && !why ? (
-            <button type="button" onClick={() => calculate(true)} disabled={working} className="rounded-lg bg-accent px-3 py-1 text-[12px] font-semibold normal-case text-white disabled:opacity-60">
+            <button type="button" onClick={calculateAndFetch} disabled={working} className="rounded-lg bg-accent px-3 py-1 text-[12px] font-semibold normal-case text-white disabled:opacity-60">
               {working ? 'Calculating…' : 'Calculate score'}
             </button>
           ) : r.risk?.calculatedAt ? (
