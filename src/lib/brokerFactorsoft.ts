@@ -101,6 +101,31 @@ export function fromRow(row: FactorsoftRow): FactorsoftBroker | null {
   };
 }
 
+const notSetUp = (error: { code?: string; message: string }): Error =>
+  error.code === '42P01' || error.code === 'PGRST205' || /broker_factorsoft/.test(error.message)
+    ? new Error(`The FactorSoft broker records are not set up yet: run the SQL file ${SQL_FILE} in Supabase.`)
+    : new Error(error.message);
+
+/** Brokers named in one request, so the address stays short enough. */
+const NAMES_AT_ONCE = 50;
+
+/** The records of these brokers only: a batch needs a few dozen, not the whole table. */
+export async function loadFactorsoftByNames(names: string[]): Promise<FactorsoftBroker[]> {
+  const supabase = getSupabase();
+  if (!supabase) throw new Error('Supabase not configured');
+  const wanted = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  const out: FactorsoftBroker[] = [];
+  for (let at = 0; at < wanted.length; at += NAMES_AT_ONCE) {
+    const { data, error } = await supabase.from('broker_factorsoft').select(COLUMNS).in('broker_name', wanted.slice(at, at + NAMES_AT_ONCE));
+    if (error) throw notSetUp(error);
+    for (const row of (data ?? []) as unknown as FactorsoftRow[]) {
+      const broker = fromRow(row);
+      if (broker) out.push(broker);
+    }
+  }
+  return out;
+}
+
 const COLUMNS =
   'debtor_key, broker_name, mc, dot, address, city, state, phones, emails, credit_limit, warning, notes, fetched_at, credit, credit_fetched_at';
 
@@ -110,12 +135,7 @@ export async function loadFactorsoftBrokers(): Promise<FactorsoftBroker[]> {
   const out: FactorsoftBroker[] = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await supabase.from('broker_factorsoft').select(COLUMNS).order('debtor_key').range(from, from + PAGE - 1);
-    if (error) {
-      if (error.code === '42P01' || error.code === 'PGRST205' || /broker_factorsoft/.test(error.message)) {
-        throw new Error(`The FactorSoft broker records are not set up yet: run the SQL file ${SQL_FILE} in Supabase.`);
-      }
-      throw new Error(error.message);
-    }
+    if (error) throw notSetUp(error);
     for (const row of (data ?? []) as unknown as FactorsoftRow[]) {
       const broker = fromRow(row);
       if (broker) out.push(broker);

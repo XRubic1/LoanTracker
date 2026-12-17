@@ -31,8 +31,9 @@ import { ocrPdfPages, stopOcr } from '@/lib/ocr';
 import type { Segment } from '@/lib/rateConRules';
 import type { BrokerFact } from '@/lib/brokerKnowledge';
 import { brokerKey } from '@/lib/rateConRules';
-import { loadBrokerEmails, type SystemDomains } from '@/lib/systemDomains';
-import { loadFactorsoftBrokers, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
+import { useBatchBrokers } from '@/hooks/useBatchBrokers';
+import type { SystemDomains } from '@/lib/systemDomains';
+import type { FactorsoftBroker } from '@/lib/brokerFactorsoft';
 import { createPortal } from 'react-dom';
 import { usePopOutWindow } from '@/components/PopOutWindow';
 import { defaultRvEmails, rvBodyHtml, rvBodyText, rvGroups, rvLoads, rvRouting, rvSubject, type RvLoad } from '@/lib/rateVerification';
@@ -729,7 +730,7 @@ const keep = (key: string, value: string) => {
   }
 };
 
-function ReviewWindow({ account, batch, userEmail, rules, facts, system, records, invoiceLengths, onClose, standalone }: { /** Fills its own browser window instead of floating over the page. */ standalone?: boolean; account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; records: Record<string, FactorsoftBroker>; invoiceLengths: Record<string, number>; onClose: () => void }) {
+function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths, onClose, standalone }: { /** Fills its own browser window instead of floating over the page. */ standalone?: boolean; account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; invoiceLengths: Record<string, number>; onClose: () => void }) {
   const pop = usePopOutWindow();
   const [popBlocked, setPopBlocked] = useState(false);
   const [sort, setSort] = useState<{ by: SortBy; desc: boolean }>({ by: 'debtor', desc: false });
@@ -746,6 +747,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
   const reviewed = useMemo(() => new Set(reviews.keys()), [reviews]);
   const [shown, setShown] = useState<Set<MarkKind>>(new Set((Object.keys(MARKS) as MarkKind[]).filter((k) => k !== 'broker' && k !== 'invoice')));
   const invoice = rows[index];
+  // What is saved about this batch's brokers, read again from FactorSoft when it is a day old.
+  const { system, records, creditUnread } = useBatchBrokers(batch.invoices.map((i) => i.customer));
   /** Brokers whose rate verification is done on a web page, marked in the list. */
   const webBrokers = useMemo(() => new Set(Object.values(records).filter((r) => rvRouting([r.address, ...r.phones, r.notes, r.warning, r.credit?.note ?? '']).web).map((r) => r.key)), [records]);
 
@@ -1188,6 +1191,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                         <>
                           {rec?.credit?.noBuy && <span className="shrink-0 rounded bg-red px-1.5 text-[9px] font-bold uppercase tracking-wide text-white" title={`No buy: ${rec.credit.noBuy}`}>No buy</span>}
                           {rec?.warning && <span className="shrink-0 rounded border border-yellow bg-yellow/15 px-1.5 text-[9px] font-bold uppercase text-yellow" title={rec.warning}>Warning</span>}
+                          {creditUnread.has(brokerKey(row.customer)) && <span className="shrink-0 rounded border border-border px-1.5 text-[9px] font-semibold uppercase text-muted" title="FactorSoft’s credit record could not be read, so No buy is not known">Credit not read</span>}
                         </>
                       );
                     })()}
@@ -1211,6 +1215,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                 const rec = records[brokerKey(invoice.customer)];
                 return (
                   <>
+                    {creditUnread.has(brokerKey(invoice.customer)) && <span className="shrink-0 self-center rounded border border-border px-2 py-0.5 text-xs font-semibold text-muted" title="FactorSoft’s credit record could not be read, so No buy is not known">Credit not read</span>}
                     {rec?.credit?.noBuy && <span className="shrink-0 self-center rounded bg-red px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white" title={rec.credit.noBuy}>No buy</span>}
                     {rec?.warning && <span className="min-w-0 shrink self-center truncate rounded border border-yellow bg-yellow/15 px-2 py-0.5 text-xs font-semibold text-yellow" title={rec.warning}>⚠ {rec.warning}</span>}
                   </>
@@ -1407,13 +1412,6 @@ const CLIENTS_AT_ONCE = 12;
 let lastDay: { day: string; scope: ReviewScope; rows: DayRow[]; failed: string[]; asked: number } | null = null;
 
 export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { accounts: PortalAccount[]; rules: RuleBook; facts: BrokerFact[]; invoiceLengths: Record<string, number> }) {
-  const [system, setSystem] = useState<Record<string, SystemDomains>>({});
-  const [records, setRecords] = useState<Record<string, FactorsoftBroker>>({});
-  useEffect(() => {
-    void loadBrokerEmails().then(setSystem).catch(() => {});
-    // Everything FactorSoft holds for each broker, shown under the invoice list.
-    void loadFactorsoftBrokers().then((list) => setRecords(Object.fromEntries(list.map((r) => [r.key, r])))).catch(() => {});
-  }, []);
   const [day, setDay] = useState(() => lastDay?.day ?? businessDay(new Date()));
   const [found, setFound] = useState<DayRow[] | null>(() => lastDay?.rows ?? null);
   const [failed, setFailed] = useState<string[]>(() => lastDay?.failed ?? []);
@@ -1610,7 +1608,7 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
         ) : (
           <BatchDayList rows={found} reviews={reviews} claims={claims} emailed={emailed} onReview={openReview} onSend={(r, rows) => void sendIssues(r, rows)} />
         ))}
-      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} records={records} invoiceLengths={invoiceLengths} onClose={closeReview} />}
+      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} invoiceLengths={invoiceLengths} onClose={closeReview} />}
     </div>
   );
 }
@@ -1623,13 +1621,9 @@ export function StandaloneReview({ link }: { link: ReviewLink }) {
     document.documentElement.classList.toggle('ui-v2', uiV2);
   }, [uiV2]);
   const { facts } = useBrokerKnowledge();
-  const [system, setSystem] = useState<Record<string, SystemDomains>>({});
-  const [records, setRecords] = useState<Record<string, FactorsoftBroker>>({});
   const [ready, setReady] = useState<{ account: PortalAccount; batch: DayBatch; rules: RuleBook; lengths: Record<string, number> } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    void loadBrokerEmails().then(setSystem).catch(() => {});
-    void loadFactorsoftBrokers().then((list) => setRecords(Object.fromEntries(list.map((r) => [r.key, r])))).catch(() => {});
     void (async () => {
       const [overview, batches, rules, lengths] = await Promise.all([
         fetchPortalUploads(),
@@ -1645,7 +1639,7 @@ export function StandaloneReview({ link }: { link: ReviewLink }) {
     })().catch((err) => setError(err instanceof Error ? err.message : 'Could not load the batch'));
   }, [link]);
   if (!ready) return <p className={`p-8 text-sm ${error ? 'text-red' : 'text-muted'}`}>{error || 'Opening the batch…'}</p>;
-  return <ReviewWindow standalone account={ready.account} batch={ready.batch} userEmail={user?.email ?? ''} rules={ready.rules} facts={facts} system={system} records={records} invoiceLengths={ready.lengths} onClose={() => window.close()} />;
+  return <ReviewWindow standalone account={ready.account} batch={ready.batch} userEmail={user?.email ?? ''} rules={ready.rules} facts={facts} invoiceLengths={ready.lengths} onClose={() => window.close()} />;
 }
 
 export const reviewLink = parseReviewLink(window.location.search);

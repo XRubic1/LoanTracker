@@ -72,6 +72,15 @@ const money = (value: number) => value.toLocaleString('en-US', { style: 'currenc
 const clock = (at: Date) =>
   new Intl.DateTimeFormat('en-GB', { timeZone: MONITOR_ZONE, hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' }).format(at);
 
+/** Adds what is saved about this batch’s brokers: each batch asks for its own, never the whole tables. */
+async function addKnown(known: Record<string, SystemDomains>, invoices: { customer: string }[]): Promise<void> {
+  try {
+    Object.assign(known, await loadBrokerEmails(invoices.map((i) => i.customer)));
+  } catch {
+    // Without the saved portal domains only the confirmed ones are used.
+  }
+}
+
 function savedWindow(): CheckWindow {
   try {
     const raw = JSON.parse(localStorage.getItem(WINDOW_KEY) ?? 'null') as Partial<CheckWindow> | null;
@@ -568,11 +577,6 @@ export function BatchMonitorPanel({
         const done = await refresh(day);
         const checked = new Set(done.map((r) => `${r.accountId}:${r.batchNo}`));
         let known: Record<string, SystemDomains> = {};
-        try {
-          known = await loadBrokerEmails();
-        } catch {
-          // Without the saved portal domains only the confirmed ones are used.
-        }
         const summary = await runDay(
           carriers.map((a) => ({ id: a.id, label: a.label })),
           day,
@@ -580,6 +584,7 @@ export function BatchMonitorPanel({
             batches: (account, date, skip) => fetchDayBatches(account.id, date, skip),
             // A batch checked before is read again only to be judged again: its wording was already counted.
             checkBatch: async (account, batch) => {
+              await addKnown(known, batch.invoices);
               const outcomes = await checkBatch(account, batch, known, undefined, !checked.has(`${account.id}:${batch.batch_no}`), true);
               // Now and then one invoice that passed is put up for a spot check: how the misses are found.
               const passed = outcomes.filter((o) => o.level === 'ok' && o.compared);
@@ -639,11 +644,6 @@ export function BatchMonitorPanel({
       setRunning({ mode: 'manual', day, carrier: '', index: 0, total: targets.length });
       try {
         let known: Record<string, SystemDomains> = {};
-        try {
-          known = await loadBrokerEmails();
-        } catch {
-          // Without the saved portal domains only the confirmed ones are used.
-        }
         for (const [index, target] of targets.entries()) {
           if (stop.current) break;
           setRunning({ mode: 'manual', day, carrier: target.accountLabel, index, total: targets.length });
@@ -655,6 +655,7 @@ export function BatchMonitorPanel({
             const batch = (await fetchDayBatches(target.accountId, day, others)).find((b) => b.batch_no === target.batchNo);
             if (!batch) throw new Error('The batch is no longer in the portal list');
             const rows = batch.invoices.filter((i) => flagged.has(i.invoice_no));
+            await addKnown(known, rows);
             const fresh = await checkBatch({ id: target.accountId, label: target.accountLabel }, { invoices: rows, batch_no: target.batchNo }, known, true, false);
             const updated = withReread(target, flagged, fresh);
             await saveResult(updated);

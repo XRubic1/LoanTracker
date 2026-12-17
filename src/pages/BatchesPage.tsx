@@ -323,10 +323,10 @@ export function BatchesPage() {
     void refreshDirectory();
   }, [refreshDirectory]);
 
-  const refreshSystemDomains = useCallback(async () => {
+  const refreshSystemDomains = useCallback(async (names: string[]) => {
     try {
-      const loaded = await loadBrokerEmails();
-      setSystemDomains(loaded);
+      const loaded = await loadBrokerEmails(names);
+      setSystemDomains((current) => ({ ...current, ...loaded }));
       setSystemError(null);
       return loaded;
     } catch (err) {
@@ -334,10 +334,6 @@ export function BatchesPage() {
       return null;
     }
   }, []);
-
-  useEffect(() => {
-    void refreshSystemDomains();
-  }, [refreshSystemDomains]);
 
   const load = useCallback(async () => {
     try {
@@ -411,7 +407,7 @@ export function BatchesPage() {
       // Brokers the portal's broker search has not been asked about yet: its domains are pulled once, after the
       // files are read (so the two do not compete for the portal), and the checks pick them up as they arrive.
       if (mine === run.current) void (async () => {
-        const known = await refreshSystemDomains();
+        const known = await refreshSystemDomains(found.invoices.map((i) => i.customer));
         if (!known) return;
         await pullSystemDomains(found.invoices, known, {
           lookup: portalLookup(account.id),

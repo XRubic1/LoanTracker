@@ -6,7 +6,7 @@ import { getSupabase } from '@/lib/supabase';
 import { isFreeMail } from '@/lib/brokerDomains';
 import { parseDomains } from '@/lib/brokerList';
 import { brokerKey } from '@/lib/brokerSplit';
-import { loadFactorsoftBrokers, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
+import { loadFactorsoftByNames, type FactorsoftBroker } from '@/lib/brokerFactorsoft';
 import { lookupBroker, type PortalBatchInvoiceRow, type PortalBroker } from '@/lib/portalUpload';
 
 const TABLE = 'broker_system_domains';
@@ -165,9 +165,26 @@ export function withFactorsoft(system: Record<string, SystemDomains>, records: P
   return out;
 }
 
-/** The domains and addresses known for each broker: the portal's, plus every shared FactorSoft record. A missing FactorSoft table does not stop the batch check. */
-export async function loadBrokerEmails(): Promise<Record<string, SystemDomains>> {
-  const [system, records] = await Promise.all([loadSystemDomains(), loadFactorsoftBrokers().catch(() => [] as FactorsoftBroker[])]);
+/** The saved portal domains of these brokers only. */
+export async function loadSystemDomainsFor(names: string[]): Promise<Record<string, SystemDomains>> {
+  const keys = [...new Set(names.map((n) => brokerKey(n)).filter(Boolean))];
+  const out: Record<string, SystemDomains> = {};
+  for (let at = 0; at < keys.length; at += 50) {
+    const { data, error } = await client()
+      .from(TABLE)
+      .select('broker_key, broker_name, domains, emails, checked_at')
+      .in('broker_key', keys.slice(at, at + 50));
+    if (error) throw explain(error);
+    for (const r of (data ?? []) as { broker_key: string; broker_name: string; domains: string[] | null; emails: string[] | null; checked_at: string }[]) {
+      out[r.broker_key] = { brokerKey: r.broker_key, brokerName: r.broker_name, domains: r.domains ?? [], emails: r.emails ?? [], checkedAt: r.checked_at };
+    }
+  }
+  return out;
+}
+
+/** The domains and addresses known for each of these brokers: the portal's, plus every shared FactorSoft record. A missing FactorSoft table does not stop the batch check. */
+export async function loadBrokerEmails(names: string[]): Promise<Record<string, SystemDomains>> {
+  const [system, records] = await Promise.all([loadSystemDomainsFor(names), loadFactorsoftByNames(names).catch(() => [] as FactorsoftBroker[])]);
   return withFactorsoft(system, records);
 }
 
