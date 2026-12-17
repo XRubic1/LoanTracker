@@ -27,6 +27,7 @@ import { AgingInvoicesPage } from '@/pages/AgingInvoicesPage';
 import { BrokerRiskPage } from '@/pages/BrokerRiskPage';
 import { BrokerCreditPage } from '@/pages/BrokerCreditPage';
 import { BrokersPage } from '@/pages/BrokersPage';
+import { loadHub } from '@/lib/brokerHubStore';
 import { WorksheetPage } from '@/pages/WorksheetPage';
 import { UserActivityPage } from '@/pages/UserActivityPage';
 import { ApiMonitoringPage } from '@/pages/ApiMonitoringPage';
@@ -210,6 +211,15 @@ export default function App() {
     }),
     [isOwner, showAdminNav, memberAllowedPages, userRole]
   );
+
+  // The broker list is read in the background after sign-in, so the Brokers page has it when opened.
+  const brokersUser = !authLoading && effectiveOwnerId != null && !passwordRecovery && canAccessPage('brokers', tabAccess) ? user?.id : undefined;
+  useEffect(() => {
+    if (!brokersUser) return;
+    // After the first screen's own data has had a head start.
+    const t = window.setTimeout(() => void loadHub(brokersUser), 3000);
+    return () => window.clearTimeout(t);
+  }, [brokersUser]);
 
   const initialLandingSet = useRef(false);
 
