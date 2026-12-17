@@ -54,10 +54,68 @@ async function recogniser(): Promise<Recogniser> {
   return worker;
 }
 
+/** A page that is not read in this long never will be: the recogniser is restarted. */
+export const PAGE_TIMEOUT = 60_000;
+/** Starting the recogniser downloads it the first time, which a slow connection takes a while over. */
+export const START_TIMEOUT = 180_000;
+/** The recogniser stopped answering, was stopped, or could not be started: not the fault of one page. */
+class RecogniserDown extends Error {
+  constructor(
+    readonly timedOut: boolean,
+    readonly loadError?: unknown
+  ) {
+    super('Text recognition did not answer');
+  }
+}
+/** Reads in progress: a stopped recogniser never answers them, so they are ended here. */
+const pending = new Set<(err: Error) => void>();
+
+/** Read one drawn page. Always settles. `again`: if someone else stopped the recogniser mid-read, start a new one. */
+async function recognise(canvas: HTMLCanvasElement, again?: () => boolean): ReturnType<Recogniser['recognize']> {
+  let fail: (err: Error) => void = () => {};
+  const down = new Promise<never>((_, reject) => {
+    fail = reject;
+  });
+  pending.add(fail);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  const giveUpAfter = (ms: number, error: RecogniserDown) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      pending.delete(fail);
+      fail(error);
+      void stopOcr();
+    }, ms);
+  };
+  giveUpAfter(START_TIMEOUT, new RecogniserDown(false, 'did not start'));
+  try {
+    const read = recogniser().then(
+      (engine) => {
+        // The time for the page counts from when the recogniser is ready.
+        if (!settled) giveUpAfter(PAGE_TIMEOUT, new RecogniserDown(true));
+        return engine.recognize(canvas, {}, { blocks: true });
+      },
+      (err) => {
+        throw new RecogniserDown(false, err);
+      }
+    );
+    return await Promise.race([read, down]);
+  } catch (err) {
+    if (err instanceof RecogniserDown && !err.timedOut && err.loadError === undefined && again?.()) return recognise(canvas);
+    throw err;
+  } finally {
+    settled = true;
+    clearTimeout(timer);
+    pending.delete(fail);
+  }
+}
+
 /** Let go of the recogniser (it holds tens of megabytes) once a read is done. */
 export async function stopOcr(): Promise<void> {
   const open = worker;
   worker = null;
+  for (const fail of pending) fail(new RecogniserDown(false));
+  pending.clear();
   if (open) await (await open.catch(() => null) as { terminate?: () => Promise<unknown> } | null)?.terminate?.();
 }
 
@@ -71,7 +129,7 @@ export function readableWords(words: OcrWord[]): number {
   return words.filter((w) => w.confidence >= 60 && /[A-Za-z]{3,}/.test(w.text)).length;
 }
 
-async function readAsIs(page: import('pdfjs-dist').PDFPageProxy, engine: Recogniser): Promise<PdfPageText | null> {
+async function readAsIs(page: import('pdfjs-dist').PDFPageProxy, again?: () => boolean): Promise<PdfPageText | null> {
   const base = page.getViewport({ scale: 1 });
   const scale = LONG_SIDE / Math.max(base.width, base.height);
   const viewport = page.getViewport({ scale });
@@ -83,23 +141,26 @@ async function readAsIs(page: import('pdfjs-dist').PDFPageProxy, engine: Recogni
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
-  const { data } = await engine.recognize(canvas, {}, { blocks: true });
+  const { data } = await recognise(canvas, again);
   const words = (data.blocks ?? []).flatMap((b) =>
     b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.confidence, box: w.bbox, lineBottom: l.bbox.y1 }))))
   );
   return wordsToPage(words, scale, base.width, base.height);
 }
 
-/** Read the chosen pages of a PDF by recognition. Pages that cannot be read are left out. */
-export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise<Map<number, PdfPageText>> {
+/**
+ * Read the chosen pages of a PDF by recognition. Pages that cannot be read are left out. Once `stillWanted` says no, the
+ * pages read so far are returned.
+ */
+export async function ocrPdfPages(bytes: Uint8Array, numbers: number[], stillWanted?: () => boolean): Promise<Map<number, PdfPageText>> {
   const out = new Map<number, PdfPageText>();
   if (numbers.length === 0) return out;
   const pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
   const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
   try {
-    const engine = await recogniser();
     for (const number of numbers) {
+      if (stillWanted && !stillWanted()) break;
       if (number > doc.numPages) continue;
       try {
         const page = await doc.getPage(number);
@@ -119,7 +180,7 @@ export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
-          const { data } = await engine.recognize(canvas, {}, { blocks: true });
+          const { data } = await recognise(canvas, stillWanted);
           const words = (data.blocks ?? []).flatMap((b) =>
             b.paragraphs.flatMap((p) => p.lines.flatMap((l) => l.words.map((w) => ({ text: w.text, confidence: w.confidence, box: w.bbox, lineBottom: l.bbox.y1 }))))
           );
@@ -131,12 +192,14 @@ export async function ocrPdfPages(bytes: Uint8Array, numbers: number[]): Promise
         if (!best) continue;
         // Keep the page as it stands unless a turn reads clearly better.
         if (best.turn !== 0 && !(best.score >= MIN_TURNED_WORDS && best.score >= upright * 2)) {
-          const first = await readAsIs(page, engine);
+          const first = await readAsIs(page, stillWanted);
           if (first) out.set(number, first);
           continue;
         }
         out.set(number, { ...wordsToPage(best.words, best.scale, best.width, best.height), ...(best.turn ? { turn: best.turn } : {}) });
-      } catch {
+      } catch (err) {
+        // A page that timed out is skipped like any unreadable one; the next gets a fresh recogniser.
+        if (err instanceof RecogniserDown && !err.timedOut) throw err;
         // This page stays a picture; the others are still read.
       }
     }

@@ -92,6 +92,8 @@ const AHEAD = 5;
 const pageKey = (p: { file: string; page: number }) => `${p.file}#${p.page}`;
 /** Scanned pages read so far, by invoice, so going back to an invoice does not read them again. */
 const ocrCache = new Map<string, Map<string, PdfPageText>>();
+/** Pages of invoices whose reading was interrupted, so they are not read twice. */
+const ocrPartial = new Map<string, Map<string, PdfPageText>>();
 
 
 const NO_TERMS: Term[] = [];
@@ -222,15 +224,18 @@ async function loadInvoice(account: PortalAccount, invoice: DayInvoice, rules: R
 /** Read the scanned pages by text recognition and sort and mark the invoice again with what they say. */
 async function readScans(loaded: Loaded, account: PortalAccount, invoice: DayInvoice, rules: RuleBook, invoiceLengths: Record<string, number>, stillWanted: () => boolean): Promise<Loaded | null> {
   const wanted = loaded.base.read.filter((p) => p.lines.length === 0).slice(0, OCR_MAX_PAGES);
-  const found = new Map<string, PdfPageText>();
+  const cacheKey = `${account.id}:${invoice.invoice_key}`;
+  const found = ocrPartial.get(cacheKey) ?? new Map<string, PdfPageText>();
+  ocrPartial.set(cacheKey, found);
   for (const file of new Set(wanted.map((p) => p.file))) {
     const doc = loaded.docs.get(file);
     if (!doc || !stillWanted()) continue;
-    const numbers = wanted.filter((p) => p.file === file).map((p) => p.page);
-    for (const [number, text] of await ocrPdfPages(await doc.getData(), numbers)) found.set(pageKey({ file, page: number }), text);
+    const numbers = wanted.filter((p) => p.file === file && !found.has(pageKey(p))).map((p) => p.page);
+    for (const [number, text] of await ocrPdfPages(await doc.getData(), numbers, stillWanted)) found.set(pageKey({ file, page: number }), text);
   }
   if (!stillWanted()) return null;
-  ocrCache.set(`${account.id}:${invoice.invoice_key}`, found);
+  ocrPartial.delete(cacheKey);
+  ocrCache.set(cacheKey, found);
   return analyze(loaded.base, loaded.docs, account, invoice, rules, invoiceLengths, found);
 }
 
@@ -1123,11 +1128,12 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
       keep(MOVES_KEY, JSON.stringify([...next].slice(-2000)));
       return next;
     });
-  // Each side starts on its own documents (rate con left, BOL and the rest right), so no page shows on both. This is
-  // decided once, when the invoice opens, and never changed afterwards. Only when no rate con could be told from the text
-  // does the window wait for the scanned pages to be read first.
+  // Each side starts on its own documents (rate con left, BOL and the rest right), so no page shows on both. The pages
+  // are shown at once; only when no rate con could be told from the text are the sides sorted again, once, after the
+  // scanned pages have been read.
   const left: Filter = pages.some((p) => p.kind === 'rc') ? 'rc' : 'all';
   const right: Filter = pages.some((p) => p.kind === 'bol' || p.kind === 'other') ? 'rest' : 'all';
+  const unsorted = !!loaded && loaded.scanning > 0 && !pages.some((p) => p.kind === 'rc');
 
   const last = rows.length - 1;
   const nav = 'flex h-7 w-7 items-center justify-center rounded-md border border-border text-ink hover:border-accent disabled:opacity-30';
@@ -1274,20 +1280,11 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
               ))}
             </div>
           )}
-          {loaded?.note && !(loaded.scanning > 0 && !pages.some((p) => p.kind === 'rc')) && <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] text-yellow">{loaded.note}</p>}
+          {loaded?.note && <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] text-yellow">{loaded.note}</p>}
           {error ? (
             <p className="p-6 text-sm text-red">{error}</p>
           ) : !loaded ? (
             <p className="p-6 text-sm text-muted">Downloading the documents…</p>
-          ) : loaded.scanning > 0 && !pages.some((p) => p.kind === 'rc') ? (
-            <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted">
-              <div>
-                <div className="mb-2 text-ink">Reading {loaded.scanning} scanned page{loaded.scanning === 1 ? '' : 's'}…</div>
-                The documents are sorted into rate con and BOL once, so nothing moves around afterwards.
-                <br />
-                Invoices ahead of this one are prepared in the background.
-              </div>
-            </div>
           ) : (
             <>
               {pop.container && (
@@ -1308,8 +1305,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                   <>
                     <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice="" onMove={movePage} onSwap={() => setSwapped((v) => !v)} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
                     <div className="flex min-h-0 flex-1 divide-x divide-border">
-                <Pane key={`l${invoice.invoice_key}${swapped}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
-                <Pane key={`r${invoice.invoice_key}${swapped}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
+                <Pane key={`l${invoice.invoice_key}${swapped}${unsorted}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
+                <Pane key={`r${invoice.invoice_key}${swapped}${unsorted}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
                     </div>
                   </>
                 );
