@@ -14,7 +14,7 @@ import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { HUB_SOURCE_NAMES, type HubSource, type HubSources } from '@/lib/brokerHub';
 
 /** Data younger than this is used as it is; older data still shows at once while it is read again. */
-const KEEP_FOR_MS = 30 * 60_000;
+const KEEP_FOR_MS = 5 * 60_000;
 /** The all-teams list comes a page at a time; this many pages are read, the busiest first. */
 const RISK_PAGES = 50;
 const RISK_AT_ONCE = 5;

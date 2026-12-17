@@ -34,7 +34,7 @@ import { recordExtractions } from '@/lib/extractionDb';
 import { extractionOf } from '@/lib/extractionRate';
 import { checkBroker, SUSPECT, withBrokerCheck, withoutDomainCheck, type BrokerCheck } from '@/lib/brokerKnowledge';
 import { SystemEmailsPanel } from '@/components/SystemEmailsPanel';
-import { loadBrokerEmails, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
+import { loadBrokerEmails, loadSystemDomains, portalLookup, pullSystemDomains, saveSystemDomains, type SystemDomains } from '@/lib/systemDomains';
 import { brokersFromNames, loadBrokerList, mergeBrokers, recordBrokers, type KnownBroker } from '@/lib/brokerList';
 import { loadLogos } from '@/lib/brokerLogosDb';
 import { matchLogos, type BrokerLogo } from '@/lib/logoMatch';
@@ -335,6 +335,14 @@ export function BatchesPage() {
     }
   }, []);
 
+  // The Brokers tab lists every saved domain, so they are all read only when it is opened.
+  useEffect(() => {
+    if (tab !== 'brokers') return;
+    void loadSystemDomains()
+      .then((all) => setSystemDomains((current) => ({ ...current, ...all })))
+      .catch((err) => setSystemError(err instanceof Error ? err.message : 'Could not load the portal’s broker domains'));
+  }, [tab]);
+
   const load = useCallback(async () => {
     try {
       const overview = await fetchPortalUploads();
@@ -388,6 +396,8 @@ export function BatchesPage() {
       void refreshFacts();
       void refreshLogos();
       void refreshLengths();
+      // What is already saved about these brokers, so invoices are checked against it as they are read.
+      const savedDomains = refreshSystemDomains(found.invoices.map((i) => i.customer));
       let done = 0;
       let cursor = 0;
       setProgress({ done, total: found.invoices.length });
@@ -407,7 +417,7 @@ export function BatchesPage() {
       // Brokers the portal's broker search has not been asked about yet: its domains are pulled once, after the
       // files are read (so the two do not compete for the portal), and the checks pick them up as they arrive.
       if (mine === run.current) void (async () => {
-        const known = await refreshSystemDomains(found.invoices.map((i) => i.customer));
+        const known = await savedDomains;
         if (!known) return;
         await pullSystemDomains(found.invoices, known, {
           lookup: portalLookup(account.id),

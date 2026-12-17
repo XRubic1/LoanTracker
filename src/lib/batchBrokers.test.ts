@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { byBroker, creditDue } from '@/lib/batchBrokers';
-import { fromRow, type FactorsoftRow } from '@/lib/brokerFactorsoft';
+import { fromRow, namePattern, type FactorsoftRow } from '@/lib/brokerFactorsoft';
 
 const row = (patch: Partial<FactorsoftRow>): FactorsoftRow => ({
   debtor_key: 1, broker_name: 'Acme Freight LLC', mc: null, dot: null, address: null, city: null, state: null, phones: null, emails: null,
@@ -22,5 +22,11 @@ describe('batch brokers', () => {
     const old = { ...fresh, creditFetchedAt: '2026-12-15T01:00:00Z' };
     expect(creditDue(['Acme Freight LLC'], { [fresh.key]: old }, now)).toEqual(['Acme Freight LLC']);
     expect(creditDue(['Acme Freight LLC', 'Acme Freight LLC'], {}, now)).toEqual(['Acme Freight LLC']);
+  });
+});
+
+describe('broker name search', () => {
+  it('is not defeated by case or punctuation', () => {
+    expect(namePattern('FREIGHT TECH CARTAGE, INC.')).toBe('FREIGHT%TECH%CARTAGE%INC%');
   });
 });

@@ -24,10 +24,7 @@ BEGIN
 END;
 $$;
 
--- 2. A batch looks its brokers up by name.
-CREATE INDEX IF NOT EXISTS broker_factorsoft_name_idx ON public.broker_factorsoft (broker_name);
-
--- 3. Open balances were added up over every invoice again for each page of the answer. They are now added up once
+-- 2. Open balances were added up over every invoice again for each page of the answer. They are now added up once
 --    every 30 minutes and read from the saved result.
 CREATE MATERIALIZED VIEW IF NOT EXISTS public.broker_open_balance_totals AS
   SELECT broker_key, max(broker_name) AS broker_name, sum(balance) AS balance, count(*) AS invoices

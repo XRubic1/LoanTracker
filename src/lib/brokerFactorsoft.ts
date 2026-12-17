@@ -107,23 +107,29 @@ const notSetUp = (error: { code?: string; message: string }): Error =>
     : new Error(error.message);
 
 /** Brokers named in one request, so the address stays short enough. */
-const NAMES_AT_ONCE = 50;
+const NAMES_AT_ONCE = 25;
+
+/** A name as a search pattern that case and punctuation do not defeat: "Acme, Inc." finds "ACME INC". */
+export const namePattern = (name: string): string => `${name.split(/[^\p{L}\p{N}]+/u).filter(Boolean).join('%')}%`;
 
 /** The records of these brokers only: a batch needs a few dozen, not the whole table. */
 export async function loadFactorsoftByNames(names: string[]): Promise<FactorsoftBroker[]> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const wanted = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
-  const out: FactorsoftBroker[] = [];
+  const keys = new Set(names.map((n) => brokerKey(n)).filter(Boolean));
+  const wanted = [...new Set(names.filter((n) => brokerKey(n)).map(namePattern))];
+  const out = new Map<number, FactorsoftBroker>();
   for (let at = 0; at < wanted.length; at += NAMES_AT_ONCE) {
-    const { data, error } = await supabase.from('broker_factorsoft').select(COLUMNS).in('broker_name', wanted.slice(at, at + NAMES_AT_ONCE));
+    const filter = wanted.slice(at, at + NAMES_AT_ONCE).map((p) => `broker_name.ilike."${p}"`).join(',');
+    const { data, error } = await supabase.from('broker_factorsoft').select(COLUMNS).or(filter);
     if (error) throw notSetUp(error);
     for (const row of (data ?? []) as unknown as FactorsoftRow[]) {
       const broker = fromRow(row);
-      if (broker) out.push(broker);
+      // The pattern also finds longer names; only the brokers asked for are kept.
+      if (broker && keys.has(broker.key)) out.set(broker.debtorKey, broker);
     }
   }
-  return out;
+  return [...out.values()];
 }
 
 const COLUMNS =

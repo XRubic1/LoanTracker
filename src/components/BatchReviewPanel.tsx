@@ -1191,7 +1191,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                         <>
                           {rec?.credit?.noBuy && <span className="shrink-0 rounded bg-red px-1.5 text-[9px] font-bold uppercase tracking-wide text-white" title={`No buy: ${rec.credit.noBuy}`}>No buy</span>}
                           {rec?.warning && <span className="shrink-0 rounded border border-yellow bg-yellow/15 px-1.5 text-[9px] font-bold uppercase text-yellow" title={rec.warning}>Warning</span>}
-                          {creditUnread.has(brokerKey(row.customer)) && <span className="shrink-0 rounded border border-border px-1.5 text-[9px] font-semibold uppercase text-muted" title="FactorSoft’s credit record could not be read, so No buy is not known">Credit not read</span>}
+                          {creditUnread.has(brokerKey(row.customer)) && <span className="shrink-0 rounded border border-border px-1.5 text-[9px] font-semibold uppercase text-muted" title="No credit record from FactorSoft in the last day, so No buy is not known">Credit not checked</span>}
                         </>
                       );
                     })()}
@@ -1215,7 +1215,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                 const rec = records[brokerKey(invoice.customer)];
                 return (
                   <>
-                    {creditUnread.has(brokerKey(invoice.customer)) && <span className="shrink-0 self-center rounded border border-border px-2 py-0.5 text-xs font-semibold text-muted" title="FactorSoft’s credit record could not be read, so No buy is not known">Credit not read</span>}
+                    {creditUnread.has(brokerKey(invoice.customer)) && <span className="shrink-0 self-center rounded border border-border px-2 py-0.5 text-xs font-semibold text-muted" title="No credit record from FactorSoft in the last day, so No buy is not known">Credit not checked</span>}
                     {rec?.credit?.noBuy && <span className="shrink-0 self-center rounded bg-red px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white" title={rec.credit.noBuy}>No buy</span>}
                     {rec?.warning && <span className="min-w-0 shrink self-center truncate rounded border border-yellow bg-yellow/15 px-2 py-0.5 text-xs font-semibold text-yellow" title={rec.warning}>⚠ {rec.warning}</span>}
                   </>
