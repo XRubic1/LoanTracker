@@ -45,6 +45,31 @@ export function issueRows(
     .map((i) => ({ invoiceNo: i.invoice_no, broker: i.customer, amount: i.amount, load: i.po?.trim() ?? '', note: reviews.get(i.invoice_key)!.note.trim() || 'On hold' }));
 }
 
+/** How far the review of a batch is: what was approved, what is on hold, and whether anything is left. */
+export function reviewProgress(invoices: { invoice_key: number }[], reviews: Map<number, InvoiceReview>) {
+  let approved = 0;
+  let held = 0;
+  for (const i of invoices) {
+    const status = reviews.get(i.invoice_key)?.status;
+    if (status === 'good') approved += 1;
+    else if (status === 'hold') held += 1;
+  }
+  const reviewed = approved + held;
+  const state = reviewed === 0 ? 'Not started' : reviewed < invoices.length ? 'In progress' : 'Reviewed';
+  return { approved, held, state } as const;
+}
+
+/** Everyone who has worked on a batch: whoever decided an invoice, and whoever opened it last. The one on it now comes first. */
+export function reviewersOf(invoices: { invoice_key: number }[], reviews: Map<number, InvoiceReview> | undefined, claim: { email: string } | undefined, claimActive: boolean) {
+  const found = new Map<string, boolean>();
+  for (const i of invoices) {
+    const by = reviews?.get(i.invoice_key)?.by;
+    if (by) found.set(by.toLowerCase(), false);
+  }
+  if (claim?.email) found.set(claim.email.toLowerCase(), claimActive);
+  return [...found].map(([email, active]) => ({ email, name: email.split('@')[0], active })).sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+}
+
 export function issuesEmailHtml(rows: IssueRow[]): string {
   const cell = 'border:1px solid #000;padding:2px 6px;vertical-align:top;';
   const head = ['Inv#', 'Load#', 'Broker', 'Amount', 'Issue'].map((h) => `<td style="${cell}">${h}</td>`).join('');

@@ -1,16 +1,30 @@
 /**
- * Review batches: pick a client and a day, open a processed batch in a big window and go through its invoices with
- * the rate con on one side and the BOLs / other documents on the other. What the batch check looks at (amounts,
+ * Review batches: pick a day to see every client's batches with how far each review is, then open a processed batch
+ * in a big window and go through its invoices with the rate con on one side and the BOLs / other documents on the other. What the batch check looks at (amounts,
  * load number, email domains, pickup and delivery, broker) is marked right on the pages.
  */
 import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { atMost } from '@/lib/inBatches';
+import { BatchDayList, rowKey, type DayRow } from '@/components/BatchDayList';
+import { parseReviewLink, reviewUrl, type ReviewLink } from '@/lib/reviewLink';
+import { useBrokerKnowledge } from '@/hooks/useBrokerKnowledge';
+import { loadRules } from '@/lib/rateConRulesDb';
+import { useUiV2 } from '@/lib/uiV2';
+import { loadInvoiceLengths } from '@/lib/invoiceLength';
+import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
+import { ModelPickers } from '@/components/ModelPicker';
+import { CheckLog } from '@/components/CheckLog';
+import type { LogStep } from '@/lib/checkLog';
+import { checkItems } from '@/lib/policyDoc';
+import { drawBolPages } from '@/lib/readInvoiceDocs';
+import { inScope, loadMyClientIds, otherTeams, type ReviewScope } from '@/lib/reviewScope';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { FloatingWindow } from '@/components/FloatingWindow';
 import { businessDay, type DayBatch } from '@/lib/batchMonitor';
 import { readBatchInvoice, type ReadPage, type RuleBook } from '@/lib/batchReading';
 import { carrierKey, markInvoicePages } from '@/lib/invoiceLength';
-import { fetchDayBatches, fetchInvoiceDocuments, searchPortalInvoices, type PortalAccount } from '@/lib/portalUpload';
+import { fetchDayBatches, fetchInvoiceDocuments, fetchPortalUploads, searchPortalInvoices, type PortalAccount } from '@/lib/portalUpload';
 import { bytesOf, isReadable, isTiff, tiffAsPdf } from '@/lib/readInvoiceDocs';
 import { pdfPageText, type PdfPageText } from '@/lib/pdfText';
 import { ocrPdfPages, stopOcr } from '@/lib/ocr';
@@ -23,7 +37,7 @@ import { createPortal } from 'react-dom';
 import { usePopOutWindow } from '@/components/PopOutWindow';
 import { defaultRvEmails, rvBodyHtml, rvBodyText, rvGroups, rvLoads, rvRouting, rvSubject, type RvLoad } from '@/lib/rateVerification';
 import { useAuth } from '@/contexts/AuthContext';
-import { claimIsActive, copyIssuesEmail, issueRows, issuesSubject, type InvoiceReview, type ReviewStatus } from '@/lib/invoiceReviews';
+import { claimIsActive, copyIssuesEmail, issueRows, issuesSubject, type InvoiceReview, type IssueRow, type ReviewStatus } from '@/lib/invoiceReviews';
 import { loadClaims, loadClientEmail, loadReviews, saveReview, touchClaim, type BatchClaim } from '@/lib/invoiceReviewsDb';
 import { mailtoAddresses } from '@/lib/paperworkClientEmail';
 import { copyRich, loadTeamEmails, mailtoLink, withLoadNumbers } from '@/lib/batchEmail';
@@ -101,7 +115,7 @@ function sortInvoices(list: DayInvoice[], by: SortBy, desc: boolean): DayInvoice
 /** Sort the pages of what was read, find what the batch check reads on them, and say what is still to do. */
 function analyze(base: Loaded['base'], docs: Map<string, PDFDocumentProxy>, account: PortalAccount, invoice: DayInvoice, rules: RuleBook, invoiceLengths: Record<string, number>, ocr: Map<string, PdfPageText> | null): Loaded {
   const po = base.portalLoad.trim();
-  const read = base.read.map((p) => (ocr?.has(pageKey(p)) ? { ...p, ...ocr.get(pageKey(p))! } : p));
+  const read = base.read.map((p) => (ocr?.has(pageKey(p)) ? { ...p, ...ocr.get(pageKey(p))!, scanned: true } : p));
   const length = invoiceLengths[carrierKey(account.label)] ?? 1;
   const pages = markInvoicePages(read, length);
   const kinds = classifyPages(pages, length);
@@ -458,7 +472,7 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
 }
 
 /** One chip per page of the packet (RC 1, BOL 1, ? 3, Scan 4): click to jump to that page, so nothing has to be scrolled to or filtered away. */
-function PageStrip({ pages, onJump, marksOpen, onMarks, notice, onPopOut }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; marksOpen: boolean; onMarks: () => void; notice: string; onPopOut?: () => void }) {
+function PageStrip({ pages, onJump, onMove, onSwap, marksOpen, onMarks, notice, onPopOut }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; onMove: (key: string, to: PageKind) => void; onSwap: () => void; marksOpen: boolean; onMarks: () => void; notice: string; onPopOut?: () => void }) {
   const seen: Record<string, number> = {};
   const chips = pages.map((p) => {
     const name = p.kind === 'invoice' ? 'Inv' : p.kind === 'rc' ? 'RC' : p.kind === 'bol' ? 'BOL' : p.scan ? 'Scan' : '?';
@@ -472,10 +486,21 @@ function PageStrip({ pages, onJump, marksOpen, onMarks, notice, onPopOut }: { pa
     <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-0.5" title="Click a page to jump straight to it">
       <span className="text-[10px] font-medium uppercase tracking-widest text-label">Pages</span>
       {chips.map(({ page, name, text }) => (
-        <button key={page.key} type="button" onClick={() => onJump(page)} title={`${page.file} · page ${page.page}${page.turn ? ' · turned upright automatically' : ''}`} className={`rounded border px-1.5 py-px text-[11px] font-medium hover:bg-accent/10 ${tone(name)}`}>
-          {text}{page.turn ? ' ↻' : ''}
-        </button>
+        <span key={page.key} className={`flex items-center overflow-hidden rounded-md border ${tone(name)}`}>
+          <button type="button" onClick={() => onJump(page)} title={`${page.file} · page ${page.page}${page.turn ? ' · turned upright automatically' : ''}`} className="px-1.5 py-px text-[11px] font-medium hover:bg-accent/10">
+            {text}{page.turn ? ' ↻' : ''}
+          </button>
+          {/* Wrongly sorted? Say what the page is. */}
+          <select aria-label={`What ${text} is`} title="Wrong? Say what this page is" value={page.kind} onChange={(e) => { onMove(page.key, e.target.value as PageKind); e.target.blur(); }} className="w-4 cursor-pointer border-l border-border bg-transparent text-[11px] text-muted outline-none">
+            <option value="rc">Rate con</option>
+            <option value="bol">BOL</option>
+            <option value="invoice">Invoice</option>
+            <option value="other">Not sure</option>
+          </select>
+        </span>
       ))}
+      <button type="button" onClick={onSwap} className="ml-1 rounded border border-border px-1.5 py-px text-[11px] text-muted hover:text-ink" title="Swap the left and right sides">⇄ Swap</button>
+      <span className="text-[10px] text-muted">Point at a page and press R (rate con) or D (BOL)</span>
       {noBol && <span className="ml-1 text-[11px] text-muted">No BOL recognised: check ? and Scan</span>}
       {notice && <span className="ml-1 text-[11px] text-ink">{notice}</span>}
       {onPopOut && (
@@ -490,24 +515,20 @@ function PageStrip({ pages, onJump, marksOpen, onMarks, notice, onPopOut }: { pa
   );
 }
 
-/** The system's side and the rate con's side of each check: one thin row, always above the pages. */
-function CompareCell({ title, state, system, rateCon, emptySystem = 'none', emptyRc = 'not read', className = '', hint, onFocus }: { title: string; state: Check['state']; system: string; rateCon: string; emptySystem?: string; emptyRc?: string; className?: string; hint?: string; onFocus?: () => void }) {
-  const mark = state === 'ok' ? <span className="text-green">✓</span> : state === 'bad' ? <span className="text-red">✗</span> : <span className="text-muted">?</span>;
-  const line = (label: string, v: string, empty: string) => (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <span className="w-[52px] shrink-0 text-[10px] uppercase tracking-wider text-label">{label}</span>
-      <span className={`min-w-0 truncate text-[13px] ${v ? 'font-medium text-ink' : 'italic text-muted'}`}>{v || empty}</span>
-    </div>
-  );
+/** One check as a pill: what matches is shown once, a mismatch shows both sides. */
+function ComparePill({ title, state, system, rateCon, hint, onFocus }: { title: string; state: Check['state']; system: string; rateCon: string; hint: string; onFocus: () => void }) {
+  const tone = state === 'bad' ? 'border-red bg-red/10' : state === 'ok' ? 'border-green/50 bg-green/5' : 'border-border';
   return (
-    <div onClick={onFocus} className={`min-w-0 rounded-md border px-2.5 py-1 ${onFocus ? 'cursor-pointer hover:border-accent' : ''} ${state === 'bad' ? 'border-red ring-1 ring-red/60' : state === 'ok' ? 'border-green ring-1 ring-green/60' : 'border-border'} ${className}`} title={`${title}\nSystem: ${system || emptySystem}\nRC: ${rateCon || emptyRc}${hint ? `\nPress ${hint} (or click) to jump to it on the pages` : ''}`}>
-      <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-        {mark} {title}
-        {hint && <kbd className="ml-auto rounded border border-border px-1 text-[10px] font-normal text-muted">{hint}</kbd>}
-      </div>
-      {line('System', system, emptySystem)}
-      {line('RC', rateCon, emptyRc)}
-    </div>
+    <button type="button" onClick={onFocus} className={`flex min-w-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs hover:border-accent ${tone}`} title={`${title}\nSystem: ${system || 'none'}\nRC: ${rateCon || 'not read'}\nPress ${hint} (or click) to jump to it on the pages`}>
+      <span className={`font-bold ${state === 'bad' ? 'text-red' : state === 'ok' ? 'text-green' : 'text-muted'}`}>{state === 'ok' ? '✓' : state === 'bad' ? '✗' : '?'}</span>
+      <span className="shrink-0 text-muted">{title}</span>
+      {state === 'bad' ? (
+        <span className="min-w-0 truncate font-semibold text-ink">{system || 'none'} <span className="text-red">≠ {rateCon || 'not read'}</span></span>
+      ) : (
+        <span className="min-w-0 truncate font-semibold text-ink">{state === 'ok' ? rateCon || system : system || rateCon || 'not read'}</span>
+      )}
+      <kbd className="shrink-0 rounded border border-border px-1 text-[10px] text-muted">{hint}</kbd>
+    </button>
   );
 }
 
@@ -519,11 +540,11 @@ function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { na
   const rcDomains = [...new Set(onRateCon.map((d) => d.toLowerCase()))];
   const domainState: Check['state'] = list.length === 0 || rcDomains.length === 0 ? 'unknown' : rcDomains.some((d) => list.includes(d)) ? 'ok' : 'bad';
   return (
-    <div className="grid shrink-0 grid-cols-[2fr_1.6fr_1fr_1fr] gap-1.5 border-b border-border bg-surface px-2 py-1.5">
-      <CompareCell title="Domains" hint="4" onFocus={() => onFocus('domain')} state={domainState} system={list.join(', ')} rateCon={rcDomains.join(', ')} emptySystem="none saved" emptyRc="none" />
-      <CompareCell title="Carrier" hint="3" onFocus={() => onFocus('carrier')} state={checks?.carrier.state ?? 'unknown'} system={checks?.carrier.system ?? ''} rateCon={checks?.carrier.rateCon ?? ''} />
-      <CompareCell title="Rate" hint="2" onFocus={() => onFocus('amount')} state={checks?.rate.state ?? 'unknown'} system={(checks?.rate.system ?? '').replace('billed ', '')} rateCon={checks?.rate.rateCon ?? ''} />
-      <CompareCell title="Load #" hint="1" onFocus={() => onFocus('load')} state={checks?.load.state ?? 'unknown'} system={checks?.load.system ?? ''} rateCon={checks?.load.rateCon ?? ''} />
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5">
+      <ComparePill title="Load #" hint="1" onFocus={() => onFocus('load')} state={checks?.load.state ?? 'unknown'} system={checks?.load.system ?? ''} rateCon={checks?.load.rateCon ?? ''} />
+      <ComparePill title="Rate" hint="2" onFocus={() => onFocus('amount')} state={checks?.rate.state ?? 'unknown'} system={(checks?.rate.system ?? '').replace('billed ', '')} rateCon={checks?.rate.rateCon ?? ''} />
+      <ComparePill title="Carrier" hint="3" onFocus={() => onFocus('carrier')} state={checks?.carrier.state ?? 'unknown'} system={checks?.carrier.system ?? ''} rateCon={checks?.carrier.rateCon ?? ''} />
+      <ComparePill title="Domain" hint="4" onFocus={() => onFocus('domain')} state={domainState} system={list.join(', ')} rateCon={rcDomains.join(', ')} />
     </div>
   );
 }
@@ -595,7 +616,7 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: s
     </div>
   );
   return (
-    <div className="m-2 max-h-[50vh] shrink-0 overflow-y-auto rounded-md border border-border bg-panel p-2 text-[11px]">
+    <div className="p-3 text-xs">
       <div className="mb-1.5 flex items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink" title={name}>{name}</span>
         {routing?.web && (
@@ -683,7 +704,27 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: s
   );
 }
 
-function ReviewWindow({ account, batch, userEmail, rules, facts, system, records, invoiceLengths, onClose }: { account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; records: Record<string, FactorsoftBroker>; invoiceLengths: Record<string, number>; onClose: () => void }) {
+/** BOL pages sent to the AI in one question. */
+const PAGES_A_GROUP = 6;
+const MOVES_KEY = 'opsdesk.pageMoves';
+const BROKER_KEY = 'opsdesk.reviewBroker';
+/** Pages people re-sorted on this computer, by invoice and page. */
+function savedMoves(): Map<string, PageKind> {
+  try {
+    return new Map(JSON.parse(window.localStorage.getItem(MOVES_KEY) ?? '[]') as [string, PageKind][]);
+  } catch {
+    return new Map();
+  }
+}
+const keep = (key: string, value: string) => {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Without storage it is simply not remembered.
+  }
+};
+
+function ReviewWindow({ account, batch, userEmail, rules, facts, system, records, invoiceLengths, onClose, standalone }: { /** Fills its own browser window instead of floating over the page. */ standalone?: boolean; account: PortalAccount; batch: DayBatch; userEmail: string; rules: RuleBook; facts: BrokerFact[]; system: Record<string, SystemDomains>; records: Record<string, FactorsoftBroker>; invoiceLengths: Record<string, number>; onClose: () => void }) {
   const pop = usePopOutWindow();
   const [popBlocked, setPopBlocked] = useState(false);
   const [sort, setSort] = useState<{ by: SortBy; desc: boolean }>({ by: 'debtor', desc: false });
@@ -882,25 +923,139 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     }
   };
   const mine = reviews.get(invoice.invoice_key);
+  /** Approve and go on. An invoice on hold stays on hold: Enter only moves past it. */
   const markDone = () => {
-    decide(invoice.invoice_key, 'good', mine?.note ?? '');
-    go(index + 1);
+    if (!loaded && !error) {
+      setNotice('The documents are still loading');
+      return;
+    }
+    decide(invoice.invoice_key, mine?.status === 'hold' ? 'hold' : 'good', mine?.note ?? '');
+    if (index < rows.length - 1) go(index + 1);
+    else setNotice('That was the last invoice');
   };
   const toggleHold = () => decide(invoice.invoice_key, mine?.status === 'hold' ? 'good' : 'hold', mine?.note ?? '');
   // The left / right arrows go to the previous / next invoice. Letters are left alone so nothing moves by accident.
-  const keys = useRef({ go, index });
-  keys.current = { go, index };
+  const [brokerOpen, setBrokerOpen] = useState(() => window.localStorage.getItem(BROKER_KEY) === '1');
+  const toggleBroker = () =>
+    setBrokerOpen((o) => {
+      keep(BROKER_KEY, o ? '0' : '1');
+      return !o;
+    });
+  // AI check against the policies: asked for by hand, kept per invoice while the window is open. It only advises.
+  type Checked = { state: 'busy' } | { state: 'error'; message: string } | { state: 'done'; results: PolicyResult[]; pages: ReviewPage[]; model: string; reader: string; rateCon: RateConRead | null; log: LogStep[] };
+  const [checks, setChecks] = useState<Map<number, Checked>>(new Map());
+  const [aiOpen, setAiOpen] = useState(false);
+  const checked = checks.get(invoice.invoice_key);
+  // The pickups and deliveries the AI read are highlighted on the pages beside what the reader found.
+  const aiRead = checked?.state === 'done' ? checked.rateCon : null;
+  const terms = useMemo(() => {
+    const places = [...(aiRead?.pickups ?? []), ...(aiRead?.deliveries ?? [])].map((place) => place.split(/[,·]/)[0].trim()).filter((city) => city.length >= 3);
+    // What the policies asked for comes first, so it wins where it overlaps the usual marks.
+    const asked = (checked?.state === 'done' ? checked.results : []).flatMap((r) => r.found).filter((f) => f.text.length >= 3);
+    return [...asked.map((f) => ({ kind: 'policy' as const, text: f.text })), ...(loaded?.terms ?? NO_TERMS), ...places.map((text) => ({ kind: 'stop' as const, text }))];
+  }, [loaded?.terms, aiRead, checked]);
+  const runCheck = async () => {
+    setAiOpen(true);
+    if (!loaded || loaded.scanning > 0 || checked?.state === 'busy') return;
+    const key = invoice.invoice_key;
+    const put = (value: Checked) => setChecks((m) => new Map(m).set(key, value));
+    put({ state: 'busy' });
+    try {
+      const rules = checkItems(policiesFor(await loadPolicies(), account.label));
+      if (rules.length === 0) throw new Error('No policy applies to this carrier. Add one on the AI policies tab.');
+      const drawn: { page: ReviewPage; image: string }[] = [];
+      for (const page of pages.filter((p) => p.kind !== 'invoice')) {
+        const [image] = await drawBolPages(account.id, { invoiceKey: key, invoiceNo: invoice.invoice_no }, [page]);
+        if (image) drawn.push({ page, image });
+      }
+      // 1. The cheap model stamps every page. What a person re-sorted by hand stays as they put it.
+      let reader = '';
+      const log: LogStep[] = [];
+      const nameOf = (p: ReviewPage) => `${p.file} p${p.page}`;
+      const since = (start: number) => Math.round((Date.now() - start) / 100) / 10;
+      const notes: string[] = [];
+      const stamped = new Map<string, PageKind>();
+      for (let i = 0; i < drawn.length; i += PAGES_A_GROUP) {
+        const group = drawn.slice(i, i + PAGES_A_GROUP);
+        const start = Date.now();
+        const answer = await stampPages(group.map((d) => d.image));
+        reader = answer.model;
+        log.push({ title: `Sorting pages ${i + 1} to ${i + group.length}`, model: answer.model, seconds: since(start), input: answer.input, output: answer.output, pages: group.map((d, n) => ({ name: nameOf(d.page), label: `stamped ${answer.stamps[n].kind}`, image: d.image })), told: 'Say what each picture is and copy the clear text on it.', answered: answer.raw });
+        answer.stamps.forEach((stamp, n) => {
+          const { page } = group[n];
+          if ((stamp.kind === 'rc' || stamp.kind === 'bol') && !moves.has(`${key}|${page.key}`)) stamped.set(page.key, stamp.kind);
+          if (stamp.notes) notes.push(`${page.file} p${page.page}: ${stamp.notes}`);
+        });
+      }
+      setStamps((m) => new Map([...m, ...[...stamped].map(([page, kind]) => [`${key}|${page}`, kind] as const)]));
+      const sorted = drawn.map((d) => ({ ...d, page: { ...d.page, kind: stamped.get(d.page.key) ?? d.page.kind } }));
+      const labelled = (kinds: PageKind[]) => sorted.filter((d) => kinds.includes(d.page.kind)).map((d) => ({ ...d, kind: d.page.kind === 'rc' ? 'rate confirmation' : d.page.kind === 'bol' ? 'BOL / POD' : 'not sure' }));
+      const facts = { carrier: account.label, broker: invoice.customer, billedAmount: invoice.amount, systemLoadNumber: loaded.base.portalLoad, brokerDomains: system[brokerKey(invoice.customer)]?.domains ?? [] };
+      // The page each answer points at, counted from 1 over everything sent.
+      const shownPages: ReviewPage[] = [];
+      const groups: PolicyResult[][] = [];
+      let model = '';
+      let rateCon: RateConRead | null = null;
+      const ask = async (stage: 'rc' | 'bol', asked: Policy[], sent: { page: ReviewPage; kind: string; image: string }[], extra: Record<string, unknown>) => {
+        const from = shownPages.length;
+        shownPages.push(...sent.map((s) => s.page));
+        const told = { ...facts, ...extra };
+        const start = Date.now();
+        const answer = await checkPolicies(stage, asked, told, sent);
+        log.push({ title: stage === 'rc' ? 'Reading the rate con' : 'Checking BOL pages', model: answer.model, seconds: since(start), input: answer.input, output: answer.output, pages: sent.map((s) => ({ name: nameOf(s.page), label: `sent as ${s.kind}`, image: s.image })), told: `Rules:\n${asked.map((p) => `- ${p.rule}`).join('\n') || '- none'}\n\nFacts:\n${JSON.stringify(told, null, 2)}`, answered: answer.raw });
+        model = answer.model;
+        groups.push(answer.results.map((r) => ({ ...r, picture: r.picture ? from + r.picture : null })));
+        return answer;
+      };
+      const rcRules = rules.filter((r) => r.document === 'rc');
+      const paperRules = rules.filter((r) => r.document !== 'rc');
+      // 1. The rate con: the AI corrects what was pulled from its text, and judges the rate con rules.
+      const rcPages = labelled(['rc']).slice(0, 8);
+      if (rcPages.length) rateCon = (await ask('rc', rcRules, rcPages, { programRead: loaded.found.map((f) => `${f.kind}: ${f.text}`), readerNotes: notes.join(' | ').slice(0, 4000) })).rateCon;
+      else groups.push(rcRules.map((policy) => ({ policy, status: 'unsure', detail: 'No rate con page was recognised. Point at it and press R, then check again.', picture: null, found: [] })));
+      // 2. The delivery papers, a few pages at a time and however many there are, against what step 1 read.
+      if (paperRules.length) {
+        const papers = labelled(['bol', 'other']);
+        if (papers.length === 0) groups.push(paperRules.map((policy) => ({ policy, status: 'unsure', detail: 'No BOL page was found.', picture: null, found: [] })));
+        for (let i = 0; i < papers.length; i += PAGES_A_GROUP) await ask('bol', paperRules, papers.slice(i, i + PAGES_A_GROUP), { rateCon });
+      }
+      const results = mergeResults(groups);
+      put({ state: 'done', results, pages: shownPages, model, reader, rateCon, log });
+      setShown((s) => new Set([...s, 'stop', 'policy']));
+      // A failed rule that says "put on hold" holds the invoice, unless a person has already decided on it.
+      const broken = results.filter((r) => r.status === 'fail' && holdsInvoice(r.policy));
+      if (broken.length && !decided.current.has(key)) decide(key, 'hold', broken.map((r) => `${r.policy.title}: ${r.detail}`).join('; ').slice(0, 4000));
+    } catch (err) {
+      put({ state: 'error', message: err instanceof Error ? err.message : 'The check could not be run' });
+    }
+  };
+  /** The latest decisions, for a check that finishes later. */
+  const decided = useRef(reviews);
+  decided.current = reviews;
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'arrowleft') go(index - 1);
+    else if (k === 'arrowright') go(index + 1);
+    // A held key must not run through the batch.
+    else if (k === 'enter') {
+      if (!e.repeat) markDone();
+    } else if (k === 'h') toggleHold();
+    else if (k === 'b') toggleBroker();
+    else if (k === 'r' || k === 'd') {
+      const page = (pop.win?.document ?? document).querySelector<HTMLElement>('[data-page]:hover')?.dataset.page;
+      if (!page) return;
+      movePage(page, k === 'r' ? 'rc' : 'bol');
+    } else return;
+    // Also stops Enter from pressing whichever button was clicked last.
+    e.preventDefault();
+  };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      const k = e.key.toLowerCase();
-      if (k === 'arrowleft') keys.current.go(keys.current.index - 1);
-      else if (k === 'arrowright') keys.current.go(keys.current.index + 1);
-      else return;
-      e.preventDefault();
-    };
+    const onKey = (e: KeyboardEvent) => keys.current(e);
+    // The paperwork window passes its keys on to this one.
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
@@ -917,8 +1072,11 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     }
   };
   // Pages the person moved to the other side, by invoice and page.
-  const [moves, setMoves] = useState<Map<string, PageKind>>(new Map());
-  const pages = useMemo(() => (loaded ? loaded.pages.map((p) => ({ ...p, kind: moves.get(`${invoice.invoice_key}|${p.key}`) ?? p.kind })) : []), [loaded, moves, invoice.invoice_key]);
+  const [moves, setMoves] = useState<Map<string, PageKind>>(savedMoves);
+  const [swapped, setSwapped] = useState(false);
+  /** What the AI check stamped pages as, for as long as the window is open. */
+  const [stamps, setStamps] = useState<Map<string, PageKind>>(new Map());
+  const pages = useMemo(() => (loaded ? loaded.pages.map((p) => ({ ...p, kind: moves.get(`${invoice.invoice_key}|${p.key}`) ?? stamps.get(`${invoice.invoice_key}|${p.key}`) ?? p.kind })) : []), [loaded, moves, stamps, invoice.invoice_key]);
   // A chip was clicked: rate con and invoice pages open on the left, everything else on the right.
   const [marksOpen, setMarksOpen] = useState(false);
   const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[] } | null>(null);
@@ -959,7 +1117,12 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const movePage = (key: string, to: PageKind) => setMoves((m) => new Map(m).set(`${invoice.invoice_key}|${key}`, to));
+  const movePage = (key: string, to: PageKind) =>
+    setMoves((m) => {
+      const next = new Map(m).set(`${invoice.invoice_key}|${key}`, to);
+      keep(MOVES_KEY, JSON.stringify([...next].slice(-2000)));
+      return next;
+    });
   // Each side starts on its own documents (rate con left, BOL and the rest right), so no page shows on both. This is
   // decided once, when the invoice opens, and never changed afterwards. Only when no rate con could be told from the text
   // does the window wait for the scanned pages to be read first.
@@ -968,13 +1131,17 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
 
   const last = rows.length - 1;
   const nav = 'flex h-7 w-7 items-center justify-center rounded-md border border-border text-ink hover:border-accent disabled:opacity-30';
-  return (
-    <FloatingWindow title={`${account.label} · batch ${batch.batch_no}`} storageKey="opsdesk.reviewWindow" onClose={onClose} wide>
+  const title = `${account.label} · batch ${batch.batch_no}`;
+  const body = (
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-surface">
           <div className="flex items-baseline justify-between border-b border-border px-3 py-2">
             <span className="text-[10px] font-medium uppercase tracking-widest text-label">Invoices</span>
             <span className="text-[11px] tabular-nums text-muted">{reviewed.size} of {batch.invoices.length} reviewed{held.length > 0 && <span className="text-red"> · {held.length} on hold</span>}</span>
+          </div>
+          <div className="flex h-1.5 shrink-0 bg-border" aria-hidden>
+            <span className="bg-green" style={{ width: `${((reviewed.size - held.length) / Math.max(1, batch.invoices.length)) * 100}%` }} />
+            <span className="bg-red" style={{ width: `${(held.length / Math.max(1, batch.invoices.length)) * 100}%` }} />
           </div>
           <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
             <span className="shrink-0 pl-1 text-[10px] uppercase tracking-widest text-label">Sort</span>
@@ -1027,7 +1194,6 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
               </button>
             ))}
           </div>
-          <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} />
         </aside>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
@@ -1051,13 +1217,19 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                 {emailed ? 'Copied: paste it in the email' : `Email issues (${held.length})`}
               </button>
             )}
-            <button type="button" className={`h-7 rounded-md border px-2.5 text-xs ${mine?.status === 'hold' ? 'border-red bg-red/10 text-red' : 'border-border text-ink hover:border-red'}`} onClick={toggleHold} title="Put this invoice on hold: something is wrong with it">
-              {mine?.status === 'hold' ? 'On hold ✕' : 'Hold'}
+            <button type="button" aria-pressed={aiOpen} className={`h-7 rounded-md border px-2.5 text-xs ${aiOpen ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink hover:border-accent'}`} onClick={() => (aiOpen ? setAiOpen(false) : checked ? setAiOpen(true) : void runCheck())} title="Check this invoice's paperwork against the AI policies">
+              ✦ AI check{checked?.state === 'done' && checked.results.some((r) => r.status === 'fail') ? ` (${checked.results.filter((r) => r.status === 'fail').length})` : ''}
+            </button>
+            <button type="button" aria-pressed={brokerOpen} className={`h-7 rounded-md border px-2.5 text-xs ${brokerOpen ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink hover:border-accent'}`} onClick={toggleBroker} title="Show everything about the broker (B)">
+              Broker <kbd className="text-[10px] text-muted">B</kbd>
+            </button>
+            <button type="button" className={`h-7 rounded-md border px-2.5 text-xs ${mine?.status === 'hold' ? 'border-red bg-red/10 text-red' : 'border-border text-ink hover:border-red'}`} onClick={toggleHold} title="Put this invoice on hold: something is wrong with it (H)">
+              {mine?.status === 'hold' ? 'On hold ✕' : 'Hold'} <kbd className="text-[10px] opacity-60">H</kbd>
             </button>
             <button type="button" className={nav} disabled={index === 0} onClick={() => go(index - 1)} title="Previous invoice (←)">←</button>
             <button type="button" className={nav} disabled={index === last} onClick={() => go(index + 1)} title="Next invoice (→)">→</button>
             <button type="button" className="h-7 rounded-md bg-accent px-2.5 text-xs font-semibold text-white hover:opacity-90" onClick={markDone}>
-              ✓ Reviewed{index < last ? ' & next' : ''}
+              {mine?.status === 'hold' ? 'Keep hold' : '✓ Reviewed'}{index < last ? ' & next' : ''} ↵
             </button>
           </div>
           {(others || saveError) && (
@@ -1072,15 +1244,25 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
                 key={invoice.invoice_key}
                 autoFocus
                 className="min-w-0 flex-1 border border-border bg-surface px-2 py-1 text-xs text-ink outline-none focus:border-accent"
-                placeholder="What is wrong? Goes in the email to the client. Press Enter when done, then ← / → to move."
+                placeholder="What is wrong? Goes in the email to the client. Enter saves it and goes to the next invoice."
                 value={mine.note}
                 onChange={(e) => decide(invoice.invoice_key, 'hold', e.target.value, 700)}
-                onKeyDown={(e) => (e.key === 'Enter' || e.key === 'Escape') && e.currentTarget.blur()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') e.currentTarget.blur();
+                  if (e.key !== 'Enter' || e.repeat || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // Saved now, without waiting out the typing pause.
+                  decide(invoice.invoice_key, 'hold', e.currentTarget.value);
+                  e.currentTarget.blur();
+                  go(index + 1);
+                }}
               />
               {mine.by && <span className="shrink-0 text-[10px] text-muted">{mine.by}</span>}
             </div>
           )}
           <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} onFocus={focusMark} />
+          {notice && <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] font-medium text-accent" role="status">{notice}</p>}
           {loaded && marksOpen && (
             <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-1" title="Click a tag to hide or show its marks on the pages">
               {loaded.found.map((f, i) => (
@@ -1124,10 +1306,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
               {(() => {
                 const paperwork = (
                   <>
-                    <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice={notice} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
+                    <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice="" onMove={movePage} onSwap={() => setSwapped((v) => !v)} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
                     <div className="flex min-h-0 flex-1 divide-x divide-border">
-                <Pane key={`l${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
-                <Pane key={`r${invoice.invoice_key}`} pages={pages} docs={loaded.docs} terms={loaded.terms} shown={shown} start={right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
+                <Pane key={`l${invoice.invoice_key}${swapped}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
+                <Pane key={`r${invoice.invoice_key}${swapped}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
                     </div>
                   </>
                 );
@@ -1136,10 +1318,96 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, system, records
             </>
           )}
         </div>
+        {aiOpen && (
+          <aside className="w-80 shrink-0 space-y-2 overflow-y-auto border-l border-border bg-panel p-3 text-xs" aria-label="AI check">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-sm font-semibold text-ink">AI check</span>
+              <button type="button" className={buttonClass} disabled={!loaded || loaded.scanning > 0 || checked?.state === 'busy'} onClick={() => void runCheck()}>{checked ? 'Check again' : 'Check'}</button>
+              <button type="button" className="px-1 text-muted hover:text-red" aria-label="Close the AI check" onClick={() => setAiOpen(false)}>✕</button>
+            </div>
+            <ModelPickers />
+            <p className="text-[11px] text-muted">The AI can be wrong. It never approves. A failed "put on hold" policy holds the invoice if nobody has decided on it yet.</p>
+            {!checked && <p className="text-muted">{loaded && loaded.scanning === 0 ? 'Not checked yet.' : 'Waiting for the documents…'}</p>}
+            {checked?.state === 'busy' && <p className="text-muted" role="status">Reading the pages…</p>}
+            {checked?.state === 'error' && <p className="text-red">{checked.message}</p>}
+            {checked?.state === 'done' && (
+              <>
+                {checked.model && <p className="text-[10px] text-muted">Sorted by {checked.reader}, reviewed by {checked.model}</p>}
+                {checked.rateCon && (
+                  <dl className="space-y-0.5 rounded-lg border border-border p-2">
+                    <div className="font-semibold text-ink">Rate con, as the AI reads it</div>
+                    {([['Pickup', checked.rateCon.pickups.join('; ')], ['Delivery', checked.rateCon.deliveries.join('; ')], ['Load #', checked.rateCon.load], ['Rate', checked.rateCon.rate], ['Carrier', checked.rateCon.carrier], ['Broker', checked.rateCon.broker], ['Terms', checked.rateCon.terms.join('; ') || 'none noted']] as const).map(([name, value]) => (
+                      <div key={name} className="flex gap-2">
+                        <dt className="w-14 shrink-0 text-muted">{name}</dt>
+                        <dd className="min-w-0 flex-1 break-words text-ink">{value || 'not found'}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                {[...checked.results].sort((a, b) => ['fail', 'unsure', 'pass'].indexOf(a.status) - ['fail', 'unsure', 'pass'].indexOf(b.status)).map((r) => {
+                  const page = r.picture ? checked.pages[r.picture - 1] : undefined;
+                  return (
+                    <div key={r.policy.id} className={`rounded-lg border p-2 ${r.status === 'fail' ? 'border-red bg-red/10' : r.status === 'pass' ? 'border-green/50' : 'border-yellow bg-yellow/10'}`}>
+                      <div className="font-semibold text-ink">
+                        <span className={r.status === 'fail' ? 'text-red' : r.status === 'pass' ? 'text-green' : 'text-yellow'}>{r.status === 'fail' ? '✗' : r.status === 'pass' ? '✓' : '?'}</span> {r.policy.title}
+                      </div>
+                      <div className="text-muted">{r.detail}</div>
+                      {r.found.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {r.found.map((f, i) => (
+                            <span key={i} className="rounded px-1.5 py-px text-ink" style={{ background: MARKS.policy.color }}>
+                              {f.label ? `${f.label}: ` : ''}{f.text}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {page && <button type="button" className="mt-1 text-accent hover:underline" onClick={() => jumpTo(page)}>Show the page</button>}
+                    </div>
+                  );
+                })}
+                <CheckLog steps={checked.log} />
+                {checked.results.some((r) => r.status === 'fail') && (
+                  <button type="button" className="w-full rounded-md border border-red px-2.5 py-1.5 font-semibold text-red hover:bg-red/10" onClick={() => decide(invoice.invoice_key, 'hold', [mine?.note.trim(), ...checked.results.filter((r) => r.status === 'fail').map((r) => `${r.policy.title}: ${r.detail}`)].filter(Boolean).join('; ').slice(0, 4000))}>
+                    Put on hold with these reasons
+                  </button>
+                )}
+              </>
+            )}
+          </aside>
+        )}
+        {brokerOpen && (
+          <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-panel" aria-label="Broker">
+            <BrokerInfo key={brokerKey(invoice.customer)} name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} />
+          </aside>
+        )}
       </div>
-    </FloatingWindow>
+  );
+  if (!standalone) {
+    return (
+      <FloatingWindow title={title} storageKey="opsdesk.reviewWindow" onClose={onClose} wide>
+        {body}
+      </FloatingWindow>
+    );
+  }
+  return (
+    <div className="popup fixed inset-0 z-[100] !m-0 flex flex-col bg-panel text-ink">
+      <header className="flex shrink-0 items-center gap-3 border-b border-border bg-surface py-1.5 pl-4 pr-2">
+        <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h1>
+        <button type="button" className={buttonClass} onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())}>
+          ⛶ Full screen
+        </button>
+        <button type="button" onClick={onClose} aria-label="Close" title="Close" className="px-2 py-1 text-sm text-muted hover:text-red">✕</button>
+      </header>
+      {body}
+    </div>
   );
 }
+
+/** How many clients are asked for their day at the same time (each one is a portal login). */
+const CLIENTS_AT_ONCE = 12;
+
+/** The last day loaded, so switching tabs does not mean asking every client again. */
+let lastDay: { day: string; scope: ReviewScope; rows: DayRow[]; failed: string[]; asked: number } | null = null;
 
 export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { accounts: PortalAccount[]; rules: RuleBook; facts: BrokerFact[]; invoiceLengths: Record<string, number> }) {
   const [system, setSystem] = useState<Record<string, SystemDomains>>({});
@@ -1149,57 +1417,155 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
     // Everything FactorSoft holds for each broker, shown under the invoice list.
     void loadFactorsoftBrokers().then((list) => setRecords(Object.fromEntries(list.map((r) => [r.key, r])))).catch(() => {});
   }, []);
-  const [accountId, setAccountId] = useState<number>(accounts[0]?.id ?? 0);
-  const [day, setDay] = useState(() => businessDay(new Date()));
-  const [batches, setBatches] = useState<DayBatch[] | null>(null);
+  const [day, setDay] = useState(() => lastDay?.day ?? businessDay(new Date()));
+  const [found, setFound] = useState<DayRow[] | null>(() => lastDay?.rows ?? null);
+  const [failed, setFailed] = useState<string[]>(() => lastDay?.failed ?? []);
+  /** Clients answered so far. */
+  const [asked, setAsked] = useState(() => lastDay?.asked ?? 0);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<{ account: PortalAccount; batch: DayBatch } | null>(null);
-  const account = accounts.find((a) => a.id === accountId);
-  const { user } = useAuth();
+  const [open, setOpen] = useState<DayRow | null>(null);
+  const { user, effectiveOwnerId } = useAuth();
   const userEmail = user?.email ?? '';
-  // Who is on each batch and what is on hold, shown in the table and refreshed whenever a review window closes.
-  const [claims, setClaims] = useState<Map<number, BatchClaim>>(new Map());
-  const [holds, setHolds] = useState<Map<number, InvoiceReview>>(new Map());
-  const [emailedBatch, setEmailedBatch] = useState<number | null>(null);
-  const status = useCallback(async (list: DayBatch[], accountKey: number) => {
+  const myTeam = effectiveOwnerId ?? '';
+  const [scope, setScope] = useState<ReviewScope>(() => lastDay?.scope ?? 'mine');
+  const [myClients, setMyClients] = useState<Set<number> | null>(null);
+  // Who is on each batch (by row) and what was decided (by client, then invoice).
+  const [claims, setClaims] = useState<Map<string, BatchClaim>>(new Map());
+  const [reviews, setReviews] = useState<Map<number, Map<number, InvoiceReview>>>(new Map());
+  const [statusError, setStatusError] = useState('');
+  const [emailed, setEmailed] = useState<string | null>(null);
+  /** Goes up whenever a load is started or dropped, so late answers from an older one are ignored. */
+  const run = useRef(0);
+  useEffect(() => () => void (run.current += 1), []);
+  /** Stop pressed: what has arrived so far is shown. */
+  const showSoFar = useRef(() => {});
+
+  const status = useCallback(async (account: PortalAccount, list: DayBatch[], retry = true): Promise<void> => {
     const keys = list.map((b) => b.trans_key);
     try {
-      const [c, h] = await Promise.all([loadClaims(accountKey, keys), loadReviews(accountKey, keys)]);
-      setClaims(c);
-      setHolds(h);
-    } catch {
-      // The table still works without them.
+      const [c, r] = await Promise.all([loadClaims(account.id, keys), loadReviews(account.id, keys)]);
+      setClaims((m) => {
+        const next = new Map(m);
+        for (const claim of c.values()) next.set(`${account.id}:${claim.transKey}`, claim);
+        return next;
+      });
+      setReviews((m) => new Map(m).set(account.id, r));
+    } catch (err) {
+      // The database sometimes times out on a busy moment: ask once more before saying so.
+      if (retry) {
+        await new Promise((done) => window.setTimeout(done, 1500));
+        return status(account, list, false);
+      }
+      setStatusError(`${account.label}: ${err instanceof Error ? err.message : 'Could not load the review status'}`);
     }
   }, []);
+  // A day kept from before: what was decided on it may have changed since.
   useEffect(() => {
-    if (batches && account && !open) void status(batches, account.id);
-  }, [batches, account, open, status]);
-  const emailBatchIssues = async (b: DayBatch) => {
-    if (!account) return;
-    try {
-      const [rows, cc] = await Promise.all([withLoadNumbers(account.id, issueRows(b.invoices, holds)), loadTeamEmails()]);
-      await copyIssuesEmail(rows);
-      setEmailedBatch(b.trans_key);
-      window.setTimeout(() => setEmailedBatch(null), 4000);
-      const to = account.client_id != null ? await loadClientEmail(account.client_id).catch(() => '') : '';
-      window.location.href = mailtoLink(mailtoAddresses(to).split(',').filter(Boolean), issuesSubject(b.batch_no), cc);
-    } catch {
-      window.alert('Could not copy the email. Allow clipboard access and try again.');
-    }
+    const byAccount = new Map<PortalAccount, DayBatch[]>();
+    for (const r of lastDay?.rows ?? []) byAccount.set(r.account, [...(byAccount.get(r.account) ?? []), r.batch]);
+    void atMost(CLIENTS_AT_ONCE, [...byAccount], ([account, list]) => status(account, list));
+  }, [status]);
+
+  useEffect(() => {
+    if (myTeam) void loadMyClientIds(myTeam).then(setMyClients).catch((err) => setStatusError(err instanceof Error ? err.message : 'Could not load your clients'));
+  }, [myTeam]);
+  const teams = useMemo(() => otherTeams(accounts, myTeam), [accounts, myTeam]);
+  /** The clients a load asks, for the team picked. */
+  const chosen = useMemo(() => accounts.filter((a) => inScope(a, scope, myTeam, myClients ?? new Set())), [accounts, scope, myTeam, myClients]);
+
+  const stop = () => {
+    run.current += 1;
+    setLoading(false);
+  };
+  /** A different day or team: what is on screen no longer answers the question. */
+  const reset = () => {
+    stop();
+    lastDay = null;
+    setFound(null);
+    setFailed([]);
   };
 
   const load = async () => {
-    if (!account) return;
+    const mine = ++run.current;
+    const current = () => run.current === mine;
+    const rows: DayRow[] = [];
+    const errors: string[] = [];
+    let done = 0;
     setLoading(true);
-    setError(null);
-    setBatches(null);
+    setFound(null);
+    setFailed([]);
+    setAsked(0);
+    setStatusError('');
+    setClaims(new Map());
+    setReviews(new Map());
+    lastDay = null;
+    const order = new Map(accounts.map((a, i) => [a.id, i]));
+    /** In the order of the client list, then by batch number. */
+    const tidy = () => [...rows].sort((a, b) => order.get(a.account.id)! - order.get(b.account.id)! || a.batch.batch_no - b.batch.batch_no);
+    showSoFar.current = () => setFound(tidy());
+    const statuses: Promise<void>[] = [];
+    await atMost(CLIENTS_AT_ONCE, chosen, async (account) => {
+      if (!current()) return;
+      try {
+        const list = await fetchDayBatches(account.id, day);
+        if (!current()) return;
+        if (list.length) {
+          rows.push(...list.map((batch) => ({ account, batch })));
+          statuses.push(status(account, list));
+        }
+      } catch (err) {
+        errors.push(`${account.label}: ${err instanceof Error ? err.message : 'could not load'}`);
+        if (current()) setFailed([...errors]);
+      }
+      if (!current()) return;
+      done += 1;
+      setAsked(done);
+      lastDay = { day, scope, rows: tidy(), failed: [...errors], asked: done };
+    });
+    // The rows appear together, each with its review status already there.
+    await Promise.all(statuses);
+    if (!current()) return;
+    setFound(tidy());
+    setLoading(false);
+  };
+
+  /** Review opens in its own browser window; over the page only when the browser blocks that. */
+  const openReview = (r: DayRow) => {
+    const url = reviewUrl(window.location.pathname, { accountId: r.account.id, transKey: r.batch.trans_key, day });
+    const win = window.open(url, `opsdesk-review-${rowKey(r)}`, `popup=yes,left=0,top=0,width=${window.screen.availWidth},height=${window.screen.availHeight}`);
+    if (!win) {
+      setOpen(r);
+      return;
+    }
+    win.focus();
+    const list = (found ?? []).filter((x) => x.account.id === r.account.id).map((x) => x.batch);
+    // Keeps the list in step while that window is open, and once more after it closes.
+    const timer = window.setInterval(() => {
+      if (win.closed) window.clearInterval(timer);
+      void status(r.account, list);
+    }, 5000);
+  };
+
+  const closeReview = () => {
+    if (!open) return;
+    const { account } = open;
+    const list = (found ?? []).filter((r) => r.account.id === account.id).map((r) => r.batch);
+    setOpen(null);
+    void status(account, list);
+    // Again shortly after: a note typed just before closing is still being saved.
+    window.setTimeout(() => void status(account, list), 1500);
+  };
+
+  const sendIssues = async (r: DayRow, rows: IssueRow[]) => {
     try {
-      setBatches(await fetchDayBatches(account.id, day));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the batches');
-    } finally {
-      setLoading(false);
+      // Copied first, while the browser still counts it as part of the click.
+      await copyIssuesEmail(rows);
+      setEmailed(rowKey(r));
+      window.setTimeout(() => setEmailed(null), 4000);
+      const [cc, to] = await Promise.all([loadTeamEmails(), r.account.client_id != null ? loadClientEmail(r.account.client_id).catch(() => '') : '']);
+      window.location.href = mailtoLink(mailtoAddresses(to).split(',').filter(Boolean), issuesSubject(r.batch.batch_no), cc);
+    } catch {
+      window.alert('Could not copy the email. Allow clipboard access and try again.');
     }
   };
 
@@ -1207,78 +1573,82 @@ export function BatchReviewPanel({ accounts, rules, facts, invoiceLengths }: { a
     <div className="space-y-3">
       <div className="panel-surface flex flex-wrap items-end gap-3 p-3">
         <div>
-          <label className={labelClass}>Client</label>
-          <select className={inputClass} value={accountId} onChange={(e) => { setAccountId(Number(e.target.value)); setBatches(null); }}>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>{a.label}</option>
+          <label className={labelClass}>Team</label>
+          <select className={inputClass} value={scope} onChange={(e) => { reset(); setScope(e.target.value); }}>
+            <option value="mine">My team's clients</option>
+            {teams.map(([id, name]) => (
+              <option key={id} value={id}>{name}</option>
             ))}
+            <option value="all">All teams</option>
           </select>
         </div>
         <div>
           <label className={labelClass}>Day</label>
-          <input type="date" className={inputClass} value={day} onChange={(e) => { setDay(e.target.value); setBatches(null); }} />
+          <input type="date" className={inputClass} value={day} onChange={(e) => { reset(); setDay(e.target.value); }} />
         </div>
-        <button type="button" className="bg-accent px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50" disabled={loading || !account} onClick={() => void load()}>
+        <button type="button" className="bg-accent px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50" disabled={loading || !day || (scope === 'mine' && !myClients) || chosen.length === 0} onClick={() => void load()}>
           {loading ? 'Loading…' : 'Load batches'}
         </button>
-        <p className="text-[11px] text-muted">Opens a batch in a split window: rate con on one side, BOLs and other documents on the other, with what the check found marked on the pages.</p>
+        {loading && (
+          <button type="button" className={buttonClass} onClick={() => { stop(); showSoFar.current(); }}>
+            Stop
+          </button>
+        )}
+        {loading && <span className="text-xs tabular-nums text-muted" role="status">{asked} of {chosen.length} clients checked</span>}
+        {!loading && found && <span className="text-xs tabular-nums text-muted">{found.length} batch{found.length === 1 ? '' : 'es'} · {asked} of {chosen.length} clients checked</span>}
+        <p className="text-[11px] text-muted">Loads the day's batches for the team's clients. Review opens a batch in a split window: rate con on one side, BOLs and other documents on the other.</p>
       </div>
-      {error && <p className="border border-border px-3 py-2 text-sm text-red">{error}</p>}
-      {batches && (
-        <div className="panel-surface">
-          {batches.length === 0 ? (
-            <p className="px-4 py-6 text-center text-sm text-muted">No batches on this day.</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border text-left text-[10px] uppercase tracking-widest text-label">
-                  <th className="px-4 py-2">Batch</th>
-                  <th className="px-4 py-2">Status</th>
-                  <th className="px-4 py-2">Invoices</th>
-                  <th className="px-4 py-2">Amount</th>
-                  <th className="px-4 py-2">On hold</th>
-                  <th className="px-4 py-2" />
-                </tr>
-              </thead>
-              <tbody>
-                {batches.map((b) => (
-                  <tr key={b.trans_key} className="border-b border-border last:border-b-0">
-                    <td className="px-4 py-2 font-semibold tabular-nums text-ink">
-                      #{b.batch_no}
-                      {claims.get(b.trans_key)?.email && (
-                        <div className={`text-[11px] font-normal ${claimIsActive(claims.get(b.trans_key)!.at) ? 'text-ink' : 'text-muted'}`} title={claimIsActive(claims.get(b.trans_key)!.at) ? 'Working on it now' : 'Last worked on by'}>
-                          {claimIsActive(claims.get(b.trans_key)!.at) ? '● ' : ''}{claims.get(b.trans_key)!.email}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-muted">{b.status}</td>
-                    <td className="px-4 py-2 tabular-nums">{b.invoice_count}</td>
-                    <td className="px-4 py-2 tabular-nums">{money(b.check_amount)}</td>
-                    <td className="px-4 py-2">
-                      {(() => {
-                        const n = issueRows(b.invoices, holds).length;
-                        return n > 0 ? (
-                          <button type="button" className="text-xs text-red hover:underline" onClick={() => void emailBatchIssues(b)} title="Copy the issues and open an email to the client">
-                            {emailedBatch === b.trans_key ? 'Copied: paste it in the email' : `${n} on hold · Email issues`}
-                          </button>
-                        ) : (
-                          <span className="text-muted">-</span>
-                        );
-                      })()}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <button type="button" className={buttonClass} disabled={b.invoices.length === 0 || !account} onClick={() => account && setOpen({ account, batch: b })}>
-                        Review
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+      {statusError && <p className="border border-border px-3 py-2 text-sm text-red">{statusError}</p>}
+      {failed.length > 0 && (
+        <details className="border border-border px-3 py-2 text-sm text-red">
+          <summary className="cursor-pointer">{failed.length} client{failed.length === 1 ? '' : 's'} could not be loaded</summary>
+          {failed.map((f) => (
+            <div key={f} className="text-xs">{f}</div>
+          ))}
+        </details>
       )}
-      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} records={records} invoiceLengths={invoiceLengths} onClose={() => setOpen(null)} />}
+      {found &&
+        (found.length === 0 ? (
+          <p className="panel-surface px-4 py-6 text-center text-sm text-muted">No batches found for this day.</p>
+        ) : (
+          <BatchDayList rows={found} reviews={reviews} claims={claims} emailed={emailed} onReview={openReview} onSend={(r, rows) => void sendIssues(r, rows)} />
+        ))}
+      {open && <ReviewWindow account={open.account} batch={open.batch} userEmail={userEmail} rules={rules} facts={facts} system={system} records={records} invoiceLengths={invoiceLengths} onClose={closeReview} />}
     </div>
   );
 }
+
+/** The whole browser window for one batch, opened from the list by its address. */
+export function StandaloneReview({ link }: { link: ReviewLink }) {
+  const { user } = useAuth();
+  const [uiV2] = useUiV2();
+  useEffect(() => {
+    document.documentElement.classList.toggle('ui-v2', uiV2);
+  }, [uiV2]);
+  const { facts } = useBrokerKnowledge();
+  const [system, setSystem] = useState<Record<string, SystemDomains>>({});
+  const [records, setRecords] = useState<Record<string, FactorsoftBroker>>({});
+  const [ready, setReady] = useState<{ account: PortalAccount; batch: DayBatch; rules: RuleBook; lengths: Record<string, number> } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    void loadBrokerEmails().then(setSystem).catch(() => {});
+    void loadFactorsoftBrokers().then((list) => setRecords(Object.fromEntries(list.map((r) => [r.key, r])))).catch(() => {});
+    void (async () => {
+      const [overview, batches, rules, lengths] = await Promise.all([
+        fetchPortalUploads(),
+        fetchDayBatches(link.accountId, link.day),
+        loadRules().catch(() => ({}) as RuleBook),
+        loadInvoiceLengths().catch(() => ({})),
+      ]);
+      const account = overview.accounts.find((a) => a.id === link.accountId);
+      const batch = batches.find((b) => b.trans_key === link.transKey);
+      if (!account || !batch || batch.invoices.length === 0) throw new Error('That batch has no invoices to review, or is no longer listed for that day.');
+      document.title = `${account.label} · batch ${batch.batch_no}`;
+      setReady({ account, batch, rules, lengths });
+    })().catch((err) => setError(err instanceof Error ? err.message : 'Could not load the batch'));
+  }, [link]);
+  if (!ready) return <p className={`p-8 text-sm ${error ? 'text-red' : 'text-muted'}`}>{error || 'Opening the batch…'}</p>;
+  return <ReviewWindow standalone account={ready.account} batch={ready.batch} userEmail={user?.email ?? ''} rules={ready.rules} facts={facts} system={system} records={records} invoiceLengths={ready.lengths} onClose={() => window.close()} />;
+}
+
+export const reviewLink = parseReviewLink(window.location.search);

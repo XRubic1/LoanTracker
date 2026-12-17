@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claimIsActive, issueRows, issuesEmailHtml, issuesEmailText, issuesSubject, type InvoiceReview } from '@/lib/invoiceReviews';
+import { claimIsActive, issueRows, issuesEmailHtml, issuesEmailText, issuesSubject, reviewProgress, reviewersOf, type InvoiceReview } from '@/lib/invoiceReviews';
 
 const review = (invoiceKey: number, status: 'good' | 'hold', note = ''): InvoiceReview => ({ invoiceKey, transKey: 1, status, note, by: 'a@x.com', at: '2026-12-11T10:00:00Z' });
 const invoices = [
@@ -28,5 +28,21 @@ describe('claimIsActive', () => {
   it('is active for a few minutes after the last sign of life', () => {
     expect(claimIsActive('2026-12-11T10:08:00Z', now)).toBe(true);
     expect(claimIsActive('2026-12-11T10:00:00Z', now)).toBe(false);
+  });
+});
+
+describe('reviewProgress', () => {
+  it('counts approved and held, and says how far the batch is', () => {
+    expect(reviewProgress(invoices, new Map())).toEqual({ approved: 0, held: 0, state: 'Not started' });
+    expect(reviewProgress(invoices, new Map([[1, review(1, 'hold')], [2, review(2, 'good')]]))).toEqual({ approved: 1, held: 1, state: 'In progress' });
+    expect(reviewProgress(invoices, new Map([1, 2, 3].map((k) => [k, review(k, 'good')]))).state).toBe('Reviewed');
+  });
+});
+
+describe('reviewersOf', () => {
+  it('names each person once by the short name, with whoever is on it now first', () => {
+    const reviews = new Map([[1, review(1, 'good')], [2, { ...review(2, 'hold'), by: 'z@x.com' }]]);
+    expect(reviewersOf(invoices, reviews, { email: 'Z@x.com' }, true).map((p) => [p.name, p.active])).toEqual([['z', true], ['a', false]]);
+    expect(reviewersOf(invoices, undefined, undefined, false)).toEqual([]);
   });
 });

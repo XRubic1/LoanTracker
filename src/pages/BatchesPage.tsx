@@ -4,6 +4,7 @@ import { BrokerNote, DomainList } from '@/components/BrokerDomains';
 import { AutoLearnPanel } from '@/components/AutoLearnPanel';
 import { BatchMonitorPanel } from '@/components/BatchMonitorPanel';
 import { BatchReviewPanel } from '@/components/BatchReviewPanel';
+import { PoliciesPanel } from '@/components/PoliciesPanel';
 import { BrokerLearnPanel } from '@/components/BrokerLearnPanel';
 import { BrokerReviewPanel } from '@/components/BrokerReviewPanel';
 import { BrokerRecordPanel } from '@/components/BrokerRecordPanel';
@@ -77,6 +78,7 @@ const TABS = [
   ['profile', 'Rate con profile'],
   ['daily', 'Daily check'],
   ['review', 'Review batches'],
+  ['policies', 'AI policies'],
   ['brokers', 'Brokers'],
   ['loads', 'Load numbers'],
 ] as const;
@@ -874,6 +876,7 @@ export function BatchesPage() {
           </p>
         ) : null}
       </div>
+      {tab === 'policies' && <PoliciesPanel />}
       {tab === 'review' &&
         (accounts?.length ? (
           <BatchReviewPanel accounts={accounts} rules={rules} facts={facts} invoiceLengths={invoiceLengths} />

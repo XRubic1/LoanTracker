@@ -1,3 +1,4 @@
+import { chosenModel } from '@/lib/aiModel';
 /**
  * The BOL check of one invoice, in order: the AI double-checks the rate confirmation (filling what the reader missed),
  * then the AI reads the BOL page pictures with a stronger model, then plain code compares the two. Every step that
@@ -14,7 +15,7 @@ import type { AiUsage } from '@/lib/rateConAi';
 async function ask(body: Record<string, unknown>): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { ...body, ...chosenModel() } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI could not be reached.');

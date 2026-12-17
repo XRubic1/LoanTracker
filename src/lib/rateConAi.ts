@@ -1,3 +1,4 @@
+import { chosenModel } from '@/lib/aiModel';
 /**
  * AI fill-in for what the reader could not find on a rate con. The model's answer is only kept when the words it
  * quotes are really on the pages, so it cannot make up an address or a figure.
@@ -122,7 +123,7 @@ export { costOf, type AiUsage };
 export async function askAi(pages: string[], want: AiField[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { pages, want } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { pages, want, ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI fill-in could not be reached.');
@@ -195,7 +196,7 @@ export function withVerified(reading: Reading, ok: Verified | undefined, billed:
 export async function askVerify(pages: string[], billed: BilledFacts, want: VerifyField[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'verify', pages, want, billed } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'verify', pages, want, billed, ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');

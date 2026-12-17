@@ -1,3 +1,4 @@
+import { chosenModel } from '@/lib/aiModel';
 /**
  * The AI's own reading of who the broker on a rate con is. It is asked without being told the billed broker or the
  * system's domains, so it cannot just agree. Its answer is kept only when the words it quotes are on the pages.
@@ -152,7 +153,7 @@ export async function errorMessage(error: unknown): Promise<string | null> {
 export async function askIdentifyImages(images: string[], carrier = ''): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages: [], images, want: ['broker'], billed: { carrier } } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages: [], images, want: ['broker'], billed: { carrier }, ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');
@@ -163,7 +164,7 @@ export async function askIdentifyImages(images: string[], carrier = ''): Promise
 export async function askIdentify(pages: string[], carrier = ''): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages, want: ['broker'], billed: { carrier } } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'identify', pages, want: ['broker'], billed: { carrier }, ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');

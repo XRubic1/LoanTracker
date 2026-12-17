@@ -8,10 +8,12 @@ export type PageKind = 'invoice' | 'rc' | 'bol' | 'other';
 
 const BOL_FILE = /(^|[^a-z])(bol|b[._-]?o[._-]?l|bill[\s_-]*of[\s_-]*lading|pod)([^a-z]|$)/i;
 const BOL_HEAD = /bill\s+of\s+lading|straight\s+bill|\bB\/L\b|\bBOL\b|proof\s+of\s+delivery/i;
+/** The wording printed on a straight bill of lading, often the only part of a photographed one that reads well. */
+const SHIPPING_ORDER = /this\s+shipping\s+order/i;
 const RC_FILE = /(load|rate)[\s_-]*conf|rate[\s_-]*con(?![a-z])/i;
 
 /** The kind of each page, in the order the pages were given. The first `invoiceLength` pages of the packet are the carrier's invoice. */
-export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
+export function classifyPages(pages: (PdfPage & { /** A picture read by text recognition. */ scanned?: boolean })[], invoiceLength = 1): PageKind[] {
   const ordered = inReadingOrder(pages);
   const kinds = new Map<PdfPage, PageKind>();
   let previous: { document: string; kind: PageKind } | null = null;
@@ -24,11 +26,12 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
     else if (hasText && TITLE.test(page.lines.slice(0, 10).join(' ')) && !BOL_HEAD.test(page.lines.slice(0, 10).join(' '))) kind = 'rc';
     else {
       const scan = hasText ? scanKind(page) : null;
-      if (scan === 'BOL' || (hasText && isDeliveryPaper(page.lines))) kind = 'bol';
+      if (scan === 'BOL' || (hasText && isDeliveryPaper(page.lines)) || SHIPPING_ORDER.test(page.lines.join(' '))) kind = 'bol';
       else if (scan === 'RC') kind = 'rc';
       else if (BOL_FILE.test(page.file)) kind = 'bol';
       else if (RC_FILE.test(page.file)) kind = 'rc';
-      else if (previous && previous.document === document && (previous.kind === 'rc' || previous.kind === 'bol')) kind = previous.kind;
+      // A following page of the same file carries on. Not a picture after a rate con: that is usually the signed BOL.
+      else if (previous && previous.document === document && (previous.kind === 'bol' || (previous.kind === 'rc' && !(page as { scanned?: boolean }).scanned))) kind = previous.kind;
       // Nothing says what this page is: leave it unsure ('other') so it shows up as a "?" to check, instead of hiding a BOL among the rate con pages.
       else kind = 'other';
     }
@@ -38,7 +41,7 @@ export function classifyPages(pages: PdfPage[], invoiceLength = 1): PageKind[] {
   return pages.map((p) => kinds.get(p) ?? 'other');
 }
 
-export type MarkKind = 'carrier' | 'amount' | 'billed' | 'load' | 'domain' | 'stop' | 'broker' | 'invoice';
+export type MarkKind = 'carrier' | 'amount' | 'billed' | 'load' | 'domain' | 'stop' | 'broker' | 'invoice' | 'policy';
 
 export const MARKS: Record<MarkKind, { label: string; color: string; key?: string }> = {
   load: { label: 'Load #', color: 'rgba(80,140,220,0.30)', key: '1' },
@@ -46,6 +49,7 @@ export const MARKS: Record<MarkKind, { label: string; color: string; key?: strin
   carrier: { label: 'Carrier', color: 'rgba(60,165,155,0.28)', key: '3' },
   domain: { label: 'Email domain', color: 'rgba(165,115,170,0.26)', key: '4' },
   stop: { label: 'Pickup / delivery', color: 'rgba(200,135,80,0.26)', key: '5' },
+  policy: { label: 'Asked for by a policy', color: 'rgba(250,204,21,0.45)', key: '7' },
   billed: { label: 'Billed amount', color: 'rgba(80,165,110,0.30)', key: '6' },
   broker: { label: 'Broker', color: 'rgba(135,115,190,0.22)' },
   invoice: { label: 'Invoice #', color: 'rgba(140,150,165,0.28)' },

@@ -1,3 +1,4 @@
+import { chosenModel } from '@/lib/aiModel';
 /**
  * Runs the deeper look at one suspected wrong broker: asks the AI for every email on the rate con, compares the load
  * number with the broker's recent paid invoices and the domains on their rate cons, and looks for the broker's saved
@@ -92,7 +93,7 @@ export interface DeepContext {
 async function askInventory(pages: string[]): Promise<Record<string, unknown>> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'inventory', pages, want: ['broker'] } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'inventory', pages, want: ['broker'], ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error('The AI could not be reached');

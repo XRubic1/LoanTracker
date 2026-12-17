@@ -10,6 +10,7 @@ import './styles/ui-v2.css';
 import { installTableSort } from '@/lib/tableSort';
 import { installMovedBanner } from '@/lib/movedBanner';
 import { ClassicOnly } from '@/lib/uiV2';
+import { reviewLink, StandaloneReview } from '@/components/BatchReviewPanel';
 
 installTableSort();
 installMovedBanner();
@@ -24,6 +25,7 @@ function Root() {
       </ClassicOnly.Provider>
     );
   }
+  if (!loading && user && reviewLink) return <StandaloneReview link={reviewLink} />;
   return <App />;
 }
 

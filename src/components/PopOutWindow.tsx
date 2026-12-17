@@ -52,7 +52,7 @@ export function usePopOutWindow() {
     win.document.body.appendChild(container);
     // The page's keyboard shortcuts keep working while the pop-out has the focus.
     win.addEventListener('keydown', (e) => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, altKey: e.altKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, altKey: e.altKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, metaKey: e.metaKey, repeat: e.repeat, bubbles: true, cancelable: true }));
     });
     current.current = win;
     setState({ win, container });

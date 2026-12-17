@@ -12,6 +12,9 @@ export interface PortalAccount {
   client_id: number | null;
   /** False for logins saved by another team: they can be used to upload, not changed. */
   can_edit: boolean;
+  /** The team whose client this is (its owner id and name), when the server sends it. */
+  team_id?: string;
+  team?: string;
   label: string;
   portal_url: string;
   username: string;

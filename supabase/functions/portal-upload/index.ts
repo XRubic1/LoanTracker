@@ -9,6 +9,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { findFamily, nextRevisionNumber, revisionSuffix, stripRevision } from '../../../src/lib/revisedInvoices.ts';
 import { createRelayLink, seal, unseal } from '../../../src/lib/fileRelay.ts';
 import { isCheckableBatch } from '../../../src/lib/batchStatus.ts';
+import { atMost } from '../../../src/lib/inBatches.ts';
 import type { StoredBroker } from '../_shared/debtorRecord.ts';
 import { MERGED_NOTE } from '../../../src/lib/portalDocuments.ts';
 import {
@@ -245,8 +246,19 @@ Deno.serve(async (req) => {
           .order('created_at', { ascending: false })
           .limit(50),
       ]);
+      // Which team each login's client belongs to, so a list can be narrowed to one team.
+      const rows = (accounts ?? []) as AccountRow[];
+      const [{ data: clients }, { data: companies }] = await Promise.all([
+        admin.from('clients').select('id, owner_id').in('id', rows.map((a) => a.client_id).filter((id) => id != null)),
+        admin.from('companies').select('owner_id, name').not('owner_id', 'is', null),
+      ]);
+      const clientOwner = new Map((clients ?? []).map((c) => [Number(c.id), String(c.owner_id)]));
+      const teamName = new Map((companies ?? []).map((c) => [String(c.owner_id), String(c.name)]));
       return json({
-        accounts: ((accounts ?? []) as AccountRow[]).map((a) => publicAccount(a, caller)),
+        accounts: rows.map((a) => {
+          const teamId = clientOwner.get(Number(a.client_id)) ?? a.owner_id;
+          return { ...publicAccount(a, caller), team_id: teamId, team: teamName.get(teamId) ?? '' };
+        }),
         log: log ?? [],
         canManage: caller.isOwner || caller.isPlatformAdmin,
       });
@@ -888,11 +900,10 @@ Deno.serve(async (req) => {
         const batches = await listBatchesOn(session, day);
         // Batches the app already checked: their invoices are not listed again.
         const skip = new Set(Array.isArray(body.skip) ? (body.skip as unknown[]).map(Number) : []);
-        const out = [];
-        for (const b of batches) {
+        const out = await atMost(3, batches, async (b) => {
           const readable = isCheckableBatch({ status: b.status, check_amount: b.checkAmount });
           const invoices = readable && !skip.has(b.batchNo) ? await listBatchInvoices(session, b.transKey) : [];
-          out.push({
+          return {
             trans_key: b.transKey,
             batch_no: b.batchNo,
             post_date: b.postDate,
@@ -900,8 +911,8 @@ Deno.serve(async (req) => {
             status: b.status,
             invoice_count: b.invoiceCount,
             invoices: invoices.map((i) => ({ invoice_key: i.invoiceKey, invoice_no: i.invoiceNo, customer: i.customer, amount: i.amount, po: i.po })),
-          });
-        }
+          };
+        });
         return json({ batches: out });
       }
 

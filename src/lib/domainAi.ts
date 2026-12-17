@@ -1,3 +1,4 @@
+import { chosenModel } from '@/lib/aiModel';
 /**
  * The AI's second look at a domain mismatch in the daily check. Text recognition garbles scanned rate cons
  * ("afclagistics.cam" for "afclogistics.com"), which looks like a wrong broker. The AI is asked which email on the
@@ -82,7 +83,7 @@ async function errorMessage(error: unknown): Promise<string | null> {
 export async function askDomains(pages: string[], broker: string, systemDomains: string[]): Promise<{ fields: Record<string, unknown>; usage: AiUsage | null }> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'domain', pages, want: ['broker'], billed: { broker, domains: systemDomains } } });
+  const { data, error } = await supabase.functions.invoke('rate-con-ai', { body: { mode: 'domain', pages, want: ['broker'], billed: { broker, domains: systemDomains }, ...chosenModel('read') } });
   const payload = data as { fields?: Record<string, unknown>; usage?: AiUsage; error?: string } | null;
   if (payload?.error) throw new Error(payload.error);
   if (error) throw new Error((await errorMessage(error)) ?? 'The AI check could not be reached.');
