@@ -122,8 +122,9 @@ export interface Spent {
   raw: string;
 }
 
-async function ask(body: Record<string, unknown>, role: AiRole = 'review'): Promise<Spent & { fields: Record<string, unknown> }> {
-  const { data, error } = await client().functions.invoke('rate-con-ai', { body: { ...body, ...chosenModel(role) } });
+/** `role` null: no model picked in the app is sent, so the server uses its own (the small one for reading). */
+async function ask(body: Record<string, unknown>, role: AiRole | null = 'review'): Promise<Spent & { fields: Record<string, unknown> }> {
+  const { data, error } = await client().functions.invoke('rate-con-ai', { body: { ...body, ...(role ? chosenModel(role) : {}) } });
   const payload = data as { fields?: Record<string, unknown>; usage?: { model?: string; input?: number; output?: number }; error?: string } | null;
   const failed = payload?.error ?? (error ? ((await errorMessage(error)) ?? 'The AI could not be reached.') : '');
   // The function as deployed before policies does not know these questions.
@@ -162,9 +163,9 @@ export interface PageStamp {
   notes: string;
 }
 
-/** The cheap first pass: what each picture is, and the clear text on it. */
-export async function stampPages(images: string[]): Promise<Spent & { stamps: PageStamp[] }> {
-  const { fields, ...spent } = await ask({ mode: 'policy_stamp', images }, 'read');
+/** The cheap first pass: what each picture is, and the clear text on it. `smallOnly`: whatever model is picked in the app. */
+export async function stampPages(images: string[], smallOnly = false): Promise<Spent & { stamps: PageStamp[] }> {
+  const { fields, ...spent } = await ask({ mode: 'policy_stamp', images }, smallOnly ? null : 'read');
   const raw = Array.isArray(fields.pages) ? (fields.pages as Record<string, unknown>[]) : [];
   return { ...spent, stamps: images.map((_, i) => ({ kind: raw[i]?.kind === 'invoice' || raw[i]?.kind === 'rc' || raw[i]?.kind === 'bol' ? (raw[i].kind as PageStamp['kind']) : 'other', notes: text(raw[i]?.notes, 600) })) };
 }

@@ -24,7 +24,7 @@ export function CheckLog({ steps }: { steps: LogStep[] }) {
             <div className="mt-1 flex flex-wrap gap-2">
               {step.pages.map((p, n) => (
                 <figure key={n} className="w-20">
-                  <img src={`data:image/jpeg;base64,${p.image}`} alt={p.name} className="w-20 border border-border bg-white" />
+                  {p.image && <img src={`data:image/jpeg;base64,${p.image}`} alt={p.name} className="w-20 border border-border bg-white" />}
                   <figcaption className="break-words text-[10px] text-muted">{p.name}<br />{p.label}</figcaption>
                 </figure>
               ))}

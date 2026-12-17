@@ -15,6 +15,8 @@ import { loadInvoiceLengths } from '@/lib/invoiceLength';
 import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
 import { ModelPickers } from '@/components/ModelPicker';
 import { CheckLog } from '@/components/CheckLog';
+import { formatCost, totalUsage } from '@/lib/aiCost';
+import { readCache, writeCache } from '@/lib/hubCache';
 import type { LogStep } from '@/lib/checkLog';
 import { checkItems } from '@/lib/policyDoc';
 import { drawBolPages } from '@/lib/readInvoiceDocs';
@@ -91,6 +93,44 @@ const OCR_MAX_PAGES = 10;
 /** How many invoices after the one on screen are prepared in advance. */
 const AHEAD = 5;
 const pageKey = (p: { file: string; page: number }) => `${p.file}#${p.page}`;
+/** Where a finished AI check is kept in this browser. */
+const checkName = (accountId: number, invoiceKey: number) => `aicheck:${accountId}:${invoiceKey}`;
+/** Where the AI's sorting of an invoice's pages is kept. */
+const sortName = (accountId: number, invoiceKey: number) => `aisort:${accountId}:${invoiceKey}`;
+interface SavedSort {
+  at: number;
+  cost?: number;
+  model?: string;
+  /** Page key and what the AI stamped it as. */
+  stamps: [string, PageKind][];
+}
+/** Everything the AI has cost on one batch, every run counted, including repeats and runs that failed half way. */
+interface Spend {
+  sort: number;
+  check: number;
+  /** Runs whose cost could not be told, so it is not in the sums. */
+  unknown: number;
+}
+const spendName = (accountId: number, transKey: number) => `aispend:${accountId}:${transKey}`;
+/** One addition at a time, so two invoices finishing together are both counted. */
+let spendQueue: Promise<unknown> = Promise.resolve();
+function addSpend(name: string, job: 'sort' | 'check', cost: number | undefined): Promise<Spend> {
+  const next = spendQueue.then(async () => {
+    const total: Spend = { ...((await readCache<Spend>(name))?.value ?? { sort: 0, check: 0, unknown: 0 }) };
+    if (cost == null) total.unknown += 1;
+    else total[job] += cost;
+    await writeCache(name, total);
+    return total;
+  });
+  spendQueue = next.catch(() => {});
+  return next;
+}
+/** Estimated dollars of the questions asked; undefined when it cannot be told. */
+function costOfSteps(log: LogStep[]): number | undefined {
+  const total = totalUsage(log.map((s) => ({ model: s.model, calls: 1, input: s.input, output: s.output })));
+  // An answer that came without its model or token counts has no known cost, not a cost of nothing.
+  return total.unpriced || log.some((s) => !s.model || !(s.input + s.output)) ? undefined : total.cost;
+}
 /** Scanned pages read so far, by invoice, so going back to an invoice does not read them again. */
 const ocrCache = new Map<string, Map<string, PdfPageText>>();
 /** Pages of invoices whose reading was interrupted, so they are not read twice. */
@@ -538,7 +578,7 @@ function ComparePill({ title, state, system, rateCon, hint, onFocus }: { title: 
   );
 }
 
-function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; onRateCon: string[]; checks: Loaded['checks'] | undefined; onFocus: (kind: MarkKind) => void }) {
+function BrokerDomains({ name, facts, system, asked, onRateCon, checks, onFocus }: { name: string; facts: BrokerFact[]; system: SystemDomains | undefined; /** FactorSoft has answered about this broker since the window opened. */ asked: boolean; onRateCon: string[]; checks: Loaded['checks'] | undefined; onFocus: (kind: MarkKind) => void }) {
   const key = brokerKey(name);
   const confirmed = facts.filter((f) => f.brokerKey === key && f.kind === 'domain' && f.status === 'confirmed').map((f) => f.value.toLowerCase());
   const portal = (system?.domains ?? []).map((d) => d.toLowerCase());
@@ -550,7 +590,7 @@ function BrokerDomains({ name, facts, system, onRateCon, checks, onFocus }: { na
       <ComparePill title="Load #" hint="1" onFocus={() => onFocus('load')} state={checks?.load.state ?? 'unknown'} system={checks?.load.system ?? ''} rateCon={checks?.load.rateCon ?? ''} />
       <ComparePill title="Rate" hint="2" onFocus={() => onFocus('amount')} state={checks?.rate.state ?? 'unknown'} system={(checks?.rate.system ?? '').replace('billed ', '')} rateCon={checks?.rate.rateCon ?? ''} />
       <ComparePill title="Carrier" hint="3" onFocus={() => onFocus('carrier')} state={checks?.carrier.state ?? 'unknown'} system={checks?.carrier.system ?? ''} rateCon={checks?.carrier.rateCon ?? ''} />
-      <ComparePill title="Domain" hint="4" onFocus={() => onFocus('domain')} state={domainState} system={list.join(', ')} rateCon={rcDomains.join(', ')} />
+      <ComparePill title="Domain" hint="4" onFocus={() => onFocus('domain')} state={domainState} system={list.join(', ') || (asked ? 'none in FactorSoft' : '')} rateCon={rcDomains.join(', ')} />
     </div>
   );
 }
@@ -950,7 +990,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
       return !o;
     });
   // AI check against the policies: asked for by hand, kept per invoice while the window is open. It only advises.
-  type Checked = { state: 'busy' } | { state: 'error'; message: string } | { state: 'done'; results: PolicyResult[]; pages: ReviewPage[]; model: string; reader: string; rateCon: RateConRead | null; log: LogStep[] };
+  type Checked = { state: 'busy' } | { state: 'error'; message: string; cost?: number } | { state: 'done'; /** When it was run. */ at: number; /** Estimated dollars; undefined when a model used has no known price. */ cost?: number; results: PolicyResult[]; pages: ReviewPage[]; model: string; reader: string; rateCon: RateConRead | null; log: LogStep[] };
   const [checks, setChecks] = useState<Map<number, Checked>>(new Map());
   const [aiOpen, setAiOpen] = useState(false);
   const checked = checks.get(invoice.invoice_key);
@@ -962,43 +1002,86 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
     const asked = (checked?.state === 'done' ? checked.results : []).flatMap((r) => r.found).filter((f) => f.text.length >= 3);
     return [...asked.map((f) => ({ kind: 'policy' as const, text: f.text })), ...(loaded?.terms ?? NO_TERMS), ...places.map((text) => ({ kind: 'stop' as const, text }))];
   }, [loaded?.terms, aiRead, checked]);
-  const runCheck = async () => {
-    setAiOpen(true);
-    if (!loaded || loaded.scanning > 0 || checked?.state === 'busy') return;
-    const key = invoice.invoice_key;
-    const put = (value: Checked) => setChecks((m) => new Map(m).set(key, value));
+  /** The same, for work that goes on across renders. */
+  const checksNow = useRef(checks);
+  checksNow.current = checks;
+  /** Invoices whose pages the AI has sorted (with what that cost), and the ones it is sorting now. */
+  const [sorted, setSorted] = useState<Map<number, SavedSort>>(new Map());
+  const [sorting, setSorting] = useState<Set<number>>(new Set());
+  const [spend, setSpend] = useState<Spend | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void readCache<Spend>(spendName(account.id, batch.trans_key)).then((entry) => alive && entry && setSpend((now) => now ?? entry.value));
+    return () => {
+      alive = false;
+    };
+  }, [account.id, batch.trans_key]);
+  /** Count what was asked on one invoice towards the batch. Nothing asked, nothing counted. */
+  const count = (job: 'sort' | 'check', log: LogStep[]) => {
+    if (log.length) void addSpend(spendName(account.id, batch.trans_key), job, costOfSteps(log)).then(setSpend);
+  };
+  /** Draw an invoice's pages and stamp what each one is. What a person re-sorted by hand stays as they put it. */
+  const stampInvoice = async (inv: DayInvoice, pages: ReviewPage[], log: LogStep[], smallOnly = false) => {
+    const key = inv.invoice_key;
+    const moves = movesNow.current;
+    const drawn: { page: ReviewPage; image: string }[] = [];
+    for (const page of pages.filter((p) => p.kind !== 'invoice')) {
+      const [image] = await drawBolPages(account.id, { invoiceKey: key, invoiceNo: inv.invoice_no }, [page]);
+      if (image) drawn.push({ page, image });
+    }
+    let reader = '';
+    const notes: string[] = [];
+    const stamped = new Map<string, PageKind>();
+    for (let i = 0; i < drawn.length; i += PAGES_A_GROUP) {
+      const group = drawn.slice(i, i + PAGES_A_GROUP);
+      const start = Date.now();
+      const answer = await stampPages(group.map((d) => d.image), smallOnly);
+      reader = answer.model;
+      log.push({ title: `Sorting pages ${i + 1} to ${i + group.length}`, model: answer.model, seconds: Math.round((Date.now() - start) / 100) / 10, input: answer.input, output: answer.output, pages: group.map((d, n) => ({ name: `${d.page.file} p${d.page.page}`, label: `stamped ${answer.stamps[n].kind}`, image: d.image })), told: 'Say what each picture is and copy the clear text on it.', answered: answer.raw });
+      answer.stamps.forEach((stamp, n) => {
+        const { page } = group[n];
+        if ((stamp.kind === 'rc' || stamp.kind === 'bol') && !moves.has(`${key}|${page.key}`)) stamped.set(page.key, stamp.kind);
+        if (stamp.notes) notes.push(`${page.file} p${page.page}: ${stamp.notes}`);
+      });
+    }
+    setStamps((m) => new Map([...m, ...[...stamped].map(([page, kind]) => [`${key}|${page}`, kind] as const)]));
+    return { drawn, stamped, notes, reader };
+  };
+  /** Only separate the rate con from the BOLs: no policies are checked and nothing is put on hold. */
+  const sortInvoice = async (inv: DayInvoice, loaded: Loaded): Promise<SavedSort> => {
+    const log: LogStep[] = [];
+    const moves = movesNow.current;
+    const { stamped, drawn } = await stampInvoice(inv, loaded.pages.map((p) => ({ ...p, kind: moves.get(`${inv.invoice_key}|${p.key}`) ?? p.kind })), log, true).finally(() => count('sort', log));
+    // Not saved as sorted, so a later run tries it again.
+    if (!drawn.length && loaded.pages.some((p) => p.kind !== 'invoice')) throw new Error('The pages could not be drawn');
+    const result: SavedSort = { at: Date.now(), cost: costOfSteps(log), model: log[0]?.model, stamps: [...stamped] };
+    void writeCache(sortName(account.id, inv.invoice_key), result);
+    setSorted((m) => new Map(m).set(inv.invoice_key, result));
+    return result;
+  };
+  /** Check one invoice against the policies. `pictures`: keep the page pictures for the log. */
+  const checkInvoice = async (inv: DayInvoice, loaded: Loaded, pictures: boolean): Promise<Checked> => {
+    const key = inv.invoice_key;
+    const put = (value: Checked) => {
+      setChecks((m) => new Map(m).set(key, value));
+      return value;
+    };
+    const moves = movesNow.current;
+    const pages = loaded.pages.map((p) => ({ ...p, kind: moves.get(`${key}|${p.key}`) ?? p.kind }));
     put({ state: 'busy' });
+    // Kept outside, so a check that fails half way still says what it spent.
+    const log: LogStep[] = [];
+    const spent = () => costOfSteps(log);
     try {
       const rules = checkItems(policiesFor(await loadPolicies(), account.label));
       if (rules.length === 0) throw new Error('No policy applies to this carrier. Add one on the AI policies tab.');
-      const drawn: { page: ReviewPage; image: string }[] = [];
-      for (const page of pages.filter((p) => p.kind !== 'invoice')) {
-        const [image] = await drawBolPages(account.id, { invoiceKey: key, invoiceNo: invoice.invoice_no }, [page]);
-        if (image) drawn.push({ page, image });
-      }
-      // 1. The cheap model stamps every page. What a person re-sorted by hand stays as they put it.
-      let reader = '';
-      const log: LogStep[] = [];
+      // 1. The cheap model stamps every page.
+      const { drawn, stamped, notes, reader } = await stampInvoice(inv, pages, log);
       const nameOf = (p: ReviewPage) => `${p.file} p${p.page}`;
       const since = (start: number) => Math.round((Date.now() - start) / 100) / 10;
-      const notes: string[] = [];
-      const stamped = new Map<string, PageKind>();
-      for (let i = 0; i < drawn.length; i += PAGES_A_GROUP) {
-        const group = drawn.slice(i, i + PAGES_A_GROUP);
-        const start = Date.now();
-        const answer = await stampPages(group.map((d) => d.image));
-        reader = answer.model;
-        log.push({ title: `Sorting pages ${i + 1} to ${i + group.length}`, model: answer.model, seconds: since(start), input: answer.input, output: answer.output, pages: group.map((d, n) => ({ name: nameOf(d.page), label: `stamped ${answer.stamps[n].kind}`, image: d.image })), told: 'Say what each picture is and copy the clear text on it.', answered: answer.raw });
-        answer.stamps.forEach((stamp, n) => {
-          const { page } = group[n];
-          if ((stamp.kind === 'rc' || stamp.kind === 'bol') && !moves.has(`${key}|${page.key}`)) stamped.set(page.key, stamp.kind);
-          if (stamp.notes) notes.push(`${page.file} p${page.page}: ${stamp.notes}`);
-        });
-      }
-      setStamps((m) => new Map([...m, ...[...stamped].map(([page, kind]) => [`${key}|${page}`, kind] as const)]));
       const sorted = drawn.map((d) => ({ ...d, page: { ...d.page, kind: stamped.get(d.page.key) ?? d.page.kind } }));
       const labelled = (kinds: PageKind[]) => sorted.filter((d) => kinds.includes(d.page.kind)).map((d) => ({ ...d, kind: d.page.kind === 'rc' ? 'rate confirmation' : d.page.kind === 'bol' ? 'BOL / POD' : 'not sure' }));
-      const facts = { carrier: account.label, broker: invoice.customer, billedAmount: invoice.amount, systemLoadNumber: loaded.base.portalLoad, brokerDomains: system[brokerKey(invoice.customer)]?.domains ?? [] };
+      const facts = { carrier: account.label, broker: inv.customer, billedAmount: inv.amount, systemLoadNumber: loaded.base.portalLoad, brokerDomains: system[brokerKey(inv.customer)]?.domains ?? [] };
       // The page each answer points at, counted from 1 over everything sent.
       const shownPages: ReviewPage[] = [];
       const groups: PolicyResult[][] = [];
@@ -1028,13 +1111,166 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
         for (let i = 0; i < papers.length; i += PAGES_A_GROUP) await ask('bol', paperRules, papers.slice(i, i + PAGES_A_GROUP), { rateCon });
       }
       const results = mergeResults(groups);
-      put({ state: 'done', results, pages: shownPages, model, reader, rateCon, log });
+      // The page pictures are large: they are not saved, nor kept for a batch run.
+      const bare = log.map((s) => ({ ...s, pages: s.pages.map((p) => ({ ...p, image: '' })) }));
+      const result = { state: 'done' as const, at: Date.now(), cost: spent(), results, pages: shownPages, model, reader, rateCon, log: bare };
+      void writeCache(checkName(account.id, key), result);
+      count('check', log);
+      const done = put(pictures ? { ...result, log } : result);
       setShown((s) => new Set([...s, 'stop', 'policy']));
       // A failed rule that says "put on hold" holds the invoice, unless a person has already decided on it.
       const broken = results.filter((r) => r.status === 'fail' && holdsInvoice(r.policy));
       if (broken.length && !decided.current.has(key)) decide(key, 'hold', broken.map((r) => `${r.policy.title}: ${r.detail}`).join('; ').slice(0, 4000));
+      return done;
     } catch (err) {
-      put({ state: 'error', message: err instanceof Error ? err.message : 'The check could not be run' });
+      count('check', log);
+      return put({ state: 'error', message: err instanceof Error ? err.message : 'The check could not be run', cost: log.length ? spent() : undefined });
+    }
+  };
+  const runCheck = async () => {
+    setAiOpen(true);
+    if (!loaded || loaded.scanning > 0 || checked?.state === 'busy') return;
+    await checkInvoice(invoice, loaded, true);
+  };
+
+  // The whole batch, two invoices at a time. Invoices already checked in this window are not paid for twice.
+  const [all, setAll] = useState<{ job: 'check' | 'sort'; done: number; total: number; stopping: boolean } | null>(null);
+  const [summary, setSummary] = useState('');
+  const stopAll = useRef(false);
+  /** Invoices picked with Ctrl+click (Shift+click for a run of them), to check only those. */
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const anchor = useRef<number | null>(null);
+  const pick = (at: number, range: boolean) => {
+    const from = range ? rows.findIndex((r) => r.invoice_key === (anchor.current ?? invoice.invoice_key)) : -1;
+    const key = rows[at].invoice_key;
+    setPicked((p) => {
+      const next = new Set(p);
+      if (from >= 0) for (const r of rows.slice(Math.min(from, at), Math.max(from, at) + 1)) next.add(r.invoice_key);
+      else if (!next.delete(key)) next.add(key);
+      return next;
+    });
+    anchor.current = key;
+  };
+  const checkAll = async () => {
+    // Picked invoices are checked even if they were before; the whole batch leaves those out.
+    const saved = await restored.current;
+    const todo = rows.filter((r) => {
+      const state = checksNow.current.get(r.invoice_key)?.state;
+      return state !== 'busy' && (picked.size ? picked.has(r.invoice_key) : state !== 'done' && !saved.has(r.invoice_key));
+    });
+    if (todo.length === 0) return setSummary(picked.size ? 'The picked invoices are being checked already.' : 'Every invoice in this batch is already checked.');
+    if (!window.confirm(`Run the AI check on ${todo.length} invoice${todo.length === 1 ? '' : 's'}? Each one uses AI credit, and a failed "put on hold" policy holds the invoice. Keep this window open until it finishes.`)) return;
+    stopAll.current = false;
+    setPicked(new Set());
+    setSummary('');
+    setAll({ job: 'check', done: 0, total: todo.length, stopping: false });
+    const count = { passed: 0, failed: 0, unsure: 0, error: 0 };
+    let inARow = 0;
+    let lastError = '';
+    let cost = 0;
+    let unpriced = 0;
+    try {
+      if (checkItems(policiesFor(await loadPolicies(), account.label)).length === 0) throw new Error('No policy applies to this carrier. Add one on the AI policies tab.');
+      await atMost(2, todo, async (inv) => {
+        // After several failures in a row the cause is not the invoice: stop instead of going through the batch.
+        if (closed.current || stopAll.current || inARow >= 4) return;
+        const slot = store.current.get(inv.invoice_key);
+        let own: Loaded | null = null;
+        let result: Checked;
+        setChecks((m) => new Map(m).set(inv.invoice_key, { state: 'busy' }));
+        try {
+          const ready = slot?.state === 'ready' ? slot.loaded : (own = await loadInvoice(account, inv, rules, invoiceLengths));
+          if (closed.current || stopAll.current) {
+            setChecks((m) => {
+              const next = new Map(m);
+              next.delete(inv.invoice_key);
+              return next;
+            });
+            return;
+          }
+          result = await checkInvoice(inv, ready, false);
+        } catch (err) {
+          result = { state: 'error', message: err instanceof Error ? err.message : 'Could not get the documents' };
+          setChecks((m) => new Map(m).set(inv.invoice_key, result));
+        } finally {
+          if (own) letGo(own);
+        }
+        if (result.state !== 'busy') {
+          if (result.cost != null) cost += result.cost;
+          else if (result.state === 'done') unpriced += 1;
+        }
+        if (result.state === 'error') {
+          count.error += 1;
+          inARow += 1;
+          lastError = result.message;
+        } else if (result.state === 'done') {
+          inARow = 0;
+          if (result.results.some((r) => r.status === 'fail')) count.failed += 1;
+          else if (result.results.some((r) => r.status === 'unsure')) count.unsure += 1;
+          else count.passed += 1;
+        }
+        setAll((a) => a && { ...a, done: a.done + 1 });
+      });
+      const checkedNow = count.passed + count.failed + count.unsure;
+      setSummary(`AI check ${checkedNow + count.error < todo.length ? 'stopped' : 'finished'}: ${count.passed} passed, ${count.failed} failed, ${count.unsure} unsure${count.error ? `, ${count.error} not checked (${lastError})` : ''}. Cost about ${formatCost(cost)}${unpriced ? `, not counting ${unpriced} with no known price` : ''}.`);
+    } catch (err) {
+      setSummary(err instanceof Error ? err.message : 'The check could not be run');
+    } finally {
+      setAll(null);
+    }
+  };
+  const sortAll = async () => {
+    const saved = await restored.current;
+    const todo = rows.filter((r) => (picked.size ? picked.has(r.invoice_key) : !sorted.has(r.invoice_key) && !saved.has(r.invoice_key) && checksNow.current.get(r.invoice_key)?.state !== 'done'));
+    if (todo.length === 0) return setSummary('Every invoice in this batch is already sorted.');
+    if (!window.confirm(`Sort the pages of ${todo.length} invoice${todo.length === 1 ? '' : 's'} with AI? Each one uses a little AI credit. Nothing is checked or put on hold.`)) return;
+    stopAll.current = false;
+    setPicked(new Set());
+    setSummary('');
+    setAll({ job: 'sort', done: 0, total: todo.length, stopping: false });
+    let good = 0;
+    let failed = 0;
+    let inARow = 0;
+    let lastError = '';
+    let cost = 0;
+    let unpriced = 0;
+    const models = new Set<string>();
+    const mark = (key: number, on: boolean) =>
+      setSorting((now) => {
+        const next = new Set(now);
+        if (on) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    try {
+      // The one on screen first, so work can start on it.
+      await atMost(2, [...todo].sort((x, y) => Number(y.invoice_key === currentKey.current) - Number(x.invoice_key === currentKey.current)), async (inv) => {
+        if (closed.current || stopAll.current || inARow >= 4) return;
+        const slot = store.current.get(inv.invoice_key);
+        let own: Loaded | null = null;
+        mark(inv.invoice_key, true);
+        try {
+          const ready = slot?.state === 'ready' ? slot.loaded : (own = await loadInvoice(account, inv, rules, invoiceLengths));
+          if (closed.current || stopAll.current) return;
+          const result = await sortInvoice(inv, ready);
+          good += 1;
+          if (result.model) models.add(result.model);
+          inARow = 0;
+          if (result.cost != null) cost += result.cost;
+          else unpriced += 1;
+        } catch (err) {
+          failed += 1;
+          inARow += 1;
+          lastError = err instanceof Error ? err.message : 'Could not sort the pages';
+        } finally {
+          if (own) letGo(own);
+          mark(inv.invoice_key, false);
+        }
+        setAll((a) => a && { ...a, done: a.done + 1 });
+      });
+      setSummary(`Sorting ${good + failed < todo.length ? 'stopped' : 'finished'}${models.size ? ` with ${[...models].join(', ')}` : ''}: ${good} sorted${failed ? `, ${failed} not sorted (${lastError})` : ''}. Cost about ${formatCost(cost)}${unpriced ? `, not counting ${unpriced} with no known price` : ''}.`);
+    } finally {
+      setAll(null);
     }
   };
   /** The latest decisions, for a check that finishes later. */
@@ -1081,10 +1317,53 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   };
   // Pages the person moved to the other side, by invoice and page.
   const [moves, setMoves] = useState<Map<string, PageKind>>(savedMoves);
+  const movesNow = useRef(moves);
+  movesNow.current = moves;
   const [swapped, setSwapped] = useState(false);
   /** What the AI check stamped pages as, for as long as the window is open. */
   const [stamps, setStamps] = useState<Map<string, PageKind>>(new Map());
   const pages = useMemo(() => (loaded ? loaded.pages.map((p) => ({ ...p, kind: moves.get(`${invoice.invoice_key}|${p.key}`) ?? stamps.get(`${invoice.invoice_key}|${p.key}`) ?? p.kind })) : []), [loaded, moves, stamps, invoice.invoice_key]);
+  // AI checks run earlier on this computer come back with the batch.
+  const restored = useRef<Promise<Set<number>>>(Promise.resolve(new Set<number>()));
+  useEffect(() => {
+    let alive = true;
+    restored.current = (async () => {
+      const found = new Map<number, Extract<Checked, { state: 'done' }>>();
+      await Promise.all(
+        batch.invoices.map(async ({ invoice_key }) => {
+          const entry = await readCache<Extract<Checked, { state: 'done' }>>(checkName(account.id, invoice_key));
+          if (entry) found.set(invoice_key, entry.value);
+        })
+      );
+      if (alive && found.size) {
+        // A check run since the window opened is the newer one.
+        setChecks((m) => new Map([...found, ...m]));
+        setStamps((m) => new Map([...[...found].flatMap(([key, c]) => c.pages.filter((p) => p.kind === 'rc' || p.kind === 'bol').map((p) => [`${key}|${p.key}`, p.kind] as const)), ...m]));
+      }
+      return new Set(found.keys());
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [account.id, batch.invoices]);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const found = new Map<number, SavedSort>();
+      await Promise.all(
+        batch.invoices.map(async ({ invoice_key }) => {
+          const entry = await readCache<SavedSort>(sortName(account.id, invoice_key));
+          if (entry) found.set(invoice_key, entry.value);
+        })
+      );
+      if (!alive || !found.size) return;
+      setSorted((m) => new Map([...found, ...m]));
+      setStamps((m) => new Map([...[...found].flatMap(([key, v]) => v.stamps.map(([page, kind]) => [`${key}|${page}`, kind] as const)), ...m]));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [account.id, batch.invoices]);
   // A chip was clicked: rate con and invoice pages open on the left, everything else on the right.
   const [marksOpen, setMarksOpen] = useState(false);
   const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[] } | null>(null);
@@ -1152,6 +1431,18 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             <span className="bg-green" style={{ width: `${((reviewed.size - held.length) / Math.max(1, batch.invoices.length)) * 100}%` }} />
             <span className="bg-red" style={{ width: `${(held.length / Math.max(1, batch.invoices.length)) * 100}%` }} />
           </div>
+          {spend && (
+            <div className="shrink-0 border-b border-border px-3 py-1.5 text-[11px] text-muted" title="Estimated from list prices: every AI run on this batch from this browser">
+              <div className="flex items-baseline justify-between gap-2">
+                <span>AI cost, this batch</span>
+                <span className="text-xs font-semibold tabular-nums text-ink">{formatCost(spend.sort + spend.check)}</span>
+              </div>
+              <div className="tabular-nums">
+                Sorting {formatCost(spend.sort)} · Review {formatCost(spend.check)}
+                {spend.unknown > 0 && ` · ${spend.unknown} run${spend.unknown === 1 ? '' : 's'} not priced`}
+              </div>
+            </div>
+          )}
           <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
             <span className="shrink-0 pl-1 text-[10px] uppercase tracking-widest text-label">Sort</span>
             {SORTS.map(([by, name]) => (
@@ -1167,9 +1458,19 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
               </button>
             ))}
           </div>
+          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[10px] text-muted">
+            {picked.size ? (
+              <>
+                <span className="flex-1 font-semibold text-accent">{picked.size} selected for AI</span>
+                <button type="button" className="hover:text-ink" onClick={() => setPicked(new Set())}>Clear</button>
+              </>
+            ) : (
+              <span>Ctrl or Shift+click to select for AI</span>
+            )}
+          </div>
           <div className="min-h-0 flex-1 overflow-auto">
             {rows.map((row, i) => (
-              <button key={row.invoice_key} type="button" onClick={() => go(i)} className={`flex w-full items-center gap-2 border-b border-l-[3px] border-b-border px-3 py-2 text-left ${records[brokerKey(row.customer)]?.credit?.noBuy ? (i === index ? 'border-l-red bg-red/20' : 'border-l-red bg-red/10 hover:bg-red/15') : i === index ? 'border-l-accent bg-accent/10' : 'border-l-transparent hover:bg-accent/5'}`}>
+              <button key={row.invoice_key} type="button" onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey ? pick(i, e.shiftKey) : go(i))} aria-pressed={picked.has(row.invoice_key)} className={`select-none ${picked.has(row.invoice_key) ? '!bg-accent/25 ' : ''}${checks.get(row.invoice_key)?.state === 'busy' ? 'relative z-10 outline outline-2 -outline-offset-2 outline-accent ' : ''}flex w-full items-center gap-2 border-b border-l-[3px] border-b-border px-3 py-2 text-left ${records[brokerKey(row.customer)]?.credit?.noBuy ? (i === index ? 'border-l-red bg-red/20' : 'border-l-red bg-red/10 hover:bg-red/15') : i === index ? 'border-l-accent bg-accent/10' : 'border-l-transparent hover:bg-accent/5'}`}>
                 {(() => {
                   const r = reviews.get(row.invoice_key);
                   return (
@@ -1180,7 +1481,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                 })()}
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs font-semibold tabular-nums text-ink">#{row.invoice_no}</span>
+                    <span className="text-xs font-semibold tabular-nums text-ink">{picked.has(row.invoice_key) && <span className="mr-1 text-accent">✦</span>}#{row.invoice_no}</span>
                     <span className="text-xs tabular-nums text-ink">{money(row.amount)}</span>
                   </span>
                   <span className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -1196,9 +1497,31 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                       );
                     })()}
                     {webBrokers.has(brokerKey(row.customer)) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">Web</span>}
+                    {(() => {
+                      const c = checks.get(row.invoice_key);
+                      if (!c || c.state === 'busy') return null;
+                      const status = c.state === 'error' ? 'error' : c.results.some((r) => r.status === 'fail') ? 'fail' : c.results.some((r) => r.status === 'unsure') ? 'unsure' : 'pass';
+                      const [mark, tone] = { pass: ['AI ✓', 'text-green'], fail: ['AI ✗', 'text-red'], unsure: ['AI ?', 'text-yellow'], error: ['AI !', 'text-muted'] }[status];
+                      return <span className={`shrink-0 text-[9px] font-bold ${tone}`} title={c.state === 'error' ? c.message : `AI check: ${status}`}>{mark}{c.cost != null && <span className="ml-1 font-normal tabular-nums text-muted">{formatCost(c.cost)}</span>}</span>;
+                    })()}
                     {store.current.get(row.invoice_key)?.state === 'ready' && <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-green" title="Ready" />}
                     {store.current.get(row.invoice_key)?.state === 'loading' && <span className="ml-auto h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-yellow" title="Preparing…" />}
                   </span>
+                  {checks.get(row.invoice_key)?.state === 'busy' && (
+                    <span className="mt-0.5 flex w-fit animate-pulse items-center gap-1 rounded bg-accent px-1.5 text-[10px] font-bold uppercase tracking-wide text-white" role="status">
+                      ✦ AI reviewing
+                    </span>
+                  )}
+                  {sorting.has(row.invoice_key) && (
+                    <span className="mt-0.5 flex w-fit animate-pulse items-center gap-1 rounded bg-accent px-1.5 text-[10px] font-bold uppercase tracking-wide text-white" role="status">
+                      ✦ AI sorting
+                    </span>
+                  )}
+                  {!sorting.has(row.invoice_key) && sorted.has(row.invoice_key) && (
+                    <span className="block text-[10px] text-muted" title={`The AI separated this invoice's pages${sorted.get(row.invoice_key)!.model ? ` (${sorted.get(row.invoice_key)!.model})` : ''}`}>
+                      ✓ Pages sorted{sorted.get(row.invoice_key)!.cost != null && ` · ${formatCost(sorted.get(row.invoice_key)!.cost!)}`}
+                    </span>
+                  )}
                   {row.po?.trim() && <span className="block truncate text-[11px] tabular-nums text-muted">Load {row.po.trim()}</span>}
                 </span>
               </button>
@@ -1231,6 +1554,32 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             <button type="button" aria-pressed={aiOpen} className={`h-7 rounded-md border px-2.5 text-xs ${aiOpen ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink hover:border-accent'}`} onClick={() => (aiOpen ? setAiOpen(false) : checked ? setAiOpen(true) : void runCheck())} title="Check this invoice's paperwork against the AI policies">
               ✦ AI check{checked?.state === 'done' && checked.results.some((r) => r.status === 'fail') ? ` (${checked.results.filter((r) => r.status === 'fail').length})` : ''}
             </button>
+            <button
+              type="button"
+              className="h-7 rounded-md border border-border px-2.5 text-xs tabular-nums text-ink hover:border-accent disabled:opacity-50"
+              disabled={all?.job === 'check' || all?.stopping}
+              onClick={() => {
+                if (!all) return void sortAll();
+                stopAll.current = true;
+                setAll({ ...all, stopping: true });
+              }}
+              title={picked.size ? 'Separate rate cons from BOLs on the picked invoices with AI' : 'Separate rate cons from BOLs on every invoice with AI, before working on the batch'}
+            >
+              {all?.job !== 'sort' ? (picked.size ? `✦ Sort selected (${picked.size})` : '✦ Sort pages') : all.stopping ? 'Stopping…' : `Stop · ${all.done}/${all.total}`}
+            </button>
+            <button
+              type="button"
+              className="h-7 rounded-md border border-border px-2.5 text-xs tabular-nums text-ink hover:border-accent disabled:opacity-50"
+              disabled={all?.job === 'sort' || all?.stopping}
+              onClick={() => {
+                if (!all) return void checkAll();
+                stopAll.current = true;
+                setAll({ ...all, stopping: true });
+              }}
+              title={picked.size ? 'Run the AI check on the picked invoices' : 'Run the AI check on every invoice in this batch. Ctrl+click invoices in the list to check only those.'}
+            >
+              {all?.job !== 'check' ? (picked.size ? `✦ Check selected (${picked.size})` : '✦ Check all') : all.stopping ? 'Stopping…' : `Stop · ${all.done}/${all.total}`}
+            </button>
             <button type="button" aria-pressed={brokerOpen} className={`h-7 rounded-md border px-2.5 text-xs ${brokerOpen ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink hover:border-accent'}`} onClick={toggleBroker} title="Show everything about the broker (B)">
               Broker <kbd className="text-[10px] text-muted">B</kbd>
             </button>
@@ -1243,6 +1592,12 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
               {mine?.status === 'hold' ? 'Keep hold' : '✓ Reviewed'}{index < last ? ' & next' : ''} ↵
             </button>
           </div>
+          {summary && (
+            <p className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[11px] text-ink" role="status">
+              <span className="flex-1">{summary}</span>
+              <button type="button" className="text-muted hover:text-ink" aria-label="Dismiss" onClick={() => setSummary('')}>✕</button>
+            </p>
+          )}
           {(others || saveError) && (
             <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] text-yellow">
               {saveError || `${others!.email} is also working on this batch`}
@@ -1272,7 +1627,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
               {mine.by && <span className="shrink-0 text-[10px] text-muted">{mine.by}</span>}
             </div>
           )}
-          <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} onFocus={focusMark} />
+          <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} asked={!creditUnread.has(brokerKey(invoice.customer))} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} onFocus={focusMark} />
           {notice && <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] font-medium text-accent" role="status">{notice}</p>}
           {loaded && marksOpen && (
             <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-1" title="Click a tag to hide or show its marks on the pages">
@@ -1310,8 +1665,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                   <>
                     <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice="" onMove={movePage} onSwap={() => setSwapped((v) => !v)} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
                     <div className="flex min-h-0 flex-1 divide-x divide-border">
-                <Pane key={`l${invoice.invoice_key}${swapped}${unsorted}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
-                <Pane key={`r${invoice.invoice_key}${swapped}${unsorted}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
+                <Pane key={`l${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
+                <Pane key={`r${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
                     </div>
                   </>
                 );
@@ -1335,6 +1690,8 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             {checked?.state === 'done' && (
               <>
                 {checked.model && <p className="text-[10px] text-muted">Sorted by {checked.reader}, reviewed by {checked.model}</p>}
+                <p className="text-[10px] text-muted">Checked {new Date(checked.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>
+                <p className="text-xs text-ink">Cost for this invoice: <span className="font-semibold tabular-nums">{checked.cost != null ? `about ${formatCost(checked.cost)}` : 'unknown for this model'}</span></p>
                 {checked.rateCon && (
                   <dl className="space-y-0.5 rounded-lg border border-border p-2">
                     <div className="font-semibold text-ink">Rate con, as the AI reads it</div>
