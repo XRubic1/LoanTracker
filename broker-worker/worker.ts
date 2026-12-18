@@ -116,6 +116,12 @@ async function isPasswordFocused(page: Page): Promise<boolean> {
   return page.evaluate(() => (document.activeElement as HTMLInputElement | null)?.type === 'password');
 }
 
+/** Tells the app what is happening, so the person watching the invoice sees it. Never stops the lookup. */
+const say = (job: Job, text: string) => {
+  console.log(`  · ${text}`);
+  void api({ action: 'worker_progress', id: job.id, text }).catch(() => undefined);
+};
+
 async function run(job: Job): Promise<{ result: WebResult; screenshot: string; failed: boolean }> {
   const browser = await chromium.launch({ headless: process.env.HEADLESS !== '0' });
   const context = await browser.newContext({ viewport: SIZE });
@@ -129,6 +135,7 @@ async function run(job: Job): Promise<{ result: WebResult; screenshot: string; f
   const messages: Message[] = [];
   let last = '';
   try {
+    say(job, `Opening ${new URL(job.url).hostname}`);
     await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await page.waitForTimeout(1500);
     last = await shot(page);
@@ -136,6 +143,8 @@ async function run(job: Job): Promise<{ result: WebResult; screenshot: string; f
     for (let step = 1; step <= MAX_STEPS; step++) {
       const blocks = await think(job, messages);
       messages.push({ role: 'assistant', content: blocks });
+      const spoke = blocks.find((b) => b.type === 'text' && typeof b.text === 'string' && (b.text as string).trim());
+      if (spoke) say(job, String(spoke.text).trim().replace(/\s+/g, ' ').slice(0, 140));
       const calls = blocks.filter((b) => b.type === 'tool_use');
       if (calls.length === 0) {
         messages.push({ role: 'user', content: [{ type: 'text', text: 'Use a tool, or call finish.' }] });
@@ -147,6 +156,7 @@ async function run(job: Job): Promise<{ result: WebResult; screenshot: string; f
         let said = 'Done.';
         try {
           if (c.name === 'finish') {
+            say(job, input.outcome === 'found' ? 'Read the rate. Done' : input.outcome === 'needs_person' ? 'Stopped: the site needs a person (a code or a check)' : input.outcome === 'not_found' ? 'The load was not found' : 'Could not finish');
             const rate = Number(input.rate);
             const result: WebResult = {
               outcome: input.outcome as WebResult['outcome'],
@@ -161,17 +171,28 @@ async function run(job: Job): Promise<{ result: WebResult; screenshot: string; f
           if (c.name === 'click') {
             const [x, y] = [Number(input.x), Number(input.y)];
             const label = await labelAt(page, x, y);
-            if (!mayClick(label)) said = `Refused: "${label}" would change something. This lookup only reads.`;
-            else await page.mouse.click(x, y);
+            if (!mayClick(label)) {
+              said = `Refused: "${label}" would change something. This lookup only reads.`;
+              say(job, `Skipped "${label.slice(0, 40)}": it would change something`);
+            } else {
+              await page.mouse.click(x, y);
+              say(job, label.trim() ? `Clicked "${label.trim().slice(0, 40)}"` : 'Clicked on the page');
+            }
           } else if (c.name === 'type_text') {
             if (await isPasswordFocused(page)) said = 'Refused: that is the password field. Use type_password.';
             else await page.keyboard.type(String(input.text ?? '').slice(0, 200), { delay: 30 });
           } else if (c.name === 'type_username') {
             if (await isPasswordFocused(page)) said = 'Refused: that is the password field.';
-            else await page.keyboard.type(job.username, { delay: 30 });
+            else {
+              await page.keyboard.type(job.username, { delay: 30 });
+              say(job, 'Typed the login');
+            }
           } else if (c.name === 'type_password') {
             if (!(await isPasswordFocused(page))) said = 'Refused: click the password field first.';
-            else await page.keyboard.type(job.password, { delay: 30 });
+            else {
+              await page.keyboard.type(job.password, { delay: 30 });
+              say(job, 'Typed the password');
+            }
           } else if (c.name === 'press_key') {
             const key = String(input.key ?? '');
             if (['Enter', 'Tab', 'Escape', 'PageDown', 'PageUp'].includes(key)) await page.keyboard.press(key);
@@ -179,7 +200,10 @@ async function run(job: Job): Promise<{ result: WebResult; screenshot: string; f
           } else if (c.name === 'scroll') await page.mouse.wheel(0, Math.max(-2000, Math.min(2000, Number(input.dy) || 0)));
           else if (c.name === 'open_load') {
             if (!job.loadUrl) said = 'This broker has no load page address. Use the search.';
-            else await page.goto(loadPageUrl(job.loadUrl, job.loadNumber), { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            else {
+              say(job, `Opening the page of load ${job.loadNumber}`);
+              await page.goto(loadPageUrl(job.loadUrl, job.loadNumber), { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            }
           } else if (c.name === 'go_back') await page.goBack({ timeout: 15_000 }).catch(() => null);
           else said = 'Unknown tool.';
         } catch (err) {

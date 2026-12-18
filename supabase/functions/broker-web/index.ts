@@ -43,7 +43,7 @@ Deno.serve(async (req) => {
     const action = String(body.action ?? '');
 
     // --- the worker ---
-    if (action === 'worker_claim' || action === 'worker_finish') {
+    if (action === 'worker_claim' || action === 'worker_finish' || action === 'worker_progress') {
       const token = Deno.env.get('BROKER_WORKER_TOKEN');
       if (!token || token.length < 16 || req.headers.get('x-worker-token') !== token) return json({ error: 'Not allowed' }, 401);
       if (action === 'worker_claim') {
@@ -61,6 +61,13 @@ Deno.serve(async (req) => {
         return json({ job: { id: taken.id, brokerName: taken.broker_name, loadNumber: taken.load_number, invoiceNo: taken.invoice_no, billed: taken.billed == null ? null : Number(taken.billed), url: login.url, loadUrl: login.load_url ?? '', username: login.username, password: await decryptPassword(login.password_enc) } });
       }
       const id = Number(body.id);
+      if (action === 'worker_progress') {
+        const { data: row } = await admin.from('broker_web_lookups').select('steps').eq('id', id).eq('status', 'running').maybeSingle();
+        if (!row) return json({ ok: false });
+        const steps = [...((row.steps as unknown[]) ?? []), { at: new Date().toISOString(), text: text(body.text, 200) }].slice(-40);
+        await admin.from('broker_web_lookups').update({ steps }).eq('id', id);
+        return json({ ok: true });
+      }
       const { data: job } = await admin.from('broker_web_lookups').select('id, owner_id').eq('id', id).eq('status', 'running').maybeSingle();
       if (!job) return json({ error: 'No such running job' }, 404);
       let path: string | null = null;
@@ -131,13 +138,13 @@ Deno.serve(async (req) => {
       const keys = [...new Set(items.map((i) => text(i.brokerKey, 200)))];
       const loads = [...new Set(items.map((i) => text(i.loadNumber, 100)))];
       if (!keys.length) return json({ lookups: [] });
-      const { data, error } = await admin.from('broker_web_lookups').select('id, broker_key, load_number, invoice_no, billed, status, result, screenshot_path, created_at').eq('owner_id', owner).in('broker_key', keys).in('load_number', loads).order('created_at', { ascending: false }).limit(1000);
+      const { data, error } = await admin.from('broker_web_lookups').select('id, broker_key, load_number, invoice_no, billed, status, result, screenshot_path, created_at, steps, started_at').eq('owner_id', owner).in('broker_key', keys).in('load_number', loads).order('created_at', { ascending: false }).limit(1000);
       if (error) throw new Error(error.message);
       const newest = new Map<string, NonNullable<typeof data>[number]>();
       for (const row of data ?? []) if (!newest.has(`${row.broker_key}|${row.load_number}`)) newest.set(`${row.broker_key}|${row.load_number}`, row);
       const lookups = await Promise.all([...newest.values()].map(async (r) => {
         const signed = r.screenshot_path ? await admin.storage.from(BUCKET).createSignedUrl(r.screenshot_path as string, 3600) : null;
-        return { id: r.id, brokerKey: r.broker_key, loadNumber: r.load_number, invoiceNo: r.invoice_no, billed: r.billed == null ? null : Number(r.billed), status: r.status, result: r.result, screenshot: signed?.data?.signedUrl ?? null, createdAt: r.created_at };
+        return { id: r.id, brokerKey: r.broker_key, loadNumber: r.load_number, invoiceNo: r.invoice_no, billed: r.billed == null ? null : Number(r.billed), status: r.status, result: r.result, screenshot: signed?.data?.signedUrl ?? null, createdAt: r.created_at, steps: r.steps ?? [], startedAt: r.started_at ?? null };
       }));
       return json({ lookups });
     }

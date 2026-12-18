@@ -24,6 +24,9 @@ export interface WebLookup {
   billed: number | null;
   status: 'queued' | 'running' | 'done' | 'failed';
   result: WebResult | null;
+  /** What the worker did, step by step, in plain English. */
+  steps: { at: string; text: string }[];
+  startedAt: string | null;
   /** A short-lived link to the screenshot. */
   screenshot: string | null;
   createdAt: string;
@@ -45,8 +48,8 @@ const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', curren
 /** One line for an invoice: what the site said about the load, next to what was billed. */
 export function judgeWeb(lookup: WebLookup | undefined, billed: number): WebVerdict | null {
   if (!lookup) return null;
-  if (lookup.status === 'queued') return { tone: 'wait', text: 'Waiting to look it up on the website' };
-  if (lookup.status === 'running') return { tone: 'wait', text: 'Looking it up on the website…' };
+  if (lookup.status === 'queued') return { tone: 'wait', text: 'Waiting for the worker to pick it up' };
+  if (lookup.status === 'running') return { tone: 'wait', text: lookup.steps.length ? lookup.steps[lookup.steps.length - 1].text : 'The worker started: opening the website…' };
   const r = lookup.result;
   if (lookup.status === 'failed' || !r || r.outcome === 'error') return { tone: 'warn', text: r?.notes || 'The website lookup failed' };
   if (r.outcome === 'needs_person') return { tone: 'warn', text: r.notes || 'The website needs a person (a code or a CAPTCHA)' };

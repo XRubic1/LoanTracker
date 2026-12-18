@@ -1707,6 +1707,15 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             return (
               <div className={`flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[11px] font-semibold ${verdict ? tone[verdict.tone] : 'text-muted'}`}>
                 <span className="min-w-0 flex-1 break-words">{verdict ? `${verdict.tone === 'ok' ? '✓' : verdict.tone === 'wait' ? '…' : '⚠'} ${verdict.text}` : web.loadOf(invoice) ? 'Website lookup: not asked yet' : loaded ? 'Website lookup: this invoice has no load number' : 'Website lookup: reading the documents…'}</span>
+                {found && found.steps.length > 0 && (
+                  <details className="relative shrink-0 font-normal">
+                    <summary className="cursor-pointer text-accent hover:underline">What it did</summary>
+                    <ol className="absolute right-0 z-20 mt-1 w-72 list-decimal space-y-0.5 rounded border border-border bg-panel p-2 pl-6 text-[11px] font-normal text-ink shadow-lg">
+                      {found.steps.map((s, i) => <li key={i}>{s.text}</li>)}
+                    </ol>
+                  </details>
+                )}
+                {found && found.status === 'queued' && Date.now() - new Date(found.createdAt).getTime() > 90_000 && <span className="shrink-0 font-normal text-yellow">Is the worker running?</span>}
                 {found?.screenshot && <a href={found.screenshot} target="_blank" rel="noreferrer" className="shrink-0 font-normal text-accent hover:underline">Screenshot</a>}
                 {web.loadOf(invoice) && found?.status !== 'queued' && found?.status !== 'running' && <button type="button" className="shrink-0 font-normal text-accent hover:underline" onClick={() => void web.again(invoice).catch(() => {})}>{found ? 'Look up again' : 'Look up'}</button>}
               </div>

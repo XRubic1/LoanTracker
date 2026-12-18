@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { judgeWeb, loadPageUrl, mayClick, sameSite, siteOf, validLoadUrl, validLoginUrl, type WebLookup } from '@/lib/brokerWeb';
 
 const lookup = (over: Partial<WebLookup> & { result?: Partial<NonNullable<WebLookup['result']>> | null }): WebLookup => ({
-  id: 1, brokerKey: 'TRAFFIX', loadNumber: 'L1', invoiceNo: '1', billed: 1000, status: 'done', screenshot: null, createdAt: '',
+  id: 1, brokerKey: 'TRAFFIX', loadNumber: 'L1', invoiceNo: '1', billed: 1000, status: 'done', screenshot: null, createdAt: '', steps: [], startedAt: null,
   ...over,
   result: over.result === null ? null : { outcome: 'found', rate: 1000, rateText: '$1,000', loadStatus: 'Delivered', issues: [], notes: '', ...over.result },
 });
@@ -13,6 +13,7 @@ describe('judgeWeb', () => {
     expect(judgeWeb(lookup({ status: 'queued' }), 1000)?.tone).toBe('wait');
     expect(judgeWeb(lookup({ status: 'running' }), 1000)?.tone).toBe('wait');
   });
+  it('says what the worker is doing', () => expect(judgeWeb(lookup({ status: 'running', steps: [{ at: '', text: 'Logged in' }, { at: '', text: 'Opened the load page' }] }), 1000)?.text).toBe('Opened the load page'));
   it('matches when the rate is the same', () => expect(judgeWeb(lookup({}), 1000)).toEqual({ tone: 'ok', text: 'Website rate $1,000.00 matches · Delivered' }));
   it('flags a different rate', () => expect(judgeWeb(lookup({ result: { rate: 900 } }), 1000)?.tone).toBe('bad'));
   it('warns on issues even when the rate matches', () => expect(judgeWeb(lookup({ result: { issues: ['Deduction of $50'] } }), 1000)?.tone).toBe('warn'));
