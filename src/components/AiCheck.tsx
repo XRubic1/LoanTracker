@@ -6,7 +6,6 @@ import { formatCost } from '@/lib/aiCost';
 import type { LogStep } from '@/lib/checkLog';
 import type { PolicyResult, RateConRead } from '@/lib/policies';
 import { type MarkKind, type PageKind } from '@/lib/reviewPages';
-import type { Segment } from '@/lib/rateConRules';
 
 export interface CheckPage {
   key: string;
@@ -31,10 +30,10 @@ const KIND_NAME: Record<PageKind, string> = { rc: 'Rate con', bol: 'BOL', invoic
 const ORDER = ['fail', 'unsure', 'pass'];
 
 /** Where a value was read: the page that holds it (the hinted page first, then pages of the preferred kinds). */
-function whereIs(text: string, pages: CheckPage[], segments: Map<string, Segment[]>, prefer: PageKind[], hint?: CheckPage): CheckPage | undefined {
-  const needle = normal(text);
+function whereIs(value: string, pages: CheckPage[], text: Map<string, string>, prefer: PageKind[], hint?: CheckPage): CheckPage | undefined {
+  const needle = normal(value);
   if (needle.length < 2) return hint;
-  const holds = (p: CheckPage) => normal((segments.get(p.key) ?? []).map((s) => s.text).join('')).includes(needle);
+  const holds = (p: CheckPage) => normal(text.get(p.key) ?? '').includes(needle);
   if (hint && holds(hint)) return hint;
   const ranked = [...pages].sort((a, b) => prefer.indexOf(a.kind) - prefer.indexOf(b.kind)).filter((p) => prefer.includes(p.kind) || prefer.length === 0);
   return ranked.find(holds) ?? pages.find(holds) ?? hint;
@@ -45,7 +44,8 @@ interface Props {
   waiting: boolean;
   canRun: boolean;
   allPages: CheckPage[];
-  segments: Map<string, Segment[]>;
+  /** The text of every page by page key, for finding which page holds a value. */
+  pageText: Map<string, string>;
   system: { load: string; billed: string };
   onRun: () => void;
   onClose: () => void;
@@ -56,7 +56,7 @@ interface Props {
   onHold: () => void;
 }
 
-export function AiCheck({ done, waiting, canRun, allPages, segments, system, onRun, onClose, onOpen, onKind, onHold }: Props) {
+export function AiCheck({ done, waiting, canRun, allPages, pageText, system, onRun, onClose, onOpen, onKind, onHold }: Props) {
   const ready = done && 'results' in done ? done : null;
   const failed = ready?.results.filter((r) => r.status === 'fail') ?? [];
   return (
@@ -80,8 +80,8 @@ export function AiCheck({ done, waiting, canRun, allPages, segments, system, onR
               Put on hold: {failed.length} problem{failed.length === 1 ? '' : 's'}
             </button>
           )}
-          {ready.rateCon && <RateConRead rc={ready.rateCon} {...{ allPages, segments, system, onOpen, onKind }} />}
-          <Checks done={ready} allPages={allPages} segments={segments} onOpen={onOpen} />
+          {ready.rateCon && <RateConRead rc={ready.rateCon} {...{ allPages, pageText, system, onOpen, onKind }} />}
+          <Checks done={ready} allPages={allPages} pageText={pageText} onOpen={onOpen} />
           <CheckLog steps={ready.log} />
           <p className="text-[10px] text-muted">
             Checked {new Date(ready.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · {ready.cost != null ? `about ${formatCost(ready.cost)}` : 'cost unknown'} · the AI can be wrong
@@ -110,7 +110,7 @@ function Chip({ label, value, source, tone, title, onClick }: { label?: string; 
   );
 }
 
-function RateConRead({ rc, allPages, segments, system, onOpen, onKind }: { rc: RateConRead } & Pick<Props, 'allPages' | 'segments' | 'system' | 'onOpen' | 'onKind'>) {
+function RateConRead({ rc, allPages, pageText, system, onOpen, onKind }: { rc: RateConRead } & Pick<Props, 'allPages' | 'pageText' | 'system' | 'onOpen' | 'onKind'>) {
   const rcPages = allPages.filter((p) => p.kind === 'rc');
   const rows: { name: string; kind: MarkKind; values: string[]; extra?: ReactNode }[] = [
     { name: 'Load #', kind: 'load', values: [rc.load], extra: system.load && normal(system.load) !== normal(rc.load) ? <Chip label="System" value={system.load} tone="bad" title="The system has a different load number" onClick={() => onKind('load')} /> : null },
@@ -131,7 +131,7 @@ function RateConRead({ rc, allPages, segments, system, onOpen, onKind }: { rc: R
             <dd className="flex min-w-0 flex-1 flex-wrap gap-1">
               {row.values.filter(Boolean).length === 0 && <span className="text-muted">not found</span>}
               {row.values.filter(Boolean).map((v, i) => {
-                const page = whereIs(row.kind === 'stop' ? v.split(/[,·]/)[0].trim() : v, rcPages, segments, ['rc']);
+                const page = whereIs(row.kind === 'stop' ? v.split(/[,·]/)[0].trim() : v, rcPages, pageText, ['rc']) ?? (rcPages.length === 1 ? rcPages[0] : undefined);
                 return (
                   <Chip
                     key={i}
@@ -162,17 +162,17 @@ function groupResults(results: PolicyResult[]): PolicyResult[][] {
   return groups;
 }
 
-function Checks({ done, allPages, segments, onOpen }: { done: DoneCheck } & Pick<Props, 'allPages' | 'segments' | 'onOpen'>) {
+function Checks({ done, allPages, pageText, onOpen }: { done: DoneCheck } & Pick<Props, 'allPages' | 'pageText' | 'onOpen'>) {
   return (
     <ul className="space-y-1">
       {groupResults(done.results).map((group) => (
-        <Line key={group.map((r) => r.policy.id).join('-')} group={group} done={done} allPages={allPages} segments={segments} onOpen={onOpen} />
+        <Line key={group.map((r) => r.policy.id).join('-')} group={group} done={done} allPages={allPages} pageText={pageText} onOpen={onOpen} />
       ))}
     </ul>
   );
 }
 
-function Line({ group, done, allPages, segments, onOpen }: { group: PolicyResult[]; done: DoneCheck } & Pick<Props, 'allPages' | 'segments' | 'onOpen'>) {
+function Line({ group, done, allPages, pageText, onOpen }: { group: PolicyResult[]; done: DoneCheck } & Pick<Props, 'allPages' | 'pageText' | 'onOpen'>) {
   const first = group[0];
   const bad = first.status === 'fail';
   const [open, setOpen] = useState(bad);
@@ -189,7 +189,7 @@ function Line({ group, done, allPages, segments, onOpen }: { group: PolicyResult
           {first.found.length > 0 && (
             <div className="mt-0.5 flex flex-wrap gap-1">
               {first.found.map((f, i) => {
-                const page = whereIs(f.text, allPages, segments, ['bol', 'other', 'rc', 'invoice'], hint);
+                const page = whereIs(f.text, allPages, pageText, ['bol', 'other', 'rc', 'invoice'], hint);
                 return (
                   <Chip
                     key={i}

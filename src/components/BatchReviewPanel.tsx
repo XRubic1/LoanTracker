@@ -1720,12 +1720,13 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             waiting={!(loaded && loaded.scanning === 0)}
             canRun={!!loaded && loaded.scanning === 0 && checked?.state !== 'busy'}
             allPages={pages}
-            segments={loaded?.segments ?? new Map()}
+            pageText={new Map([...(loaded?.base.read ?? []).map((p) => [pageKey(p), p.lines.join(' ')] as const), ...[...(loaded?.segments ?? [])].map(([k, v]) => [k, v.map((x) => x.text).join(' ')] as const)])}
             system={{ load: loaded?.base.portalLoad ?? '', billed: invoice.amount != null ? money(invoice.amount) : '' }}
             onRun={() => void runCheck()}
             onClose={() => setAiOpen(false)}
             onOpen={(page, kinds, text) => {
               const full = pages.find((p) => p.key === page.key);
+              if (kinds) setShown((v) => new Set([...v, ...kinds]));
               if (full) jumpTo(full, kinds, text);
             }}
             onKind={focusMark}
