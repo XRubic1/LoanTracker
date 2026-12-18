@@ -414,7 +414,7 @@ const FILTERS: [Filter, string][] = [['rc', 'Rate con'], ['rest', 'BOL & unsure'
 const inFilter = (kind: PageKind, f: Filter) => (f === 'all' ? true : f === 'rest' ? kind === 'bol' || kind === 'other' : kind === f);
 
 /** One side of the split: what it shows, zoom and turn, and the pages. */
-function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number; kinds?: MarkKind[]; text?: string } }) {
+function Pane({ pages, docs, terms, shown, start, segments, onMove, jump, order }: { /** Set when both sides show every document but the invoice: from the first page down, or from the last page down. */ order?: 'down' | 'up'; pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number; kinds?: MarkKind[]; text?: string } }) {
   const [filter, setFilter] = useState<Filter>(start);
   const [target, setTarget] = useState<{ key: string; n: number; kinds?: MarkKind[]; text?: string } | null>(null);
   const [zoom, setZoom] = useState(100);
@@ -455,7 +455,8 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
     return () => node.removeEventListener('wheel', onWheel);
   }, []);
   const count = (f: Filter) => pages.filter((p) => inFilter(p.kind, f)).length;
-  const list = pages.filter((p) => inFilter(p.kind, filter));
+  const everything = pages.filter((p) => p.kind !== 'invoice');
+  const list = order ? (order === 'up' ? [...everything].reverse() : everything) : pages.filter((p) => inFilter(p.kind, filter));
   // A chip in the page strip was clicked: show the page (switching to All if this view hides it) and scroll to it.
   useEffect(() => {
     if (!jump) return;
@@ -494,7 +495,9 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border bg-surface px-2 py-1" title="Hold Alt and scroll to jump page by page">
         <div className="flex rounded-md border border-border p-0.5">
-          {FILTERS.map(([f, name]) => (
+          {order ? (
+            <span className="px-1.5 py-0.5 text-[11px] font-semibold text-ink">{order === 'down' ? 'All pages · first page on top' : 'All pages · last page on top'} <span className="tabular-nums text-muted">{everything.length}</span></span>
+          ) : FILTERS.map(([f, name]) => (
             <button key={f} type="button" onClick={() => setFilter(f)} className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] ${filter === f ? 'bg-accent font-semibold text-white' : 'text-muted hover:text-ink'}`}>
               {name} <span className="tabular-nums opacity-70">{count(f)}</span>
             </button>
@@ -527,7 +530,7 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
 }
 
 /** One chip per page of the packet (RC 1, BOL 1, ? 3, Scan 4): click to jump to that page, so nothing has to be scrolled to or filtered away. */
-function PageStrip({ pages, onJump, onMove, onSwap, marksOpen, onMarks, notice, onPopOut }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; onMove: (key: string, to: PageKind) => void; onSwap: () => void; marksOpen: boolean; onMarks: () => void; notice: string; onPopOut?: () => void }) {
+function PageStrip({ pages, onJump, onMove, onSwap, bothWays, onBothWays, marksOpen, onMarks, notice, onPopOut }: { pages: ReviewPage[]; onJump: (page: ReviewPage) => void; onMove: (key: string, to: PageKind) => void; onSwap: () => void; bothWays: boolean; onBothWays: () => void; marksOpen: boolean; onMarks: () => void; notice: string; onPopOut?: () => void }) {
   const seen: Record<string, number> = {};
   const chips = pages.map((p) => {
     const name = p.kind === 'invoice' ? 'Inv' : p.kind === 'rc' ? 'RC' : p.kind === 'bol' ? 'BOL' : p.scan ? 'Scan' : '?';
@@ -555,6 +558,7 @@ function PageStrip({ pages, onJump, onMove, onSwap, marksOpen, onMarks, notice, 
         </span>
       ))}
       <button type="button" onClick={onSwap} className="ml-1 rounded border border-border px-1.5 py-px text-[11px] text-muted hover:text-ink" title="Swap the left and right sides">⇄ Swap</button>
+      <button type="button" aria-pressed={bothWays} onClick={onBothWays} className={`rounded border px-1.5 py-px text-[11px] ${bothWays ? 'border-accent bg-accent/10 font-semibold text-accent' : 'border-border text-muted hover:text-ink'}`} title="Show every page except the invoice on both sides: the left from the first page down, the right from the last page up, so scrolling down on the right reaches the first page of the left">⇅ Both ways</button>
       <span className="text-[10px] text-muted">Point at a page and press R (rate con) or D (BOL)</span>
       {noBol && <span className="ml-1 text-[11px] text-muted">No BOL recognised: check ? and Scan</span>}
       {notice && <span className="ml-1 text-[11px] text-ink">{notice}</span>}
@@ -1340,6 +1344,13 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   const movesNow = useRef(moves);
   movesNow.current = moves;
   const [swapped, setSwapped] = useState(false);
+  /** Both sides show every page but the invoice, one in reading order and the other in reverse. */
+  const [bothWays, setBothWays] = useState(() => localStorage.getItem('opsdesk.bothWays') === '1');
+  const toggleBothWays = () =>
+    setBothWays((v) => {
+      localStorage.setItem('opsdesk.bothWays', v ? '0' : '1');
+      return !v;
+    });
   /** What the AI check stamped pages as, for as long as the window is open. */
   const [stamps, setStamps] = useState<Map<string, PageKind>>(new Map());
   const pages = useMemo(() => (loaded ? loaded.pages.map((p) => ({ ...p, kind: moves.get(`${invoice.invoice_key}|${p.key}`) ?? stamps.get(`${invoice.invoice_key}|${p.key}`) ?? p.kind })) : []), [loaded, moves, stamps, invoice.invoice_key]);
@@ -1389,7 +1400,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[]; text?: string } | null>(null);
   const [notice, setNotice] = useState('');
   const cycle = useRef<Record<string, number>>({});
-  const jumpTo = (page: ReviewPage, kinds?: MarkKind[], text?: string) => setJump((j) => ({ side: page.kind === 'rc' || page.kind === 'invoice' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds, text }));
+  const jumpTo = (page: ReviewPage, kinds?: MarkKind[], text?: string) => setJump((j) => ({ side: bothWays || page.kind === 'rc' || page.kind === 'invoice' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds, text }));
   // Number keys go to the next page that has that kind of highlighted word (1 load number, 2 rate, 3 carrier, 4 domain, 5 stops).
   const focusMark = (kind: MarkKind) => {
     // The rate is marked as the rate con amount or, when it equals what was billed, as the billed amount: either counts.
@@ -1406,7 +1417,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
     const page = hits[next];
     setShown((s) => new Set([...s, ...kinds]));
     setNotice(hits.length > 1 ? `${MARKS[kind].label}: ${next + 1} of ${hits.length} pages` : '');
-    setJump((j) => ({ side: page.kind === 'rc' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds }));
+    setJump((j) => ({ side: bothWays || page.kind === 'rc' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds }));
   };
   const focusRef = useRef(focusMark);
   focusRef.current = focusMark;
@@ -1733,10 +1744,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
               {(() => {
                 const paperwork = (
                   <>
-                    <PageStrip pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice="" onMove={movePage} onSwap={() => setSwapped((v) => !v)} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
+                    <PageStrip bothWays={bothWays} onBothWays={toggleBothWays} pages={pages} onJump={jumpTo} marksOpen={marksOpen} onMarks={() => setMarksOpen((o) => !o)} notice="" onMove={movePage} onSwap={() => setSwapped((v) => !v)} onPopOut={pop.container ? undefined : () => setPopBlocked(!pop.open(`Paperwork · ${account.label} · #${invoice.invoice_no}`))} />
                     <div className="flex min-h-0 flex-1 divide-x divide-border">
-                <Pane key={`l${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
-                <Pane key={`r${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
+                <Pane order={bothWays ? (swapped ? 'up' : 'down') : undefined} key={`l${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}${bothWays}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? right : left} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'l' ? jump : undefined} />
+                <Pane order={bothWays ? (swapped ? 'down' : 'up') : undefined} key={`r${invoice.invoice_key}${swapped}${unsorted}${sorted.has(invoice.invoice_key)}${bothWays}`} pages={pages} docs={loaded.docs} terms={terms} shown={shown} start={swapped ? left : right} segments={loaded.segments} onMove={movePage} jump={jump?.side === 'r' ? jump : undefined} />
                     </div>
                   </>
                 );
