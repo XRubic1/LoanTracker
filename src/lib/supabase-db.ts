@@ -1458,18 +1458,11 @@ export async function updateClientInsuranceCancellation(
 ): Promise<ClientInsurance> {
   const supabase = getSupabase();
   if (!supabase) throw new Error('Supabase not configured');
-  const { data, error } = await supabase
-    .from('client_insurance')
-    .update({
-      status: 'cancellation',
-      expiration_date: expirationDate,
-      last_cancellation_date: expirationDate,
-    })
-    .eq('id', id)
-    .select('*')
-    .single();
+  const { data, error } = await supabase.rpc('post_client_cancellation', {
+    p_id: id,
+    p_date: expirationDate,
+  });
   if (error) throw error;
-  await insertCancellationAuditRow(id, expirationDate);
   return clientInsuranceFromRow(data as ClientInsuranceRow)!;
 }
 
