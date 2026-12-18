@@ -4,6 +4,7 @@ import { listWebLogins, loadWebLookups, requestWebLookup } from '@/lib/brokerWeb
 import { invoiceKeyOf } from '@/lib/invoiceKey';
 
 interface Inv {
+  invoice_key: number;
   customer: string;
   invoice_no: string;
   amount: number;
@@ -18,7 +19,9 @@ const AT_ONCE = 4;
  * Brokers of the batch that have a website login get their loads looked up on the website as soon as the batch is open,
  * with no clicks. Results come back by polling while any is waiting. Nothing here ever blocks the review: failures stay quiet.
  */
-export function useBatchWebLookups(invoices: Inv[]) {
+export function useBatchWebLookups(rows: Inv[], /** Load numbers the system gave (by invoice key), for invoices whose own list entry has none. */ found: Record<number, string> = {}) {
+  const foundKey = JSON.stringify(found);
+  const invoices = useMemo(() => rows.map((i) => ({ ...i, po: i.po?.trim() || (JSON.parse(foundKey) as Record<number, string>)[i.invoice_key] || '' })), [rows, foundKey]);
   const [logins, setLogins] = useState<WebLogin[]>([]);
   const [lookups, setLookups] = useState<Map<string, WebLookup>>(new Map());
   const asked = useRef(new Set<string>());
@@ -77,13 +80,16 @@ export function useBatchWebLookups(invoices: Inv[]) {
     return () => window.clearInterval(t);
   }, [waiting, refresh]);
 
+  const loadOf = (inv: Inv) => inv.po?.trim() || found[inv.invoice_key] || '';
   const again = useCallback(
     async (inv: Inv) => {
-      await requestWebLookup({ brokerKey: invoiceKeyOf(inv.customer), brokerName: inv.customer, loadNumber: inv.po!.trim(), invoiceNo: inv.invoice_no, billed: inv.amount, again: true });
+      const load = inv.po?.trim() || (JSON.parse(foundKey) as Record<number, string>)[inv.invoice_key];
+      if (!load) return;
+      await requestWebLookup({ brokerKey: invoiceKeyOf(inv.customer), brokerName: inv.customer, loadNumber: load, invoiceNo: inv.invoice_no, billed: inv.amount, again: true });
       await refresh();
     },
-    [refresh]
+    [refresh, foundKey]
   );
 
-  return { hasLogin: (customer: string) => logins.some((l) => l.brokerKey === invoiceKeyOf(customer)), lookupFor: (inv: Inv) => (inv.po?.trim() ? lookups.get(`${invoiceKeyOf(inv.customer)}|${inv.po.trim()}`) : undefined), again };
+  return { hasLogin: (customer: string) => logins.some((l) => l.brokerKey === invoiceKeyOf(customer)), loadOf, lookupFor: (inv: Inv) => (loadOf(inv) ? lookups.get(`${invoiceKeyOf(inv.customer)}|${loadOf(inv)}`) : undefined), again };
 }

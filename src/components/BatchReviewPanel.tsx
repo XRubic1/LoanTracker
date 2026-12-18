@@ -807,7 +807,6 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   // What is saved about this batch's brokers, read again from FactorSoft when it is a day old.
   const { system, records, creditUnread } = useBatchBrokers(batch.invoices.map((i) => i.customer));
   const standing = useBatchStanding(account.id, account.client_id, batch.invoices);
-  const web = useBatchWebLookups(batch.invoices);
   /** Brokers whose rate verification is done on a web page, marked in the list. */
   const webMarks = useWebServices();
   /** The tag for a broker that works on a website ("WEB" or "WEB-Triumph"), from what the team marked, else the FactorSoft notes. */
@@ -819,6 +818,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   // Invoices are prepared ahead: the current one and the next 5 are downloaded, read, scanned and checked in the background.
   type Slot = { state: 'loading' } | { state: 'ready'; loaded: Loaded } | { state: 'error'; message: string };
   const store = useRef(new Map<number, Slot>());
+  // Load numbers the system gave once an invoice was prepared (the list entry often has none).
+  const portalLoads: Record<number, string> = {};
+  for (const [key, slot] of store.current) if (slot.state === 'ready' && slot.loaded.base.portalLoad.trim()) portalLoads[key] = slot.loaded.base.portalLoad.trim();
+  const web = useBatchWebLookups(batch.invoices, portalLoads);
   const [, redraw] = useState(0);
   const closed = useRef(false);
   const wanted = useRef(new Set<number>());
@@ -1703,9 +1706,9 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             const tone = { ok: 'text-green', bad: 'bg-red/15 text-red', warn: 'bg-yellow/10 text-yellow', wait: 'text-muted' };
             return (
               <div className={`flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[11px] font-semibold ${verdict ? tone[verdict.tone] : 'text-muted'}`}>
-                <span className="min-w-0 flex-1 break-words">{verdict ? `${verdict.tone === 'ok' ? '✓' : verdict.tone === 'wait' ? '…' : '⚠'} ${verdict.text}` : invoice.po?.trim() ? 'Website lookup: not asked yet' : 'Website lookup: this invoice has no load number'}</span>
+                <span className="min-w-0 flex-1 break-words">{verdict ? `${verdict.tone === 'ok' ? '✓' : verdict.tone === 'wait' ? '…' : '⚠'} ${verdict.text}` : web.loadOf(invoice) ? 'Website lookup: not asked yet' : loaded ? 'Website lookup: this invoice has no load number' : 'Website lookup: reading the documents…'}</span>
                 {found?.screenshot && <a href={found.screenshot} target="_blank" rel="noreferrer" className="shrink-0 font-normal text-accent hover:underline">Screenshot</a>}
-                {invoice.po?.trim() && found?.status !== 'queued' && found?.status !== 'running' && <button type="button" className="shrink-0 font-normal text-accent hover:underline" onClick={() => void web.again(invoice).catch(() => {})}>{found ? 'Look up again' : 'Look up'}</button>}
+                {web.loadOf(invoice) && found?.status !== 'queued' && found?.status !== 'running' && <button type="button" className="shrink-0 font-normal text-accent hover:underline" onClick={() => void web.again(invoice).catch(() => {})}>{found ? 'Look up again' : 'Look up'}</button>}
               </div>
             );
           })()}
