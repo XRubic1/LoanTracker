@@ -13,6 +13,9 @@ import { brokerKey } from '@/lib/brokerSplit';
 import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
+import { LIMITS_CHANGED } from '@/components/BrokerPortfolio';
+import { loadAllLimits } from '@/lib/brokerPortfolioDb';
+import { usage } from '@/lib/brokerPortfolio';
 import { RiskRulesButton } from '@/components/RiskRulesButton';
 import { RecalcAll } from '@/components/RecalcAll';
 import { brokersOf, loadAssignments, type Assignment } from '@/lib/collections';
@@ -233,6 +236,14 @@ export function BrokersPage() {
     void loadHub(user);
   }, [user]);
   const { sources, failed, fresh, balances, balancesReady, loading, complete, savedAt, scope: riskScope } = hub;
+  /** The team's own limit per broker, so the table shows at a glance which brokers have one. A failed read just shows none. */
+  const [ownLimits, setOwnLimits] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    const read = () => loadAllLimits().then((l) => setOwnLimits(new Map(l.ownLimits.map((o) => [o.brokerKey, o.limit]))), () => undefined);
+    void read();
+    window.addEventListener(LIMITS_CHANGED, read);
+    return () => window.removeEventListener(LIMITS_CHANGED, read);
+  }, []);
   const [fill, setFill] = useState<{ total: number; done: number; saved: number; missing: number; ambiguous: number; failed: number; running: boolean; error: string | null } | null>(null);
   const stopFill = useRef(false);
   /** Keys of the brokers FactorSoft was asked about this visit, so one it does not have is not asked again at once. */
@@ -451,7 +462,8 @@ export function BrokersPage() {
                 {head('risk', 'Risk', 'px-2 text-left')}
                 {head('credit', 'Credit', 'px-2 text-left')}
                 {head('paydex', 'Paydex', 'px-2 text-right')}
-                {head('limit', 'Limit', 'px-2 text-right')}
+                {head('limit', 'Cadence', 'px-2 text-right')}
+                <th className="px-2 text-right font-normal" title="Your own credit limit and how much of it is open">Your limit</th>
                 {head('balance', 'Open balance', 'px-2 text-right')}
                 {head('emails', 'Emails', 'px-3 text-right')}
               </tr>
@@ -495,12 +507,26 @@ export function BrokersPage() {
                   <td className="px-2 py-1 text-muted">{r.factorsoft?.credit ? `${r.factorsoft.credit.rating || '–'} · ${r.factorsoft.credit.score ?? '–'}` : '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.credit?.paydex ?? '–'}</td>
                   <td className="px-2 py-1 text-right tabular-nums text-muted">{r.factorsoft?.creditLimit ? dollars(r.factorsoft.creditLimit) : '–'}</td>
+                  <td className="px-2 py-1 text-right tabular-nums">
+                    {(() => {
+                      const k = r.risk?.brokerKey ?? invoiceKeyOf(r.name);
+                      const limit = ownLimits.get(k);
+                      if (limit == null) return <span className="text-muted2">–</span>;
+                      const u = balancesReady ? usage(balances.get(k)?.balance ?? 0, limit) : null;
+                      return (
+                        <span className="text-ink" title={u ? `${u.pct}% of your limit is open` : undefined}>
+                          {dollars(limit)}
+                          {u && <span className={`ml-1 text-[11px] ${u.over ? 'font-semibold text-red' : u.pct >= 80 ? 'text-yellow' : 'text-muted'}`}>{u.pct}%</span>}
+                        </span>
+                      );
+                    })()}
+                  </td>
                   <td className="px-2 py-1 text-right tabular-nums text-ink" title={balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name)) ? `${balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name))!.invoices} open invoices, all clients` : undefined}>{balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name)) ? formatMoney(balances.get(r.risk?.brokerKey ?? invoiceKeyOf(r.name))!.balance) : balancesReady ? '–' : <span className="animate-pulse text-muted">…</span>}</td>
                   <td className="px-3 py-1 text-right tabular-nums text-muted">{r.contacts || r.factorsoft ? new Set(brokerAddresses([...(r.contacts?.emails ?? []), ...(r.factorsoft?.emails ?? [])])).size : '–'}</td>
                 </tr>
                 {dropped.has(r.key) && (
                   <tr className="bg-surface/60">
-                    <td colSpan={7} className="px-3 pb-3 pt-1">
+                    <td colSpan={8} className="px-3 pb-3 pt-1">
                       <div className="mb-2 flex items-center justify-between gap-3">
                         <RecalcButton
                           record={r}
@@ -519,7 +545,7 @@ export function BrokersPage() {
               ))}
               {!busy && matched.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-muted">
+                  <td colSpan={8} className="px-3 py-6 text-center text-muted">
                     No broker matches.
                   </td>
                 </tr>

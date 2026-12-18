@@ -65,6 +65,8 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
   const [why, setWhy] = useState<BrokerWhy | null>(null);
   const [whyError, setWhyError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  /** The window where limits and contacts are changed. */
+  const [editOpen, setEditOpen] = useState(false);
 
   /** `save` keeps the score and puts it in the table. */
   const calculate = (save: boolean) => {
@@ -120,9 +122,18 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
           <div className="text-base font-semibold text-ink">{r.name}</div>
           <div className="text-[11px] text-muted">{ago(f?.fetchedAt ?? f?.creditFetchedAt)}</div>
         </div>
-        <button type="button" onClick={onClose} className="text-[12px] text-muted hover:text-ink" aria-label="Close broker">
-          Close
-        </button>
+        <div className="flex flex-shrink-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setEditOpen(true)}
+            className="rounded-lg border border-border px-3 py-1 text-[12px] font-semibold text-ink hover:bg-border/40"
+          >
+            Edit
+          </button>
+          <button type="button" onClick={onClose} className="text-[12px] text-muted hover:text-ink" aria-label="Close broker">
+            Close
+          </button>
+        </div>
       </div>
 
       <div className="mb-3 rounded-lg bg-surface px-3 py-2">
@@ -154,7 +165,119 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
         </details>
       )}
 
-      <BrokerPortfolio brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : null} />
+      <BrokerPortfolio
+        overview={
+          <div>
+            <div className="mb-3 rounded-lg bg-surface px-3 py-2">
+              <div className="text-[11px] text-muted">Open balance, all clients</div>
+              <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : agingError ? '–' : '…'}</div>
+              <div className="text-[11px] text-muted">{aging ? `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}` : agingError ? 'Could not read it' : 'Reading…'}</div>
+            </div>
+            {f && (
+              <dl className="mb-3 grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-1 text-[12px]">
+                <Field label="MC">{f.mc.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
+                <Field label="DOT">{f.dot.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
+                <Field label="Address">{address.length ? address.map((line) => <div key={line}>{line}</div>) : '–'}</Field>
+                <Field label="Cadence limit">{f.creditLimit ? dollars(f.creditLimit) : '–'}</Field>
+                <Field label="Read">{ago(f.fetchedAt ?? f.creditFetchedAt)}</Field>
+              </dl>
+            )}
+            {f?.warning && <p className="mb-3 rounded-lg bg-yellow/10 px-2 py-1 text-[12px] text-yellow">{f.warning}</p>}
+            {f?.notes && (
+              <details className="mb-3 rounded-lg border border-border px-2 py-1 text-[12px]">
+                <summary className="cursor-pointer text-muted">Broker notes</summary>
+                <pre className="mt-1 whitespace-pre-wrap font-sans text-[11px] text-ink">{f.notes}</pre>
+              </details>
+            )}
+            <Section title="Credit">
+              {f?.credit ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Tile label="Rating" value={f.credit.rating || '–'} />
+                    <Tile label="Score" value={f.credit.score ?? '–'} />
+                    <Tile label="Paydex" value={f.credit.paydex ?? '–'} />
+                  </div>
+                  {f.credit.noBuy && <p className="mt-2 rounded-lg bg-red/15 px-2 py-1 text-[12px] font-semibold text-red">{f.credit.noBuy}</p>}
+                  {f.credit.note && <p className="mt-2 text-[12px] text-yellow">{f.credit.note}</p>}
+                </>
+              ) : (
+                <span className="text-[12px] text-muted">No credit record yet.</span>
+              )}
+            </Section>
+            <Section title="Days to pay">
+              <div className="grid grid-cols-3 gap-2">
+                <Tile label="Overall" value={days[0] ?? '–'} />
+                <Tile label="Last 90 days" value={days[1] ?? '–'} />
+                <Tile label="Last 60 days" value={days[2] ?? '–'} />
+              </div>
+            </Section>
+            <Section title="Risk">
+              <div className="space-y-2 text-[12px]">
+                {score !== null ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-2xl font-bold tabular-nums text-ink">{score}</span>
+                    <span className="font-semibold text-ink">{level ?? 'Not enough data'}</span>
+                    {r.risk && <span className="rounded bg-border px-1.5 py-px text-[11px] text-muted">{STATUS_LABEL[r.risk.status as keyof typeof STATUS_LABEL] ?? r.risk.status}</span>}
+                  </div>
+                ) : (
+                  <p className="text-muted">No score yet.</p>
+                )}
+                {reasons.map((p) => (
+                  <div key={p.key}>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-ink">{p.label}</span>
+                      <span className="font-semibold tabular-nums text-ink">{p.score}</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-border">
+                      <div className={`h-full ${scoreTone(p.score as number)}`} style={{ width: `${p.score}%` }} />
+                    </div>
+                    <div className="text-[11px] text-muted">{p.detail}</div>
+                  </div>
+                ))}
+              </div>
+            </Section>
+            <Section title="Open balance by client">
+              {!aging ? (
+                <span className="text-[12px] text-muted">{agingError ? 'Could not read it.' : 'Reading…'}</span>
+              ) : aging.clients.length === 0 ? (
+                <span className="text-[12px] text-muted">No open invoices.</span>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-border">
+                  <table className="w-full min-w-[420px] text-[12px] tabular-nums">
+                    <thead>
+                      <tr className="bg-surface text-[10px] uppercase tracking-widest text-label">
+                        <th className="px-3 py-1.5 text-left font-medium">Client</th>
+                        {aging.brackets.map((b) => <th key={b} className="px-2 py-1.5 text-right font-medium">{b}</th>)}
+                        <th className="px-3 py-1.5 text-right font-medium">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {aging.clients.map((c) => (
+                        <tr key={c.client} className="border-t border-border/60">
+                          <td className="max-w-[160px] truncate px-3 py-1 text-ink" title={c.client}>{c.client}</td>
+                          {c.brackets.map((n, i) => <td key={i} className={`px-2 py-1 text-right ${n > 0 ? 'text-ink' : 'text-muted2'}`}>{n > 0 ? formatMoney(n) : '$0'}</td>)}
+                          <td className="px-3 py-1 text-right font-medium text-ink">{formatMoney(c.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Section>
+            <Section title="Contacts on file">
+              {emails.length + phones.length === 0 ? (
+                <span className="text-[12px] text-muted">No email or phone on file.</span>
+              ) : (
+                <div className="space-y-0.5 text-[12px]">
+                  {phones.map((ph) => <div key={ph} className="text-ink">{ph}</div>)}
+                  {emails.map((em) => <div key={em} className="break-all text-ink">{em}</div>)}
+                </div>
+              )}
+            </Section>
+          </div>
+        }
+        onFile={{ emails, phones }}
+        editOpen={editOpen} onEditClose={() => setEditOpen(false)} brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : null} />
 
       <Section title="Contacts on file">
         {emails.length + phones.length === 0 ? (

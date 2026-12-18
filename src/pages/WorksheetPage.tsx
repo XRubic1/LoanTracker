@@ -3,6 +3,9 @@ import { useMemo, useState } from 'react';
 import { Section } from '@/components/Section';
 
 import { WorksheetClientAlerts } from '@/components/WorksheetClientAlerts';
+import { WorksheetClientClaims } from '@/components/WorksheetClientClaims';
+import { useOpenClaims } from '@/hooks/useOpenClaims';
+import { openClaimsFor } from '@/lib/brokerClaims';
 
 import { WorksheetEntryForm } from '@/components/WorksheetEntryForm';
 
@@ -255,6 +258,7 @@ function WorksheetTable({
   deletingId: number | null;
 
 }) {
+  const openClaims = useOpenClaims();
 
   if (entries.length === 0) {
 
@@ -307,9 +311,11 @@ function WorksheetTable({
             const displayName = getWorksheetEntryDisplayName(e, clientsById);
             const insurance = client ? findInsuranceForClient(client, clientInsurance) : null;
             const alerts = client ? getWorksheetClientAlerts(client, insurance) : null;
+            const hasClaim = client ? openClaimsFor(openClaims, client.id).length > 0 : false;
             const overdue = client && isNewClientNeedsReview(client);
             const highlight =
               unknown ||
+              hasClaim ||
               !e.verified ||
               overdue ||
               (alerts && hasWorksheetClientAlerts(alerts)) ||
@@ -373,12 +379,10 @@ function WorksheetTable({
 
                     />
 
-                  ) : (
-
-                    <span className="text-muted2 text-[12px]">—</span>
-
-                  )}
-
+                  ) : !hasClaim ? (
+<span className="text-muted2 text-[12px]">—</span>
+) : null}
+{client && <div className={alerts && hasWorksheetClientAlerts(alerts) ? 'mt-1.5' : undefined}><WorksheetClientClaims clientId={client.id} variant="compact" /></div>}
                 </td>
 
                 <td className="text-[12px] max-w-[120px] text-muted2">{e.note || '—'}</td>

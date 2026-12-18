@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ccContacts, isOver, limitWarnings, mainContact, normalizeContacts, parseLimit, type BrokerContact } from '@/lib/brokerPortfolio';
+import { ccContacts, isOver, limitWarnings, mainContact, normalizeContacts, parseLimit, usage, validateEdit, type BrokerContact } from '@/lib/brokerPortfolio';
 
 const c = (id: number, patch: Partial<BrokerContact> = {}): BrokerContact => ({ id, name: `N${id}`, email: '', phone: '', title: '', isMain: false, isCc: false, ...patch });
 
@@ -47,5 +47,26 @@ describe('limits', () => {
     expect(limitWarnings({ ...base, ownBalance: null })).toEqual([]);
     expect(limitWarnings({ ...base, ownBalance: 2000 })).toEqual([]);
     expect(limitWarnings({ ...base, ownBalance: 2500 })[0]).toMatchObject({ kind: 'own', text: 'Acme went over your credit limit: $2,500 open, limit $2,000' });
+  });
+});
+
+describe('validateEdit', () => {
+  const ok = { ownText: '', clientTexts: [], contacts: [{ name: 'Ann', email: 'ann@acme.com' }] };
+  it('accepts a good edit', () => expect(validateEdit(ok)).toBeNull());
+  it('names what is wrong', () => {
+    expect(validateEdit({ ...ok, ownText: 'lots' })).toMatch(/credit limit/);
+    expect(validateEdit({ ...ok, clientTexts: [{ client: 'Fast', text: '' }] })).toMatch(/Fast/);
+    expect(validateEdit({ ...ok, contacts: [{ name: '', email: ' ' }] })).toMatch(/Contact 1/);
+    expect(validateEdit({ ...ok, contacts: [{ name: 'Bo', email: 'bo@' }] })).toMatch(/not an email/);
+  });
+});
+
+describe('usage', () => {
+  it('measures how much of a limit is used', () => {
+    expect(usage(250, 1000)).toEqual({ pct: 25, bar: 25, over: false });
+    expect(usage(1500, 1000)).toEqual({ pct: 150, bar: 100, over: true });
+    expect(usage(0, 1000)?.bar).toBe(0);
+    expect(usage(500, null)).toBeNull();
+    expect(usage(500, 0)).toBeNull();
   });
 });

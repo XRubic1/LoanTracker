@@ -2,6 +2,7 @@ import { formatClientExpense } from '@/lib/clientUtils';
 import { useState, useEffect, useMemo } from 'react';
 import { WorksheetClientAlerts } from '@/components/WorksheetClientAlerts';
 import { WorksheetUnknownClientNotice } from '@/components/WorksheetUnknownClientNotice';
+import { WorksheetClientClaims } from '@/components/WorksheetClientClaims';
 import { useWorksheetClientSuggestions } from '@/hooks/useWorksheetClientSuggestions';
 import {
   findInsuranceForClient,
@@ -317,6 +318,7 @@ export function WorksheetEntryForm({
           </div>
         </div>
         {showUnknownNotice && <WorksheetUnknownClientNotice />}
+        <WorksheetClientClaims clientId={selectedClient?.id} />
         {alertClient && (
           <WorksheetClientAlerts
             client={alertClient}
@@ -388,6 +390,7 @@ export function WorksheetEntryForm({
         )}
       </div>
       {showUnknownNotice && <WorksheetUnknownClientNotice />}
+      <WorksheetClientClaims clientId={selectedClient?.id} />
       {alertClient && (
         <WorksheetClientAlerts
           client={alertClient}

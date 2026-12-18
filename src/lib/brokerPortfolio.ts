@@ -83,3 +83,29 @@ export function limitWarnings(input: {
   }
   return out;
 }
+
+export interface EditContact {
+  name: string;
+  email: string;
+}
+
+/** What is wrong with a portfolio edit, in plain words, or null when it can be saved. */
+export function validateEdit(input: { ownText: string; clientTexts: { client: string; text: string }[]; contacts: EditContact[] }): string | null {
+  if (parseLimit(input.ownText) === undefined) return 'Your credit limit must be a plain amount, for example 25000.';
+  for (const c of input.clientTexts) {
+    const v = parseLimit(c.text);
+    if (v == null) return `Type a limit for ${c.client}, as a plain amount, or remove the row.`;
+  }
+  const bad = input.contacts.findIndex((c) => !c.name.trim() && !c.email.trim());
+  if (bad >= 0) return `Contact ${bad + 1} needs a name or an email, or remove it.`;
+  const mail = input.contacts.find((c) => c.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email.trim()));
+  if (mail) return `"${mail.email.trim()}" is not an email address.`;
+  return null;
+}
+
+/** How much of a limit is used: the percent (capped at 100 for the bar, `over` for more), or null when there is no limit to measure against. */
+export function usage(balance: number, limit: number | null | undefined): { pct: number; bar: number; over: boolean } | null {
+  if (limit == null || !(limit > 0)) return null;
+  const pct = Math.round((balance / limit) * 100);
+  return { pct, bar: Math.min(100, Math.max(0, pct)), over: isOver(balance, limit) };
+}
