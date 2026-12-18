@@ -110,6 +110,12 @@ export default function App() {
   const [clientDetailId, setClientDetailId] = useState<number | null>(null);
   /** The client whose full profile is open (its name, as written where it was clicked). */
   const [profileName, setProfileName] = useState<string | null>(null);
+  /** The Client Portfolio opens the profile as a movable window; the other tabs slide it in from the right. */
+  const [profileWindowed, setProfileWindowed] = useState(false);
+  const closeProfile = () => {
+    setProfileName(null);
+    setProfileWindowed(false);
+  };
   const [editClientId, setEditClientId] = useState<number | null>(null);
   const [worksheetEntryId, setWorksheetEntryId] = useState<number | null>(null);
   const [importClientsOpen, setImportClientsOpen] = useState(false);
@@ -817,7 +823,12 @@ export default function App() {
         )}
         {page === 'upload' && <UploadPage />}
         {page === 'download' && <DownloadPage />}
-        {page === 'analysis' && <ClientAnalysisPage />}
+        {page === 'analysis' && <ClientAnalysisPage
+            onOpenClient={(name) => {
+              setProfileWindowed(true);
+              setProfileName(name);
+            }}
+          />}
         {page === 'concentration' && <BrokerConcentrationPage />}
         {page === 'brokerGrowth' && <BrokerGrowthPage />}
         {page === 'clientReserves' && <ClientReservesPage />}
@@ -1024,9 +1035,10 @@ export default function App() {
           reserves={reserves}
           aaaDues={aaaDues}
           clientInsurance={clientInsurance}
-          onClose={() => setProfileName(null)}
+          onClose={closeProfile}
+          windowed={profileWindowed}
           onEdit={(id) => {
-            setProfileName(null);
+            closeProfile();
             setEditClientId(id);
           }}
           onDetails={setClientDetailId}

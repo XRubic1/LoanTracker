@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BatchDays } from '@/components/BatchDays';
+import { ClientPortfolio } from '@/components/ClientPortfolio';
 import { ClientOverview, LastMonthCell, REVIEW_MESSAGE, Step, Trend } from '@/components/ClientOverview';
 import { Section } from '@/components/Section';
 import { assess, buildRows, MANUAL_FIELD_FOR, totals, weeklyBalances, WEEKS_SHOWN, type AnalysisRow, type Figure } from '@/lib/clientAnalysis';
@@ -504,8 +505,8 @@ function ClientMonths({ accounts, accountId, onPick }: { accounts: AnalysisAccou
   );
 }
 
-export function ClientAnalysisPage() {
-  const [view, setView] = useState<'all' | 'one' | 'days'>('all');
+export function ClientAnalysisPage({ onOpenClient }: { onOpenClient?: (name: string) => void } = {}) {
+  const [view, setView] = useState<'portfolio' | 'all' | 'one' | 'days'>('portfolio');
   const [accounts, setAccounts] = useState<AnalysisAccount[]>([]);
   const [accountId, setAccountId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -531,6 +532,7 @@ export function ClientAnalysisPage() {
       <div className="flex gap-1 border-b border-border" role="tablist">
         {(
           [
+            ['portfolio', 'Portfolio'],
             ['all', 'All clients'],
             ['one', 'One client'],
             ['days', 'Batch days & total A/R'],
@@ -551,7 +553,11 @@ export function ClientAnalysisPage() {
         ))}
       </div>
 
-      {view === 'all' ? (
+      {view === 'portfolio' ? (
+        <Section title="Portfolio" noPadding>
+          <ClientPortfolio onOpenClient={onOpenClient} />
+        </Section>
+      ) : view === 'all' ? (
         <Section title="All clients" noPadding>
           <ClientOverview
             onOpen={(id) => {

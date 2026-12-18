@@ -145,20 +145,24 @@ export interface ChartColors {
   muted: string;
   grid: string;
   line: string;
+  /** The credit-limit line; falls back to `muted`. */
+  limit?: string;
 }
-export const SCREEN_COLORS: ChartColors = { ink: 'currentColor', muted: '#8a8f98', grid: 'rgba(128,128,128,.25)', line: '#3b6ef0' };
-export const PRINT_COLORS: ChartColors = { ink: '#1a1a1a', muted: '#6b7280', grid: '#e5e7eb', line: '#1d4ed8' };
+export const SCREEN_COLORS: ChartColors = { ink: 'currentColor', muted: '#8a8f98', grid: 'rgba(128,128,128,.25)', line: '#3b6ef0', limit: '#d99a2b' };
+export const PRINT_COLORS: ChartColors = { ink: '#1a1a1a', muted: '#6b7280', grid: '#e5e7eb', line: '#1d4ed8', limit: '#b45309' };
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function frame(points: Point[], colors: ChartColors, zeroBased: boolean) {
-  const values = points.map((p) => p.value);
+function frame(points: Point[], colors: ChartColors, zeroBased: boolean, extra: number[] = []) {
+  const values = [...points.map((p) => p.value), ...extra];
   let min = zeroBased ? Math.min(0, ...values) : Math.min(...values);
   let max = Math.max(...values);
   if (!zeroBased) {
     const slack = (max - min || Math.abs(max) || 1) * 0.12;
     min -= slack;
     max += slack;
+    // A balance cannot go below zero, so the axis does not either.
+    if (values.every((v) => v >= 0)) min = Math.max(0, min);
   } else if (max === min) max = min + 1;
   const iw = W - PAD.left - PAD.right;
   const ih = H - PAD.top - PAD.bottom;
@@ -177,9 +181,10 @@ const wrap = (inner: string, title: string) =>
   `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(title)}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, system-ui, sans-serif">${inner}</svg>`;
 
 /** A line with dots; `dots` also writes each value above its dot (use for a handful of points). */
-export function lineChartSvg(points: Point[], colors: ChartColors, title: string, dots: boolean): string {
+export function lineChartSvg(points: Point[], colors: ChartColors, title: string, dots: boolean, limit?: number | null, crossed?: { label: string; days: number } | null): string {
   if (points.length < 2) return '';
-  const { iw, y, grid } = frame(points, colors, false);
+  const hasLimit = limit != null && limit > 0;
+  const { iw, y, grid } = frame(points, colors, false, hasLimit ? [limit] : []);
   const x = (i: number) => PAD.left + (i / (points.length - 1)) * iw;
   const path = points.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
   const area = `${x(0).toFixed(1)},${H - PAD.bottom} ${path} ${x(points.length - 1).toFixed(1)},${H - PAD.bottom}`;
@@ -200,20 +205,60 @@ export function lineChartSvg(points: Point[], colors: ChartColors, title: string
         )
         .join('')
     : (() => {
+        const lastAt = points.length - 1;
         const hi = points.reduce((a, b, i) => (b.value > points[a].value ? i : a), 0);
         const lo = points.reduce((a, b, i) => (b.value < points[a].value ? i : a), 0);
-        return [hi, lo]
-          .map(
-            (i) =>
+        // The newest value always gets a dot; the high is skipped when it is about the same, so the two labels do not collide.
+        const nearLast = (i: number) => i === lastAt || Math.abs(points[i].value - points[lastAt].value) <= Math.abs(points[lastAt].value) * 0.06 || lastAt - i <= 5;
+        const picks = [...new Set([lastAt, ...[hi, lo].filter((i) => !nearLast(i))])];
+        return picks
+          .map((i) => {
+            const above = i !== lo || i === lastAt;
+            const anchor = i === lastAt ? 'end' : 'middle';
+            const tx = i === lastAt ? x(i) + 4 : x(i);
+            return (
               `<circle cx="${x(i).toFixed(1)}" cy="${y(points[i].value).toFixed(1)}" r="3" fill="${colors.line}"/>` +
-              `<text x="${x(i).toFixed(1)}" y="${(y(points[i].value) + (i === hi ? -7 : 14)).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="600" fill="${colors.ink}">${compact(points[i].value)}</text>`
-          )
+              `<text x="${tx.toFixed(1)}" y="${(y(points[i].value) + (above ? -7 : 14)).toFixed(1)}" text-anchor="${anchor}" font-size="10" font-weight="600" fill="${colors.ink}">${compact(points[i].value)}</text>`
+            );
+          })
           .join('');
       })();
+  // The credit limit: a thin dashed line across the chart with its amount at the left end, just above the line.
+  const limitColor = colors.limit ?? colors.muted;
+  const crossAt = hasLimit && crossed ? points.findIndex((p) => p.label === crossed.label) : -1;
+  // Where A/R went over the limit: a thin line from the axis to the top of the chart, a dot where it meets the limit
+  // line, and the date with the days since, written above the plot so the A/R line never covers it.
+  let crossMark = '';
+  if (crossAt >= 0 && crossed) {
+    // The line runs from the last point under the limit to the first one over it; the crossing is where it meets the limit.
+    const before = points[crossAt - 1]?.value;
+    const after = points[crossAt].value;
+    const t = before != null && after > before && before <= (limit as number) ? Math.min(1, Math.max(0, ((limit as number) - before) / (after - before))) : 1;
+    const cx = crossAt > 0 ? x(crossAt - 1) + t * (x(crossAt) - x(crossAt - 1)) : x(crossAt);
+    const cy = y(limit as number);
+    const right = cx < W * 0.7;
+    const note = `Over limit ${esc(crossed.label)} · ${crossed.days} day${crossed.days === 1 ? '' : 's'}`;
+    crossMark =
+      `<line x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${PAD.top - 2}" y2="${H - PAD.bottom}" stroke="${limitColor}" stroke-width="1" stroke-dasharray="4 4" opacity=".75"/>` +
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="${limitColor}" opacity=".22"/>` +
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.5" fill="${limitColor}"/>` +
+      `<text x="${(cx + (right ? 5 : -5)).toFixed(1)}" y="${PAD.top - 5}" text-anchor="${right ? 'start' : 'end'}" font-size="10" font-weight="600" fill="${limitColor}">${note}</text>`;
+  }
+  const limitLine = hasLimit
+    ? `<line x1="${PAD.left}" x2="${W - PAD.right}" y1="${y(limit).toFixed(1)}" y2="${y(limit).toFixed(1)}" stroke="${limitColor}" stroke-width="1" stroke-dasharray="4 4" opacity=".75"/>` +
+      `<text x="${PAD.left + 4}" y="${(y(limit) - 4).toFixed(1)}" font-size="10" font-weight="600" fill="${limitColor}">Limit ${compact(limit)}</text>`
+    : '';
   return wrap(
-    `${grid}<polygon points="${area}" fill="${colors.line}" opacity=".08"/><polyline points="${path}" fill="none" stroke="${colors.line}" stroke-width="2" stroke-linejoin="round"/>${marks}${labels}`,
+    `${grid}${limitLine}${crossMark}<polygon points="${area}" fill="${colors.line}" opacity=".08"/><polyline points="${path}" fill="none" stroke="${colors.line}" stroke-width="${hasLimit ? 1.5 : 2}" stroke-linejoin="round" stroke-linecap="round"/>${marks}${labels}`,
     title
   );
+}
+
+/** The same scale `lineChartSvg` draws with, so something laid over the chart (a hover marker) lands on the line. */
+export function lineChartScale(points: Point[], limit?: number | null) {
+  const hasLimit = limit != null && limit > 0;
+  const { iw, y } = frame(points, SCREEN_COLORS, false, hasLimit ? [limit] : []);
+  return { width: W, height: H, left: PAD.left, inner: iw, x: (i: number) => PAD.left + (i / Math.max(1, points.length - 1)) * iw, y };
 }
 
 /** Bars from zero, each with its value on top. */
@@ -244,10 +289,10 @@ export interface TrendCharts {
 }
 
 /** The charts to show, skipping any without enough data. */
-export function trendCharts(model: TrendModel, colors: ChartColors): TrendCharts[] {
+export function trendCharts(model: TrendModel, colors: ChartColors, creditLimit?: number | null, crossed?: { label: string; days: number } | null): TrendCharts[] {
   return [
     { title: 'A/R balance by week', svg: lineChartSvg(model.weekly, colors, 'A/R balance by week', true) },
-    { title: `A/R balance, last ${model.daily.length} days`, svg: lineChartSvg(model.daily, colors, 'A/R balance by day', false) },
+    { title: `A/R balance, last ${model.daily.length} days`, svg: lineChartSvg(model.daily, colors, 'A/R balance by day', false, creditLimit, crossed) },
     { title: 'Sales by month', svg: barChartSvg(model.monthlySales, colors, 'Sales by month') },
     { title: 'Average A/R balance by month', svg: barChartSvg(model.monthlyBalance, colors, 'Average A/R balance by month') },
     { title: 'Batches by weekday (last 6 months)', svg: model.weekdayBatches?.some((p) => p.value > 0) ? barChartSvg(model.weekdayBatches, colors, 'Batches by weekday') : '' },

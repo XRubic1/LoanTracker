@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ClientDollars } from '@/components/BatchDays';
+import { ClientBrokerLimits } from '@/components/ClientBrokerLimits';
+import { HoverLineChart } from '@/components/HoverLineChart';
+import { Modal } from '@/components/Modal';
 import { Icon } from '@/components/modalParts';
 import { useMotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { clientPattern, dayDollars, WEEKDAYS, type BatchRow } from '@/lib/batchPattern';
@@ -8,6 +11,7 @@ import { brokerOpen, buildAging } from '@/lib/arAging';
 import { costOf } from '@/lib/rateConAi';
 import { copyPaperworkEmail, mailtoAddresses, paperworkRows, PAPERWORK_SUBJECT } from '@/lib/paperworkClientEmail';
 import { assess, concentration } from '@/lib/clientAnalysis';
+import { overLimit } from '@/lib/clientPortfolio';
 import {
   getAnalysisOwner,
   listAnalysisAccounts,
@@ -26,12 +30,12 @@ import { buildTrendModel, compact, PRINT_COLORS, SCREEN_COLORS, trendCharts } fr
 import { printClientProfile } from '@/lib/clientProfileReport';
 import { getDaysUntilCancellation, isInsuranceCancellationStatus } from '@/lib/clientInsuranceUtils';
 import { formatExpenseFee } from '@/lib/clientUtils';
+import { fetchCancellationAuditByClientId } from '@/lib/supabase-db';
 import { fatalClients } from '@/lib/motusAutoCheck';
 import { nameKey, salesChange } from '@/lib/watchList';
 import {
   fmt,
   fmtDate,
-  fmtDeductionDay,
   getLoanProviderDisplay,
   getLoanRemaining,
   getNextDueDate,
@@ -39,11 +43,16 @@ import {
   isLoanPastDue,
 } from '@/lib/utils';
 import { aaaDueRemaining } from '@/lib/aaaDues';
-import type { AaaDue, Client, ClientInsurance, Loan, Reserve } from '@/types';
+import type { AaaDue, Client, ClientInsurance, ClientInsuranceCancellationAudit, Loan, Reserve } from '@/types';
 
 /** Today in New York, where the portal's business day runs. */
 const todayEt = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date());
 const money = (n: number) => `${Math.round(n) < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
+/** The pop-up window that lists a client's loans or fuel / AAA payments. */
+const POPUP = 'panel-surface rounded-2xl p-5 w-[720px] max-w-[95vw] max-h-[85vh] overflow-y-auto scrollable';
+/** "Nov 29, 2026": a date with its year. */
+const longDate = (iso: string) => new Date(iso.slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const weekdayOf = (iso: string) => new Date(iso.slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
 const WEEKDAY_COLUMNS = WEEKDAYS.slice(0, 5);
 
 /** The portal logins are the same for everyone opening a profile, so they are read once. */
@@ -76,13 +85,17 @@ function Card({ title, right, children, className = '', icon }: { title: string;
   );
 }
 
-function Kpi({ label, value, sub, tone = 'ink', icon }: { label: string; value: string; sub?: ReactNode; tone?: 'ink' | 'red' | 'green' | 'muted'; icon?: ReactNode }) {
+function Kpi({ label, value, sub, tone = 'ink', icon, onClick, open }: { label: string; value: string; sub?: ReactNode; tone?: 'ink' | 'red' | 'green' | 'muted'; icon?: ReactNode; /** Makes the tile a button that shows the detail behind it. */ onClick?: () => void; open?: boolean }) {
   const color = tone === 'red' ? 'text-red' : tone === 'green' ? 'text-green' : tone === 'muted' ? 'text-muted' : 'text-ink';
   return (
-    <div className="rounded-2xl bg-surface/60 px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--v2-line,var(--color-border))]">
+    <div
+      {...(onClick ? { role: 'button', tabIndex: 0, 'aria-expanded': !!open, onClick, onKeyDown: (e: React.KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onClick()) } : {})}
+      className={`rounded-2xl bg-surface/60 px-3.5 py-3 shadow-[inset_0_0_0_1px_var(--v2-line,var(--color-border))] ${onClick ? `cursor-pointer transition-colors hover:bg-surface ${open ? 'shadow-[inset_0_0_0_1px_var(--color-accent)]' : ''}` : ''}`}
+    >
       <div className="flex items-center gap-1.5 text-label">
         {icon && <span className="text-muted">{icon}</span>}
         <span className="text-[10px] font-medium uppercase tracking-widest">{label}</span>
+        {onClick && <span className={`ml-auto text-[9px] transition-transform ${open ? 'rotate-90' : ''}`}>▶</span>}
       </div>
       <div className={`mt-1 text-[22px] font-bold leading-tight tabular-nums ${color}`}>{value}</div>
       {sub ? <div className="mt-0.5 text-xs text-muted">{sub}</div> : null}
@@ -300,10 +313,12 @@ interface Props {
   onDetails?: (clientId: number) => void;
   /** Extra buttons in the header (Super Admin adds the broker-risk recalculation). */
   extraActions?: ReactNode;
+  /** Fills the whole screen (the Client Portfolio uses this) instead of sliding in from the right. */
+  windowed?: boolean;
 }
 
 /** One client on one page: money, A/R trend, batches, brokers, loans, reserves, fuel, insurance and accidents. */
-export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientInsurance, onClose, onEdit, onDetails, extraActions }: Props) {
+export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientInsurance, onClose, onEdit, onDetails, extraActions, windowed }: Props) {
   const client = useMemo(() => clients.find((c) => nameKey(c.name) === nameKey(name)) ?? null, [clients, name]);
   const facts = useMemo(() => profileFacts(name, { loans, reserves, aaaDues, clientInsurance }), [name, loans, reserves, aaaDues, clientInsurance]);
   const motus = useMotusAutoCheckContext();
@@ -325,6 +340,13 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  /** Which owed tile is open: its loans or fuel / AAA payments are listed under the tiles. */
+  const [owed, setOwed] = useState<'loans' | 'fuel' | null>(null);
+  /** The insurance history pop-up: every cancellation ever posted for this client, per insurance record. */
+  const [insOpen, setInsOpen] = useState(false);
+  /** The pop-up with every broker of this client and a limit to set for each. */
+  const [brokersOpen, setBrokersOpen] = useState(false);
+  const [cancellations, setCancellations] = useState<Record<number, ClientInsuranceCancellationAudit[]> | 'loading' | 'error'>('loading');
   const refresh = async () => {
     if (accountId == null || refreshing) return;
     setRefreshing(true);
@@ -375,10 +397,23 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   }, [name, client, tick]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    if (!insOpen) return;
+    let live = true;
+    setCancellations('loading');
+    Promise.all(facts.insurance.map(async (c) => [c.id, await fetchCancellationAuditByClientId(c.id)] as const)).then(
+      (pairs) => live && setCancellations(Object.fromEntries(pairs)),
+      () => live && setCancellations('error')
+    );
+    return () => {
+      live = false;
+    };
+  }, [insOpen, facts.insurance]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && (brokersOpen ? setBrokersOpen(false) : insOpen ? setInsOpen(false) : owed ? setOwed(null) : onClose());
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, owed, insOpen, brokersOpen]);
 
   const latest = data?.latest ?? data?.daily[data.daily.length - 1] ?? null;
   /** When the balance was last read from the portal: "3h ago" for today, the date for older. */
@@ -406,7 +441,9 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     const low = days.length > 1 ? days.reduce((a, b) => (b.value < a.value ? b : a)) : null;
     return changes.length || high ? { changes, high, low } : null;
   }, [trend, health]);
-  const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS) : []), [trend]);
+  /** When the client went over its credit limit, if it is over today. */
+  const over = useMemo(() => overLimit((data?.daily ?? []).map((d) => ({ account_id: 0, day: d.day, ar_balance: d.ar_balance, total_loan: d.total_loan, credit_limit: d.credit_limit }))), [data]);
+  const charts = useMemo(() => (trend ? trendCharts(trend, SCREEN_COLORS, latest?.credit_limit, over ? { label: over.since.slice(5).replace('-', '/'), days: over.days } : null) : []), [trend, latest?.credit_limit, over]);
   const arChart = charts.find((c) => c.title.startsWith('A/R balance, last'));
   const salesChart = charts.find((c) => c.title === 'Sales by month');
   const pattern = useMemo(() => clientPattern(batches, today), [batches, today]);
@@ -415,6 +452,14 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     if (!top || !data?.latest) return [];
     return concentration([...top].sort((a, b) => b.balance - a.balance).slice(0, 5), data.latest.ar_balance);
   }, [data]);
+  /** Every broker this client has open invoices with (or sits in its debtor snapshot), with what it has open with each. */
+  const clientBrokers = useMemo(() => {
+    const open = new Map<string, number>();
+    for (const inv of openInvoices ?? []) open.set(inv.broker, (open.get(inv.broker) ?? 0) + inv.balance);
+    const list = [...open].map(([name, balance]) => ({ name, balance }));
+    for (const d of data?.latest?.top_debtors ?? []) if (!open.has(d.name)) list.push({ name: d.name, balance: d.balance });
+    return list.filter((b) => b.name.trim());
+  }, [openInvoices, data]);
   const months = useMemo(() => [...(data?.months ?? [])].sort((a, b) => b.month.localeCompare(a.month)).slice(0, 4), [data]);
 
   const checkOld = async () => {
@@ -439,6 +484,9 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   const fatal = motus ? fatalClients(motus.data, facts.insurance).map((f) => f.finding) : [];
   const accidentsChecked = (motus?.data.accidents.checked ?? 0) > 0;
 
+  /** Every loan of this client, paid off ones too, newest first. */
+  const allLoans = useMemo(() => loans.filter((l) => !l.hidden && nameKey(l.client) === nameKey(name)).sort((a, b) => Number(a.paidCount >= a.totalInstallments) - Number(b.paidCount >= b.totalInstallments) || b.id - a.id), [loans, name]);
+  const allDues = useMemo(() => aaaDues.filter((d) => nameKey(d.client) === nameKey(name)).sort((a, b) => Number(a.closedAt != null) - Number(b.closedAt != null) || b.weekStart.localeCompare(a.weekStart)), [aaaDues, name]);
   const change30 = health?.change30 ?? null;
   const creditUsed = latest && latest.credit_limit > 0 ? (latest.ar_balance / latest.credit_limit) * 100 : null;
   const lastBatch = pattern.last;
@@ -456,6 +504,9 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
   if (aging && aging.over60.count > 0) alerts.push(`${money(aging.over60.amount)} of open A/R is over 60 days old (${aging.over60.count} invoice${aging.over60.count === 1 ? '' : 's'}).`);
   if (facts.loansPastDue > 0) alerts.push(`${facts.loansPastDue} loan payment${facts.loansPastDue === 1 ? ' is' : 's are'} past due.`);
   if (client?.warning_note?.trim()) alerts.push(client.warning_note.trim());
+  const brokerRisks = brokers.filter((b) => b.percent > CONCENTRATION_WARNING_PERCENT).map((b) => `${b.name} is ${b.percent.toFixed(0)}% of A/R (limit ${CONCENTRATION_WARNING_PERCENT}%).`);
+  const overLine = over ? `${money(over.overBy)} over the credit limit since ${over.since.slice(5).replace('-', '/')} (${over.days} day${over.days === 1 ? '' : 's'}).` : null;
+  const risks = [...(overLine ? [overLine] : []), ...alerts.filter((a) => !(overLine && a.startsWith('Over the credit limit'))), ...brokerRisks];
 
   /** The same figures as the screen, laid out for paper. */
   const print = () => {
@@ -472,7 +523,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     });
     if (fatal.length) insuranceLines.push(`Fatal accident: ${fatal.reduce((sum, f) => sum + f.fatalities, 0)} in the last 6 months`);
     else if (accidentsChecked) insuranceLines.push('No fatal accident in the last 6 months.');
-    const printCharts = trend ? trendCharts(trend, PRINT_COLORS) : [];
+    const printCharts = trend ? trendCharts(trend, PRINT_COLORS, latest?.credit_limit, over ? { label: over.since.slice(5).replace('-', '/'), days: over.days } : null) : [];
     printClientProfile({
       name,
       subtitle: [
@@ -522,9 +573,8 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
     });
   };
 
-  return (
-    <div className="popup fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
-      <div className="panel-surface ml-auto flex h-full w-full max-w-[1150px] flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+  const content = (
+    <>
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
@@ -594,7 +644,7 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {alerts.length > 0 && (
+          {!windowed && alerts.length > 0 && (
             <div className="flex gap-3 rounded-2xl border border-red/30 bg-red/10 px-4 py-3" role="alert">
               <span className="mt-0.5 shrink-0 text-red" title="Needs attention">
                 <Icon.alert className="h-5 w-5" />
@@ -666,8 +716,8 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Kpi icon={<Icon.coins className="h-3.5 w-3.5" />} label="Loans owed" value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
-            <Kpi icon={<Icon.fuel className="h-3.5 w-3.5" />} label="Fuel / AAA owed" value={money(facts.fuelOwed)} sub={`${facts.dues.length} open`} />
+            <Kpi icon={<Icon.coins className="h-3.5 w-3.5" />} label="Loans owed" onClick={() => setOwed((o) => (o === 'loans' ? null : 'loans'))} open={owed === 'loans'} value={money(facts.loanOwed)} sub={`${facts.loans.length} active${facts.closedLoans ? ` · ${facts.closedLoans} closed` : ''}`} tone={facts.loansPastDue ? 'red' : 'ink'} />
+            <Kpi icon={<Icon.fuel className="h-3.5 w-3.5" />} label="Fuel / AAA owed" onClick={() => setOwed((o) => (o === 'fuel' ? null : 'fuel'))} open={owed === 'fuel'} value={money(facts.fuelOwed)} sub={`${facts.dues.length} open${allDues.length > facts.dues.length ? ` · ${allDues.length - facts.dues.length} closed` : ''}`} />
             <Kpi
               icon={<Icon.box className="h-3.5 w-3.5" />}
               label="Last batch"
@@ -677,13 +727,142 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             />
           </div>
 
+          <Modal open={owed === 'loans'} onClose={() => setOwed(null)} title={`Loans · ${name}`} subtitle={`${allLoans.length} in total · ${money(facts.loanOwed)} owed`} panelClassName={POPUP}>
+              {allLoans.length === 0 ? (
+                <Empty>This client has never had a loan.</Empty>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-sm tabular-nums">
+                    <thead>
+                      <tr className="text-xs text-muted">
+                        <th className="py-1 text-left font-medium">Loan</th>
+                        <th className="py-1 text-left font-medium">Provider</th>
+                        <th className="py-1 text-right font-medium">Left</th>
+                        <th className="py-1 text-right font-medium">Installment</th>
+                        <th className="py-1 text-right font-medium">Paid</th>
+                        <th className="py-1 pl-4 text-left font-medium">Next due</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {allLoans.map((l) => {
+                        const done = l.paidCount >= l.totalInstallments;
+                        const next = done ? null : getNextDueDate(l);
+                        const late = !done && isLoanPastDue(l);
+                        return (
+                          <tr key={l.id} className={`border-t border-border ${done ? 'text-muted' : ''}`}>
+                            <td className={`py-1 ${done ? '' : 'text-ink'}`}>{l.ref || `#${l.id}`}</td>
+                            <td className="py-1 text-muted">{getLoanProviderDisplay(l)}</td>
+                            <td className={`py-1 text-right ${done ? '' : 'font-medium text-ink'}`}>{done ? '—' : fmt(getLoanRemaining(l))}</td>
+                            <td className="py-1 text-right">{fmt(l.installment)}</td>
+                            <td className="py-1 text-right text-muted">{l.paidCount}/{l.totalInstallments}</td>
+                            <td className={`py-1 pl-4 ${late ? 'font-medium text-red' : ''}`}>{done ? 'Paid off' : next ? `${fmtDate(next)}${late ? ' · past due' : ''}` : '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+          </Modal>
+          <Modal open={owed === 'fuel'} onClose={() => setOwed(null)} title={`Fuel / AAA · ${name}`} subtitle={`${allDues.length} in total · ${money(facts.fuelOwed)} owed`} panelClassName={POPUP}>
+              {allDues.length === 0 ? (
+                <Empty>No fuel or AAA payments for this client.</Empty>
+              ) : (
+                <table className="w-full text-sm tabular-nums">
+                  <tbody>
+                    {allDues.map((d) => (
+                      <tr key={d.id} className={`border-t border-border first:border-t-0 ${d.closedAt ? 'text-muted' : ''}`}>
+                        <td className={`py-1 ${d.closedAt ? '' : 'text-ink'}`}>{d.payee}</td>
+                        <td className="py-1 text-muted">week of {fmtDate(d.weekStart)}</td>
+                        <td className={`py-1 text-right ${d.closedAt ? '' : 'font-medium text-ink'}`}>{d.closedAt ? 'Paid' : fmt(aaaDueRemaining(d))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+          </Modal>
+
+          <ClientBrokerLimits open={brokersOpen} onClose={() => setBrokersOpen(false)} clientName={name} accountId={accountId} brokers={clientBrokers} />
+          <Modal
+            open={insOpen}
+            onClose={() => setInsOpen(false)}
+            title={`Insurance · ${name}`}
+            subtitle={typeof cancellations === 'object' ? `${Object.values(cancellations).reduce((n, rows) => n + rows.length, 0)} cancellation${Object.values(cancellations).reduce((n, rows) => n + rows.length, 0) === 1 ? '' : 's'} on record` : undefined}
+            panelClassName={POPUP}
+          >
+            {facts.insurance.length === 0 ? (
+              <Empty>No insurance record for this client.</Empty>
+            ) : cancellations === 'loading' ? (
+              <Empty>Loading…</Empty>
+            ) : cancellations === 'error' ? (
+              <p className="text-sm text-red">Could not load the cancellation history.</p>
+            ) : (
+              <div className="space-y-4">
+                {facts.insurance.map((c) => {
+                  const rows = [...(cancellations[c.id] ?? [])].sort((a, b) => b.cancellation_date.localeCompare(a.cancellation_date));
+                  return (
+                    <div key={c.id}>
+                      <div className="mb-1 flex flex-wrap items-center gap-2 text-sm">
+                        <span className={`rounded px-2 py-0.5 text-xs font-medium ${isInsuranceCancellationStatus(c.status) ? 'bg-red/15 text-red' : 'bg-green/15 text-green'}`}>{c.status || '—'}</span>
+                        <span className="text-xs text-muted">{[c.dot ? `DOT ${c.dot}` : null, c.mc ? `MC ${c.mc}` : null].filter(Boolean).join(' · ') || 'No DOT'}</span>
+                      </div>
+                      {rows.length === 0 ? (
+                        <p className="text-sm text-muted">No cancellations on record.</p>
+                      ) : (
+                        <div className="space-y-3">
+                          {[...new Set(rows.map((r) => r.cancellation_date.slice(0, 4)))].map((year) => (
+                            <div key={year}>
+                              <div className="mb-1 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-widest text-label">
+                                <span>{year}</span>
+                                <span className="h-px flex-1 bg-[rgba(128,128,128,0.16)]" />
+                                <span className="font-medium normal-case tracking-normal text-muted">{rows.filter((r) => r.cancellation_date.startsWith(year)).length}</span>
+                              </div>
+                              <ul className="space-y-1">
+                                {rows
+                                  .filter((r) => r.cancellation_date.startsWith(year))
+                                  .map((r) => (
+                                    <li key={r.id} className="flex items-baseline gap-3 rounded-lg bg-surface/50 px-3 py-1.5 text-sm tabular-nums">
+                                      <span className="font-medium text-ink">{longDate(r.cancellation_date)}</span>
+                                      <span className="text-xs text-muted">{weekdayOf(r.cancellation_date)}</span>
+                                      {r.created_at && <span className="ml-auto text-xs text-muted">posted {longDate(r.created_at.slice(0, 10))}</span>}
+                                    </li>
+                                  ))}
+                              </ul>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Modal>
+
+          {windowed && status !== 'none' && (
+            <Card title="Risk" icon={<Icon.gauge className="h-3.5 w-3.5" />} right={<span className="text-xs text-muted">{risks.length === 0 ? 'None' : `${risks.length} active`}</span>}>
+              {risks.length === 0 ? (
+                <p className="text-sm text-muted">{status === 'loading' ? 'Loading…' : 'No active risks.'}</p>
+              ) : (
+                <ul className="space-y-1.5 text-sm text-ink">
+                  {risks.map((r) => (
+                    <li key={r} className="flex items-start gap-2">
+                      <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-red" />
+                      <span>{r}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          )}
+
           {status === 'none' && <Empty>This client has no portal login yet, so A/R, reserves and batches are not available. Set one up on the Clients tab.</Empty>}
           {status === 'error' && <p className="text-sm text-red">{error}</p>}
 
           {status !== 'none' && (
             <div className="grid gap-4 lg:grid-cols-2">
               <Card title="A/R, last 90 days" icon={<Icon.chart className="h-3.5 w-3.5" />}>
-                {arChart ? <div className="text-ink" dangerouslySetInnerHTML={{ __html: arChart.svg }} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
+                {arChart && trend ? <HoverLineChart svg={arChart.svg} points={trend.daily} limit={latest?.credit_limit} /> : <Empty>{status === 'loading' ? 'Loading…' : 'No balances yet.'}</Empty>}
                 {trend && arSummary && (
                   <div className="mt-3 space-y-2">
                     <div className="grid grid-cols-3 gap-2">
@@ -788,7 +967,8 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
 
           {status === 'ready' && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <Card title="Biggest brokers" icon={<Icon.users className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-muted" title="The list is this client's own top debtors from its portal balance snapshot, not every broker in the system.">share of this client's A/R{asOf ? ` · ${asOf}` : ''}</span>}>
+              <div role="button" tabIndex={0} aria-label="Show all brokers and set limits" onClick={() => setBrokersOpen(true)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setBrokersOpen(true))} className="cursor-pointer rounded-2xl transition-colors hover:bg-surface/60">
+              <Card title="Biggest brokers" icon={<Icon.users className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-accent">All brokers & limits ›</span>}>
                 {brokers.length === 0 ? (
                   <Empty>No broker list yet.</Empty>
                 ) : (
@@ -812,121 +992,32 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
                   </ul>
                 )}
               </Card>
-              <Card title="Insurance & accidents" icon={<Icon.shield className="h-3.5 w-3.5" />}>
-                {facts.insurance.length === 0 ? (
-                  <Empty>No insurance record for this client.</Empty>
-                ) : (
-                  <div className="space-y-2">
-                    {facts.insurance.map((c) => {
-                      const d = isInsuranceCancellationStatus(c.status) ? getDaysUntilCancellation(c) : null;
-                      return (
-                        <div key={c.id} className="text-sm">
-                          <div className="flex flex-wrap items-center gap-2">
+              </div>
+              <div role="button" tabIndex={0} aria-label="Show the insurance cancellation history" onClick={() => setInsOpen(true)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setInsOpen(true))} className="cursor-pointer rounded-2xl transition-colors hover:bg-surface/60">
+                <Card title="Insurance & accidents" icon={<Icon.shield className="h-3.5 w-3.5" />} right={<span className="text-[11px] text-accent">History ›</span>}>
+                  {facts.insurance.length === 0 ? (
+                    <Empty>No insurance record for this client.</Empty>
+                  ) : (
+                    <div className="space-y-2">
+                      {facts.insurance.map((c) => {
+                        const d = isInsuranceCancellationStatus(c.status) ? getDaysUntilCancellation(c) : null;
+                        return (
+                          <div key={c.id} className="flex flex-wrap items-center gap-2 text-sm">
                             <span className={`rounded px-2 py-0.5 text-xs font-medium ${isInsuranceCancellationStatus(c.status) ? 'bg-red/15 text-red' : 'bg-green/15 text-green'}`}>{c.status || '—'}</span>
                             {d != null && <span className="text-xs text-muted">{d < 0 ? `${Math.abs(d)} days ago` : `in ${d} days`}</span>}
+                            <span className="text-xs text-muted">{[c.dot ? `DOT ${c.dot}` : null, c.mc ? `MC ${c.mc}` : null].filter(Boolean).join(' · ')}</span>
                           </div>
-                          <p className="mt-1 text-xs text-muted">
-                            {c.dot ? `DOT ${c.dot}` : 'No DOT'}
-                            {c.mc ? ` · MC ${c.mc}` : ''}
-                            {c.expiration_date ? ` · Date ${fmtDate(c.expiration_date)}` : ''}
-                          </p>
-                        </div>
-                      );
-                    })}
-                    <p className={`text-sm ${fatal.length ? 'font-medium text-red' : 'text-muted'}`}>
-                      {fatal.length
-                        ? `⚠ Fatal accident: ${fatal.reduce((s, f) => s + f.fatalities, 0)} in the last 6 months`
-                        : accidentsChecked
-                          ? 'No fatal accident in the last 6 months.'
-                          : 'Accidents have not been checked yet.'}
-                    </p>
-                  </div>
-                )}
-              </Card>
+                        );
+                      })}
+                      <p className={`text-sm ${fatal.length ? 'font-medium text-red' : 'text-muted'}`}>
+                        {fatal.length ? `⚠ ${fatal.reduce((n, f) => n + f.fatalities, 0)} fatal in the last 6 months` : accidentsChecked ? 'No accidents.' : 'Accidents not checked yet.'}
+                      </p>
+                    </div>
+                  )}
+                </Card>
+              </div>
             </div>
           )}
-
-          <Card title={`Loans (${facts.loans.length} active)`} icon={<Icon.coins className="h-3.5 w-3.5" />}>
-            {facts.loans.length === 0 ? (
-              <Empty>No active loans{facts.closedLoans ? `; ${facts.closedLoans} closed.` : '.'}</Empty>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-sm tabular-nums">
-                  <thead>
-                    <tr className="text-xs text-muted">
-                      <th className="py-1 text-left font-medium">Loan</th>
-                      <th className="py-1 text-left font-medium">Provider</th>
-                      <th className="py-1 text-right font-medium">Left</th>
-                      <th className="py-1 text-right font-medium">Installment</th>
-                      <th className="py-1 text-right font-medium">Paid</th>
-                      <th className="py-1 text-left font-medium pl-4">Next due</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {facts.loans.map((l) => {
-                      const next = getNextDueDate(l);
-                      const late = isLoanPastDue(l);
-                      return (
-                        <tr key={l.id} className="border-t border-border">
-                          <td className="py-1 text-ink">{l.ref || `#${l.id}`}</td>
-                          <td className="py-1 text-muted">{getLoanProviderDisplay(l)}</td>
-                          <td className="py-1 text-right font-medium text-ink">{fmt(getLoanRemaining(l))}</td>
-                          <td className="py-1 text-right text-ink">{fmt(l.installment)}</td>
-                          <td className="py-1 text-right text-muted">{l.paidCount}/{l.totalInstallments}</td>
-                          <td className={`py-1 pl-4 ${late ? 'font-medium text-red' : 'text-ink'}`}>
-                            {next ? fmtDate(next) : '—'}
-                            {l.deductionDay != null ? <span className="text-xs text-muted"> · {fmtDeductionDay(l.deductionDay)}</span> : null}
-                            {late ? ' · past due' : ''}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card title={`Reserve deductions (${facts.reserves.length})`} icon={<Icon.wallet className="h-3.5 w-3.5" />} right={facts.reserveLeft > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.reserveLeft)} left</span> : undefined}>
-              {facts.reserves.length === 0 ? (
-                <Empty>No reserve deductions running.</Empty>
-              ) : (
-                <table className="w-full text-sm tabular-nums">
-                  <tbody>
-                    {facts.reserves.map((r) => {
-                      const next = getReserveNextDueDate(r);
-                      return (
-                        <tr key={r.id} className="border-t border-border first:border-t-0">
-                          <td className="py-1 text-ink">{fmt(r.amount)}</td>
-                          <td className="py-1 text-muted">{r.paidCount}/{r.installments} deducted</td>
-                          <td className="py-1 text-right text-ink">{money(reserveLeft(r))} left</td>
-                          <td className="py-1 pl-3 text-right text-xs text-muted">{next ? `next ${fmtDate(next)}` : ''}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </Card>
-            <Card title={`Fuel / AAA payments (${facts.dues.length} open)`} icon={<Icon.fuel className="h-3.5 w-3.5" />} right={facts.fuelOwed > 0 ? <span className="text-xs tabular-nums text-muted">{money(facts.fuelOwed)} owed</span> : undefined}>
-              {facts.dues.length === 0 ? (
-                <Empty>Nothing open.</Empty>
-              ) : (
-                <table className="w-full text-sm tabular-nums">
-                  <tbody>
-                    {facts.dues.map((d) => (
-                      <tr key={d.id} className="border-t border-border first:border-t-0">
-                        <td className="py-1 text-ink">{d.payee}</td>
-                        <td className="py-1 text-muted">week of {fmtDate(d.weekStart)}</td>
-                        <td className="py-1 text-right font-medium text-ink">{fmt(aaaDueRemaining(d))}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </Card>
-          </div>
 
           {status !== 'none' && (
             <Card title="Batches" icon={<Icon.box className="h-3.5 w-3.5" />} right={pattern.total ? <span className="text-xs text-muted">{pattern.sentence}</span> : undefined}>
@@ -953,6 +1044,20 @@ export function ClientProfile({ name, clients, loans, reserves, aaaDues, clientI
             </Card>
           )}
         </div>
+    </>
+  );
+
+  if (windowed) {
+    return (
+      <div className="popup panel-surface fixed inset-0 z-[100] flex flex-col !rounded-none" role="dialog" aria-modal="true" aria-label={`${name} profile`}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{content}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="popup fixed inset-0 z-[100] flex bg-black/60 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && onClose()} role="dialog" aria-modal="true" aria-label={`${name} profile`}>
+      <div className="panel-surface ml-auto flex h-full w-full max-w-[1150px] flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        {content}
       </div>
     </div>
   );
