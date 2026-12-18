@@ -2,10 +2,29 @@
 import { useEffect, useState } from 'react';
 import { validLoginUrl, type WebLogin } from '@/lib/brokerWeb';
 import { deleteWebLogin, listWebLogins, saveWebLogin } from '@/lib/brokerWebApi';
+import { useWebServices, saveWebService } from '@/hooks/useWebServices';
+import { dropdownOf, effectiveWeb, storedOf, webTag, WEB_SERVICES } from '@/lib/brokerWebStatus';
 
 const field = 'w-full border border-border bg-surface px-2 py-1 text-[12px] text-ink outline-none focus:border-accent';
 
-export function BrokerWebLogin({ brokerKey, brokerName }: { brokerKey: string; brokerName: string }) {
+/** Whether the broker works on a website (a dropdown, no login needed), and the optional login for looking loads up there. */
+export function BrokerWebLogin({ brokerKey, brokerName, auto }: { brokerKey: string; brokerName: string; /** What the FactorSoft notes say. */ auto: string | null }) {
+  const marks = useWebServices();
+  const stored = marks[brokerKey];
+  const now = dropdownOf(stored);
+  const [other, setOther] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+  const shown = effectiveWeb(stored, auto);
+  const choose = async (choice: string, name: string) => {
+    const made = storedOf(choice, name);
+    if ('error' in made) return setStatusMessage(made.error);
+    setStatusMessage('');
+    try {
+      await saveWebService(brokerKey, brokerName, made.value);
+    } catch (e) {
+      setStatusMessage(e instanceof Error ? e.message : 'Could not save');
+    }
+  };
   const [saved, setSaved] = useState<WebLogin | null | undefined>(undefined);
   const [editing, setEditing] = useState(false);
   const [url, setUrl] = useState('');
@@ -65,8 +84,25 @@ export function BrokerWebLogin({ brokerKey, brokerName }: { brokerKey: string; b
 
   return (
     <section className="mb-3 rounded-lg border border-border p-2.5">
-      <div className="mb-1 flex items-center gap-2">
-        <h4 className="flex-1 text-[10px] font-medium uppercase tracking-widest text-label">Website login</h4>
+      <div className="mb-1.5 space-y-1">
+        <div className="flex items-center gap-2">
+          <h4 className="flex-1 text-[10px] font-medium uppercase tracking-widest text-label">On the web?</h4>
+          {shown && <span className="rounded-full border border-accent/50 bg-accent/10 px-2 text-[10px] font-semibold text-accent">{webTag(shown)}</span>}
+        </div>
+        <select aria-label="Is this broker on a website?" value={now.choice} onChange={(e) => void choose(e.target.value, other)} className={field}>
+          <option value="">{auto ? `Auto: ${webTag(auto)} (from the FactorSoft notes)` : 'Auto: not on the web (from the FactorSoft notes)'}</option>
+          <option value="none">Not on the web</option>
+          <option value="web">Web</option>
+          {WEB_SERVICES.map((s) => <option key={s} value={s}>{webTag(s)}</option>)}
+          <option value="other">Other service…</option>
+        </select>
+        {now.choice === 'other' && (
+          <input defaultValue={now.other} onChange={(e) => setOther(e.target.value)} onBlur={(e) => void choose('other', e.target.value)} placeholder="Name of the service, then click away" aria-label="Service name" className={field} />
+        )}
+        {statusMessage && <p className="text-[11px] text-red" role="alert">{statusMessage}</p>}
+      </div>
+      <div className="mb-1 flex items-center gap-2 border-t border-border pt-1.5">
+        <h4 className="flex-1 text-[10px] font-medium uppercase tracking-widest text-label">Website login (optional)</h4>
         {!editing && saved !== undefined && <button type="button" onClick={open} className="text-[11px] text-accent hover:underline">{saved ? 'Edit' : 'Add'}</button>}
       </div>
       {saved === undefined && <span className="text-[12px] text-muted">Reading…</span>}
@@ -77,7 +113,7 @@ export function BrokerWebLogin({ brokerKey, brokerName }: { brokerKey: string; b
           <p className="text-[11px] text-muted">Loads of this broker are looked up on the website while you work a batch.</p>
         </div>
       )}
-      {saved === null && !editing && <p className="text-[12px] text-muted">None. Add one and the app looks up this broker's loads on its website for you.</p>}
+      {saved === null && !editing && <p className="text-[12px] text-muted">No login saved. Add one and the app looks up this broker's loads on its website for you. You don't need it just to mark the broker as on the web.</p>}
       {editing && (
         <form className="space-y-1.5" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://app.traffix.com" aria-label="Website address" className={field} />

@@ -13,6 +13,8 @@ import { loadRules } from '@/lib/rateConRulesDb';
 import { useUiV2 } from '@/lib/uiV2';
 import { loadInvoiceLengths } from '@/lib/invoiceLength';
 import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
+import { useWebServices } from '@/hooks/useWebServices';
+import { autoWeb, effectiveWeb, webTag } from '@/lib/brokerWebStatus';
 import { useBatchWebLookups } from '@/hooks/useBatchWebLookups';
 import { judgeWeb } from '@/lib/brokerWeb';
 import { useBatchStanding } from '@/hooks/useBatchStanding';
@@ -603,16 +605,19 @@ function BrokerDomains({ name, facts, system, asked, onRateCon, checks, onFocus 
 }
 
 /** Where a broker's rate verifications go, read from its FactorSoft record. */
-function rvPlan(record: FactorsoftBroker | undefined, loads: RvLoad[]) {
-  const routing = record ? rvRouting([record.address, ...record.phones, record.notes, record.warning, record.credit?.note ?? '']) : null;
+function rvPlan(record: FactorsoftBroker | undefined, loads: RvLoad[], stored?: string) {
+  const noted = record ? rvRouting([record.address, ...record.phones, record.notes, record.warning, record.credit?.note ?? '']) : null;
+  // What the team marked wins over what the notes say.
+  const routing = noted ? { ...noted, web: effectiveWeb(stored, noted.web) } : null;
   /** The address named for rate verification, else the broker's own address(es) listed before the archive one. */
   const to = !routing || routing.web ? [] : routing.email ? [routing.email] : record ? defaultRvEmails(record.emails) : [];
   return { routing, to, named: !!routing?.email, groups: routing && to.length ? rvGroups(routing, loads) : [] };
 }
 
 /** The rate verification buttons in the top bar: an email per load (or one for all), the table of loads copied to paste into it. */
-function RateVerification({ record, loads, accountId, invoiceNo }: { record: FactorsoftBroker | undefined; loads: RvLoad[]; accountId: number; invoiceNo: string }) {
-  const { routing, to, groups } = rvPlan(record, loads);
+function RateVerification({ record, loads, accountId, invoiceNo, customer }: { record: FactorsoftBroker | undefined; loads: RvLoad[]; accountId: number; invoiceNo: string; customer: string }) {
+  const marks = useWebServices();
+  const { routing, to, groups } = rvPlan(record, loads, marks[invoiceKeyOf(customer)]);
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   /** With one email per load, how many of them have been opened in turn. */
   const [step, setStep] = useState(0);
@@ -661,7 +666,8 @@ function BrokerInfo({ name, facts, system, onRateCon, record, loads }: { name: s
   const inSystem = [...new Set([...confirmed, ...(system?.domains ?? []).map((d) => d.toLowerCase())])];
   const rc = [...new Set(onRateCon.map((d) => d.toLowerCase()))];
   const group = 'mb-0.5 text-[10px] font-medium uppercase tracking-widest text-label';
-  const { routing, to, named } = rvPlan(record, loads);
+  const marks = useWebServices();
+  const { routing, to, named } = rvPlan(record, loads, marks[invoiceKeyOf(name)]);
   const line = (label: string, value: React.ReactNode) => (
     <div className="flex gap-2">
       <span className="w-14 shrink-0 text-muted">{label}</span>
@@ -799,7 +805,12 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   const standing = useBatchStanding(account.id, account.client_id, batch.invoices);
   const web = useBatchWebLookups(batch.invoices);
   /** Brokers whose rate verification is done on a web page, marked in the list. */
-  const webBrokers = useMemo(() => new Set(Object.values(records).filter((r) => rvRouting([r.address, ...r.phones, r.notes, r.warning, r.credit?.note ?? '']).web).map((r) => r.key)), [records]);
+  const webMarks = useWebServices();
+  /** The tag for a broker that works on a website ("WEB" or "WEB-Triumph"), from what the team marked, else the FactorSoft notes. */
+  const webTagOf = (customer: string): string | null => {
+    const service = effectiveWeb(webMarks[invoiceKeyOf(customer)], autoWeb(records[brokerKey(customer)]));
+    return service ? webTag(service) : null;
+  };
 
   // Invoices are prepared ahead: the current one and the next 5 are downloaded, read, scanned and checked in the background.
   type Slot = { state: 'loading' } | { state: 'ready'; loaded: Loaded } | { state: 'error'; message: string };
@@ -1532,7 +1543,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                       const v = web.hasLogin(row.customer) ? judgeWeb(web.lookupFor(row), row.amount) : null;
                       return v && v.tone !== 'wait' && <span className={`shrink-0 text-[9px] font-bold ${v.tone === 'ok' ? 'text-green' : v.tone === 'bad' ? 'text-red' : 'text-yellow'}`} title={v.text}>Site {v.tone === 'ok' ? '✓' : v.tone === 'bad' ? '✗' : '?'}</span>;
                     })()}
-                    {webBrokers.has(brokerKey(row.customer)) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">Web</span>}
+                    {webTagOf(row.customer) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">{webTagOf(row.customer)}</span>}
                     {(() => {
                       const c = checks.get(row.invoice_key);
                       if (!c || c.state === 'busy') return null;
@@ -1582,7 +1593,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                 );
               })()}
             </div>
-            <RateVerification record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} accountId={account.id} invoiceNo={invoice.invoice_no} />
+            <RateVerification customer={invoice.customer} record={records[brokerKey(invoice.customer)]} loads={rvLoads(batch.invoices, invoice.customer, account.label, (k) => reviews.get(k)?.note ?? '')} accountId={account.id} invoiceNo={invoice.invoice_no} />
             {held.length > 0 && (
               <button type="button" className="h-7 rounded-md border border-border px-2.5 text-xs text-ink hover:border-accent" onClick={() => void emailIssues()} title="Copy the issues as a table and open an email to the client to paste it into">
                 {emailed ? 'Copied: paste it in the email' : `Email issues (${held.length})`}

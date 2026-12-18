@@ -13,6 +13,8 @@ import { brokerKey } from '@/lib/brokerSplit';
 import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { BrokerPanel } from '@/components/BrokerPanel';
+import { useWebServices } from '@/hooks/useWebServices';
+import { autoWeb, effectiveWeb, webTag } from '@/lib/brokerWebStatus';
 import { LIMITS_CHANGED } from '@/components/BrokerPortfolio';
 import { loadAllLimits } from '@/lib/brokerPortfolioDb';
 import { usage } from '@/lib/brokerPortfolio';
@@ -202,6 +204,7 @@ function RecalcButton({ record, onDone, label = 'Recalc' }: { record: BrokerHubR
 type SortCol = 'name' | 'risk' | 'credit' | 'paydex' | 'limit' | 'balance' | 'emails';
 
 export function BrokersPage() {
+  const webMarks = useWebServices();
   const auth = useAuth();
   const user = auth.user?.id ?? '';
   const email = auth.user?.email?.trim().toLowerCase() ?? '';
@@ -492,6 +495,10 @@ export function BrokersPage() {
                         </svg>
                       </button>
                       {r.name}
+                      {(() => {
+                        const service = effectiveWeb(webMarks[invoiceKeyOf(r.name)], autoWeb(r.factorsoft ?? undefined));
+                        return service && <span className="ml-1.5 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent">{webTag(service)}</span>;
+                      })()}
                     </span>
                   </td>
                   <td className="px-2 py-1">
