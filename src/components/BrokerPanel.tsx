@@ -9,6 +9,7 @@ import { riskReasons } from '@/lib/riskReasons';
 import { fillFromFactorsoft } from '@/lib/mcLookupApi';
 import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { BrokerPortfolio } from '@/components/BrokerPortfolio';
+import { BrokerWebLogin } from '@/components/BrokerWebLogin';
 
 const FAINT = 'border-[rgba(128,128,128,0.16)]';
 const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -278,6 +279,8 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
         }
         onFile={{ emails, phones }}
         editOpen={editOpen} onEditClose={() => setEditOpen(false)} brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : null} />
+
+      <BrokerWebLogin brokerKey={invoiceKeyOf(r.name)} brokerName={r.name} />
 
       <Section title="Contacts on file">
         {emails.length + phones.length === 0 ? (

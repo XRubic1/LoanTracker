@@ -13,6 +13,8 @@ import { loadRules } from '@/lib/rateConRulesDb';
 import { useUiV2 } from '@/lib/uiV2';
 import { loadInvoiceLengths } from '@/lib/invoiceLength';
 import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
+import { useBatchWebLookups } from '@/hooks/useBatchWebLookups';
+import { judgeWeb } from '@/lib/brokerWeb';
 import { useBatchStanding } from '@/hooks/useBatchStanding';
 import { standingLines } from '@/lib/batchLimits';
 import { invoiceKeyOf } from '@/lib/invoiceKey';
@@ -795,6 +797,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   // What is saved about this batch's brokers, read again from FactorSoft when it is a day old.
   const { system, records, creditUnread } = useBatchBrokers(batch.invoices.map((i) => i.customer));
   const standing = useBatchStanding(account.id, account.client_id, batch.invoices);
+  const web = useBatchWebLookups(batch.invoices);
   /** Brokers whose rate verification is done on a web page, marked in the list. */
   const webBrokers = useMemo(() => new Set(Object.values(records).filter((r) => rvRouting([r.address, ...r.phones, r.notes, r.warning, r.credit?.note ?? '']).web).map((r) => r.key)), [records]);
 
@@ -1525,6 +1528,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                       const l = st ? standingLines(st) : [];
                       return l.length > 0 && <span className={`shrink-0 rounded px-1.5 text-[9px] font-bold uppercase ${l.some((x) => x.tone === 'red') ? 'bg-red text-white' : 'border border-yellow text-yellow'}`} title={l.map((x) => x.text).join('\n')}>{st.claims.length ? 'Claim' : 'Limit'}</span>;
                     })()}
+                    {(() => {
+                      const v = web.hasLogin(row.customer) ? judgeWeb(web.lookupFor(row), row.amount) : null;
+                      return v && v.tone !== 'wait' && <span className={`shrink-0 text-[9px] font-bold ${v.tone === 'ok' ? 'text-green' : v.tone === 'bad' ? 'text-red' : 'text-yellow'}`} title={v.text}>Site {v.tone === 'ok' ? '✓' : v.tone === 'bad' ? '✗' : '?'}</span>;
+                    })()}
                     {webBrokers.has(brokerKey(row.customer)) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">Web</span>}
                     {(() => {
                       const c = checks.get(row.invoice_key);
@@ -1664,6 +1671,19 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             return lines.length > 0 && (
               <div className="shrink-0 space-y-px border-b border-border" role="alert">
                 {lines.map((l) => <p key={l.text} className={`px-3 py-1 text-[11px] font-semibold ${l.tone === 'red' ? 'bg-red/15 text-red' : 'bg-yellow/10 text-yellow'}`}>{l.tone === 'red' ? '⚠ ' : ''}{l.text}</p>)}
+              </div>
+            );
+          })()}
+          {(() => {
+            if (!web.hasLogin(invoice.customer)) return null;
+            const found = web.lookupFor(invoice);
+            const verdict = judgeWeb(found, invoice.amount);
+            const tone = { ok: 'text-green', bad: 'bg-red/15 text-red', warn: 'bg-yellow/10 text-yellow', wait: 'text-muted' };
+            return (
+              <div className={`flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-[11px] font-semibold ${verdict ? tone[verdict.tone] : 'text-muted'}`}>
+                <span className="min-w-0 flex-1 break-words">{verdict ? `${verdict.tone === 'ok' ? '✓' : verdict.tone === 'wait' ? '…' : '⚠'} ${verdict.text}` : invoice.po?.trim() ? 'Website lookup: not asked yet' : 'Website lookup: this invoice has no load number'}</span>
+                {found?.screenshot && <a href={found.screenshot} target="_blank" rel="noreferrer" className="shrink-0 font-normal text-accent hover:underline">Screenshot</a>}
+                {invoice.po?.trim() && found?.status !== 'queued' && found?.status !== 'running' && <button type="button" className="shrink-0 font-normal text-accent hover:underline" onClick={() => void web.again(invoice).catch(() => {})}>{found ? 'Look up again' : 'Look up'}</button>}
               </div>
             );
           })()}

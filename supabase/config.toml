@@ -40,3 +40,7 @@ verify_jwt = false
 # Aging Invoices (broker risk module). Auth is checked inside.
 [functions.aging-invoices]
 verify_jwt = false
+
+# Broker website lookups. Signed-in people and the worker program; auth is checked inside.
+[functions.broker-web]
+verify_jwt = false
