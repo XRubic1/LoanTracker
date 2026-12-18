@@ -13,6 +13,9 @@ import { loadRules } from '@/lib/rateConRulesDb';
 import { useUiV2 } from '@/lib/uiV2';
 import { loadInvoiceLengths } from '@/lib/invoiceLength';
 import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
+import { useBatchStanding } from '@/hooks/useBatchStanding';
+import { standingLines } from '@/lib/batchLimits';
+import { invoiceKeyOf } from '@/lib/invoiceKey';
 import { CopyText } from '@/components/CopyText';
 import { AiCheck } from '@/components/AiCheck';
 import { formatCost, totalUsage } from '@/lib/aiCost';
@@ -791,6 +794,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   const invoice = rows[index];
   // What is saved about this batch's brokers, read again from FactorSoft when it is a day old.
   const { system, records, creditUnread } = useBatchBrokers(batch.invoices.map((i) => i.customer));
+  const standing = useBatchStanding(account.id, account.client_id, batch.invoices);
   /** Brokers whose rate verification is done on a web page, marked in the list. */
   const webBrokers = useMemo(() => new Set(Object.values(records).filter((r) => rvRouting([r.address, ...r.phones, r.notes, r.warning, r.credit?.note ?? '']).web).map((r) => r.key)), [records]);
 
@@ -1516,6 +1520,11 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                         </>
                       );
                     })()}
+                    {(() => {
+                      const st = standing[invoiceKeyOf(row.customer)];
+                      const l = st ? standingLines(st) : [];
+                      return l.length > 0 && <span className={`shrink-0 rounded px-1.5 text-[9px] font-bold uppercase ${l.some((x) => x.tone === 'red') ? 'bg-red text-white' : 'border border-yellow text-yellow'}`} title={l.map((x) => x.text).join('\n')}>{st.claims.length ? 'Claim' : 'Limit'}</span>;
+                    })()}
                     {webBrokers.has(brokerKey(row.customer)) && <span className="shrink-0 rounded-full border border-accent/50 bg-accent/10 px-1.5 text-[9px] font-semibold text-accent" title="This broker verifies rates on the web">Web</span>}
                     {(() => {
                       const c = checks.get(row.invoice_key);
@@ -1649,6 +1658,15 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
             </div>
           )}
           <BrokerDomains name={invoice.customer} facts={facts} system={system[brokerKey(invoice.customer)]} asked={!creditUnread.has(brokerKey(invoice.customer))} onRateCon={loaded?.found.filter((f) => f.kind === 'domain').map((f) => f.text) ?? []} checks={loaded?.checks} onFocus={focusMark} />
+          {(() => {
+            const st = standing[invoiceKeyOf(invoice.customer)];
+            const lines = st ? standingLines(st) : [];
+            return lines.length > 0 && (
+              <div className="shrink-0 space-y-px border-b border-border" role="alert">
+                {lines.map((l) => <p key={l.text} className={`px-3 py-1 text-[11px] font-semibold ${l.tone === 'red' ? 'bg-red/15 text-red' : 'bg-yellow/10 text-yellow'}`}>{l.tone === 'red' ? '⚠ ' : ''}{l.text}</p>)}
+              </div>
+            );
+          })()}
           {notice && <p className="shrink-0 border-b border-border px-3 py-1 text-[11px] font-medium text-accent" role="status">{notice}</p>}
           {loaded && marksOpen && (
             <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-surface px-2 py-1" title="Click a tag to hide or show its marks on the pages">
