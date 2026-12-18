@@ -13,8 +13,8 @@ import { loadRules } from '@/lib/rateConRulesDb';
 import { useUiV2 } from '@/lib/uiV2';
 import { loadInvoiceLengths } from '@/lib/invoiceLength';
 import { checkPolicies, holdsInvoice, loadPolicies, mergeResults, policiesFor, stampPages, type Policy, type PolicyResult, type RateConRead } from '@/lib/policies';
-import { ModelPickers } from '@/components/ModelPicker';
-import { CheckLog } from '@/components/CheckLog';
+import { CopyText } from '@/components/CopyText';
+import { AiCheck } from '@/components/AiCheck';
 import { formatCost, totalUsage } from '@/lib/aiCost';
 import { readCache, writeCache } from '@/lib/hubCache';
 import type { LogStep } from '@/lib/checkLog';
@@ -407,9 +407,9 @@ const FILTERS: [Filter, string][] = [['rc', 'Rate con'], ['rest', 'BOL & unsure'
 const inFilter = (kind: PageKind, f: Filter) => (f === 'all' ? true : f === 'rest' ? kind === 'bol' || kind === 'other' : kind === f);
 
 /** One side of the split: what it shows, zoom and turn, and the pages. */
-function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number; kinds?: MarkKind[] } }) {
+function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pages: ReviewPage[]; docs: Map<string, PDFDocumentProxy>; terms: Term[]; shown: Set<MarkKind>; start: Filter; segments: Map<string, Segment[]>; onMove: (key: string, to: PageKind) => void; jump?: { key: string; n: number; kinds?: MarkKind[]; text?: string } }) {
   const [filter, setFilter] = useState<Filter>(start);
-  const [target, setTarget] = useState<{ key: string; n: number; kinds?: MarkKind[] } | null>(null);
+  const [target, setTarget] = useState<{ key: string; n: number; kinds?: MarkKind[]; text?: string } | null>(null);
   const [zoom, setZoom] = useState(100);
   const [rotation, setRotation] = useState(0);
   const [space, setSpace] = useState(0);
@@ -470,7 +470,9 @@ function Pane({ pages, docs, terms, shown, start, segments, onMove, jump }: { pa
     let tries = 0;
     const timer = window.setInterval(() => {
       tries += 1;
-      const mark = el.querySelector(kinds.map((k) => `[data-mark="${k}"]`).join(',')) as HTMLElement | null;
+      const all = [...el.querySelectorAll(kinds.map((k) => `[data-mark="${k}"]`).join(','))] as HTMLElement[];
+      const want = target.text?.toLowerCase().replace(/\s+/g, '');
+      const mark = (want && all.find((m) => (m.textContent ?? '').toLowerCase().replace(/\s+/g, '').includes(want))) || all[0] || null;
       if (mark) {
         window.clearInterval(timer);
         node.scrollTo({ top: Math.max(0, offset(mark) - node.clientHeight / 3), behavior: 'smooth' });
@@ -1366,10 +1368,10 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
   }, [account.id, batch.invoices]);
   // A chip was clicked: rate con and invoice pages open on the left, everything else on the right.
   const [marksOpen, setMarksOpen] = useState(false);
-  const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[] } | null>(null);
+  const [jump, setJump] = useState<{ side: 'l' | 'r'; key: string; n: number; kinds?: MarkKind[]; text?: string } | null>(null);
   const [notice, setNotice] = useState('');
   const cycle = useRef<Record<string, number>>({});
-  const jumpTo = (page: ReviewPage) => setJump((j) => ({ side: page.kind === 'rc' || page.kind === 'invoice' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1 }));
+  const jumpTo = (page: ReviewPage, kinds?: MarkKind[], text?: string) => setJump((j) => ({ side: page.kind === 'rc' || page.kind === 'invoice' ? 'l' : 'r', key: page.key, n: (j?.n ?? 0) + 1, kinds, text }));
   // Number keys go to the next page that has that kind of highlighted word (1 load number, 2 rate, 3 carrier, 4 domain, 5 stops).
   const focusMark = (kind: MarkKind) => {
     // The rate is marked as the rate con amount or, when it equals what was billed, as the billed amount: either counts.
@@ -1481,7 +1483,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                 })()}
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs font-semibold tabular-nums text-ink">{picked.has(row.invoice_key) && <span className="mr-1 text-accent">✦</span>}#{row.invoice_no}</span>
+                    <span className="text-xs font-semibold tabular-nums text-ink">{picked.has(row.invoice_key) && <span className="mr-1 text-accent">✦</span>}<CopyText value={row.invoice_no}>#{row.invoice_no}</CopyText></span>
                     <span className="text-xs tabular-nums text-ink">{money(row.amount)}</span>
                   </span>
                   <span className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -1522,7 +1524,7 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
                       ✓ Pages sorted{sorted.get(row.invoice_key)!.cost != null && ` · ${formatCost(sorted.get(row.invoice_key)!.cost!)}`}
                     </span>
                   )}
-                  {row.po?.trim() && <span className="block truncate text-[11px] tabular-nums text-muted">Load {row.po.trim()}</span>}
+                  {row.po?.trim() && <span className="block truncate text-[11px] tabular-nums text-muted">Load <CopyText value={row.po.trim()} /></span>}
                 </span>
               </button>
             ))}
@@ -1531,8 +1533,9 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
             <div className="flex min-w-0 flex-1 items-baseline gap-2">
-              <span className="text-sm font-semibold tabular-nums text-ink">#{invoice.invoice_no}</span>
+              <CopyText value={invoice.invoice_no} className="text-sm font-semibold tabular-nums text-ink">#{invoice.invoice_no}</CopyText>
               <span className="text-sm font-semibold tabular-nums text-ink">{money(invoice.amount)}</span>
+              {invoice.po?.trim() && <span className="text-xs tabular-nums text-muted">Load <CopyText value={invoice.po.trim()} /></span>}
               <span className="truncate text-xs text-muted">{invoice.customer} · {index + 1}/{batch.invoices.length}</span>
               {(() => {
                 const rec = records[brokerKey(invoice.customer)];
@@ -1676,63 +1679,25 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
           )}
         </div>
         {aiOpen && (
-          <aside className="w-80 shrink-0 space-y-2 overflow-y-auto border-l border-border bg-panel p-3 text-xs" aria-label="AI check">
-            <div className="flex items-center gap-2">
-              <span className="flex-1 text-sm font-semibold text-ink">AI check</span>
-              <button type="button" className={buttonClass} disabled={!loaded || loaded.scanning > 0 || checked?.state === 'busy'} onClick={() => void runCheck()}>{checked ? 'Check again' : 'Check'}</button>
-              <button type="button" className="px-1 text-muted hover:text-red" aria-label="Close the AI check" onClick={() => setAiOpen(false)}>✕</button>
-            </div>
-            <ModelPickers />
-            <p className="text-[11px] text-muted">The AI can be wrong. It never approves. A failed "put on hold" policy holds the invoice if nobody has decided on it yet.</p>
-            {!checked && <p className="text-muted">{loaded && loaded.scanning === 0 ? 'Not checked yet.' : 'Waiting for the documents…'}</p>}
-            {checked?.state === 'busy' && <p className="text-muted" role="status">Reading the pages…</p>}
-            {checked?.state === 'error' && <p className="text-red">{checked.message}</p>}
-            {checked?.state === 'done' && (
-              <>
-                {checked.model && <p className="text-[10px] text-muted">Sorted by {checked.reader}, reviewed by {checked.model}</p>}
-                <p className="text-[10px] text-muted">Checked {new Date(checked.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>
-                <p className="text-xs text-ink">Cost for this invoice: <span className="font-semibold tabular-nums">{checked.cost != null ? `about ${formatCost(checked.cost)}` : 'unknown for this model'}</span></p>
-                {checked.rateCon && (
-                  <dl className="space-y-0.5 rounded-lg border border-border p-2">
-                    <div className="font-semibold text-ink">Rate con, as the AI reads it</div>
-                    {([['Pickup', checked.rateCon.pickups.join('; ')], ['Delivery', checked.rateCon.deliveries.join('; ')], ['Load #', checked.rateCon.load], ['Rate', checked.rateCon.rate], ['Carrier', checked.rateCon.carrier], ['Broker', checked.rateCon.broker], ['Terms', checked.rateCon.terms.join('; ') || 'none noted']] as const).map(([name, value]) => (
-                      <div key={name} className="flex gap-2">
-                        <dt className="w-14 shrink-0 text-muted">{name}</dt>
-                        <dd className="min-w-0 flex-1 break-words text-ink">{value || 'not found'}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                {[...checked.results].sort((a, b) => ['fail', 'unsure', 'pass'].indexOf(a.status) - ['fail', 'unsure', 'pass'].indexOf(b.status)).map((r) => {
-                  const page = r.picture ? checked.pages[r.picture - 1] : undefined;
-                  return (
-                    <div key={r.policy.id} className={`rounded-lg border p-2 ${r.status === 'fail' ? 'border-red bg-red/10' : r.status === 'pass' ? 'border-green/50' : 'border-yellow bg-yellow/10'}`}>
-                      <div className="font-semibold text-ink">
-                        <span className={r.status === 'fail' ? 'text-red' : r.status === 'pass' ? 'text-green' : 'text-yellow'}>{r.status === 'fail' ? '✗' : r.status === 'pass' ? '✓' : '?'}</span> {r.policy.title}
-                      </div>
-                      <div className="text-muted">{r.detail}</div>
-                      {r.found.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {r.found.map((f, i) => (
-                            <span key={i} className="rounded px-1.5 py-px text-ink" style={{ background: MARKS.policy.color }}>
-                              {f.label ? `${f.label}: ` : ''}{f.text}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {page && <button type="button" className="mt-1 text-accent hover:underline" onClick={() => jumpTo(page)}>Show the page</button>}
-                    </div>
-                  );
-                })}
-                <CheckLog steps={checked.log} />
-                {checked.results.some((r) => r.status === 'fail') && (
-                  <button type="button" className="w-full rounded-md border border-red px-2.5 py-1.5 font-semibold text-red hover:bg-red/10" onClick={() => decide(invoice.invoice_key, 'hold', [mine?.note.trim(), ...checked.results.filter((r) => r.status === 'fail').map((r) => `${r.policy.title}: ${r.detail}`)].filter(Boolean).join('; ').slice(0, 4000))}>
-                    Put on hold with these reasons
-                  </button>
-                )}
-              </>
-            )}
-          </aside>
+          <AiCheck
+            done={!checked ? null : checked.state === 'busy' ? { busy: true } : checked.state === 'error' ? { error: checked.message } : checked}
+            waiting={!(loaded && loaded.scanning === 0)}
+            canRun={!!loaded && loaded.scanning === 0 && checked?.state !== 'busy'}
+            allPages={pages}
+            segments={loaded?.segments ?? new Map()}
+            system={{ load: loaded?.base.portalLoad ?? '', billed: invoice.amount != null ? money(invoice.amount) : '' }}
+            onRun={() => void runCheck()}
+            onClose={() => setAiOpen(false)}
+            onOpen={(page, kinds, text) => {
+              const full = pages.find((p) => p.key === page.key);
+              if (full) jumpTo(full, kinds, text);
+            }}
+            onKind={focusMark}
+            onHold={() => {
+              if (checked?.state !== 'done') return;
+              decide(invoice.invoice_key, 'hold', [mine?.note.trim(), ...checked.results.filter((r) => r.status === 'fail').map((r) => `${r.policy.title}: ${r.detail}`)].filter(Boolean).join('; ').slice(0, 4000));
+            }}
+          />
         )}
         {brokerOpen && (
           <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-panel" aria-label="Broker">
