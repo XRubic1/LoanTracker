@@ -1,6 +1,6 @@
 /** The side panel of the Brokers page: who the broker is, how to reach them, their credit, days to pay and why the risk score is what it is. */
 import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { loadBrokerAging, loadBrokerWhy, type BrokerAging, type BrokerWhy } from '@/lib/brokerRiskApi';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { STATUS_LABEL } from '@/lib/brokerStatus';
@@ -104,9 +104,11 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
     };
     // The panel is made anew for each broker.
   }, [nonce]);
-  // Worked out again and saved, so the row in the table and the reasons here always agree.
+  // Opening a broker only reads what is saved. The score is worked out again when the person asks (the Show why and Recalculate
+  // buttons), or right after a recalculation made while this panel is open, so the reasons shown always agree with the row.
+  const opened = useRef(nonce);
   useEffect(() => {
-    if (riskKey || nonce > 0) calculate(true);
+    if (nonce !== opened.current) calculate(true);
   }, [nonce]);
 
   const score = why?.score ?? r.risk?.score ?? null;
@@ -348,6 +350,9 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
           )}
           {!r.risk && score === null && <p className="text-muted">{why ? 'No invoices on record for this broker, so there is nothing to score.' : 'No score yet.'}</p>}
           {working && r.risk && <p className="text-muted">Reading why…</p>}
+          {r.risk && !why && !working && (
+            <button type="button" onClick={() => calculate(false)} className="text-[12px] text-accent hover:underline">Show why</button>
+          )}
           {whyError && <p className="text-yellow">Could not calculate: {whyError}</p>}
           {why && score !== null && reasons.length === 0 && <p className="text-muted">Nothing open or overdue against this broker.</p>}
           {reasons.map((p) => (
