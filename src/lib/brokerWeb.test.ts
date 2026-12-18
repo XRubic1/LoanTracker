@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judgeWeb, mayClick, sameSite, siteOf, validLoginUrl, type WebLookup } from '@/lib/brokerWeb';
+import { judgeWeb, loadPageUrl, mayClick, sameSite, siteOf, validLoadUrl, validLoginUrl, type WebLookup } from '@/lib/brokerWeb';
 
 const lookup = (over: Partial<WebLookup> & { result?: Partial<NonNullable<WebLookup['result']>> | null }): WebLookup => ({
   id: 1, brokerKey: 'TRAFFIX', loadNumber: 'L1', invoiceNo: '1', billed: 1000, status: 'done', screenshot: null, createdAt: '',
@@ -37,6 +37,20 @@ describe('login address and site', () => {
     expect(sameSite('https://evil.com/', 'https://app.traffix.com/')).toBe(false);
     expect(sameSite('https://traffix.com.evil.com/', 'https://app.traffix.com/')).toBe(false);
   });
+});
+
+describe('load page address', () => {
+  const login = 'https://app.traffix.com/';
+  it('takes a template on the same site with {load}', () => {
+    expect(validLoadUrl('https://app.traffix.com/CPA/shipmentDetails/{load}', login)).toBe('https://app.traffix.com/CPA/shipmentDetails/{load}');
+    expect(validLoadUrl('', login)).toBeNull();
+  });
+  it('refuses other sites, a missing {load} and non-https', () => {
+    expect(validLoadUrl('https://evil.com/{load}', login)).toBeUndefined();
+    expect(validLoadUrl('https://app.traffix.com/CPA/shipmentDetails/', login)).toBeUndefined();
+    expect(validLoadUrl('http://app.traffix.com/{load}', login)).toBeUndefined();
+  });
+  it('puts the load number in', () => expect(loadPageUrl('https://app.traffix.com/CPA/shipmentDetails/{load}', ' T01784744 ')).toBe('https://app.traffix.com/CPA/shipmentDetails/T01784744'));
 });
 
 describe('mayClick', () => {

@@ -14,7 +14,7 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 
 export const listWebLogins = () => call<{ logins: WebLogin[] }>({ action: 'logins' }).then((r) => r.logins);
 
-export const saveWebLogin = (input: { brokerKey: string; brokerName: string; url: string; username: string; /** Empty keeps the saved one. */ password: string }) =>
+export const saveWebLogin = (input: { brokerKey: string; brokerName: string; url: string; /** Optional: one load's page, with {load} for its number. */ loadUrl: string; username: string; /** Empty keeps the saved one. */ password: string }) =>
   call<{ ok: true }>({ action: 'login_save', ...input });
 
 export const deleteWebLogin = (brokerKey: string) => call<{ ok: true }>({ action: 'login_delete', brokerKey });

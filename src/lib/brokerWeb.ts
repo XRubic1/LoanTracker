@@ -34,6 +34,8 @@ export interface WebLogin {
   brokerName: string;
   url: string;
   username: string;
+  /** The address of one load's page, with {load} where its number goes (optional). */
+  loadUrl: string;
 }
 
 export type WebVerdict = { tone: 'ok' | 'bad' | 'warn' | 'wait'; text: string };
@@ -64,6 +66,18 @@ export function validLoginUrl(text: string): string | null {
     return null;
   }
 }
+
+/** A load page address: https, on the same site as the login page, with {load} in it. Empty is fine (the AI finds the load itself). */
+export function validLoadUrl(template: string, loginUrl: string): string | null | undefined {
+  const text = template.trim();
+  if (!text) return null;
+  if (!text.includes('{load}')) return undefined;
+  const probe = validLoginUrl(text.replace('{load}', 'X'));
+  return probe && sameSite(probe, loginUrl) ? text : undefined;
+}
+
+/** The address of one load's page. */
+export const loadPageUrl = (template: string, load: string): string => template.replace('{load}', encodeURIComponent(load.trim()));
 
 /** The part of a host the worker stays inside: "app.traffix.com" and "login.traffix.com" are both "traffix.com". */
 export function siteOf(host: string): string {

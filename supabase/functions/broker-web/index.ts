@@ -8,7 +8,7 @@
  */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { decryptPassword, resolveCaller } from '../_shared/portalAccess.ts';
-import { validLoginUrl } from '../../../src/lib/brokerWeb.ts';
+import { validLoadUrl, validLoginUrl } from '../../../src/lib/brokerWeb.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -53,12 +53,12 @@ Deno.serve(async (req) => {
         // Taken only if it is still queued, so two workers never share a job.
         const { data: taken } = await admin.from('broker_web_lookups').update({ status: 'running', started_at: new Date().toISOString() }).eq('id', next.id).eq('status', 'queued').select('id, owner_id, broker_key, broker_name, load_number, invoice_no, billed').maybeSingle();
         if (!taken) return json({ job: null });
-        const { data: login } = await admin.from('broker_web_logins').select('url, username, password_enc').eq('owner_id', taken.owner_id).eq('broker_key', taken.broker_key).maybeSingle();
+        const { data: login } = await admin.from('broker_web_logins').select('url, load_url, username, password_enc').eq('owner_id', taken.owner_id).eq('broker_key', taken.broker_key).maybeSingle();
         if (!login) {
           await admin.from('broker_web_lookups').update({ status: 'failed', finished_at: new Date().toISOString(), result: { outcome: 'error', rate: null, rateText: '', loadStatus: '', issues: [], notes: 'No website login is saved for this broker.' } }).eq('id', taken.id);
           return json({ job: null });
         }
-        return json({ job: { id: taken.id, brokerName: taken.broker_name, loadNumber: taken.load_number, invoiceNo: taken.invoice_no, billed: taken.billed == null ? null : Number(taken.billed), url: login.url, username: login.username, password: await decryptPassword(login.password_enc) } });
+        return json({ job: { id: taken.id, brokerName: taken.broker_name, loadNumber: taken.load_number, invoiceNo: taken.invoice_no, billed: taken.billed == null ? null : Number(taken.billed), url: login.url, loadUrl: login.load_url ?? '', username: login.username, password: await decryptPassword(login.password_enc) } });
       }
       const id = Number(body.id);
       const { data: job } = await admin.from('broker_web_lookups').select('id, owner_id').eq('id', id).eq('status', 'running').maybeSingle();
@@ -82,9 +82,9 @@ Deno.serve(async (req) => {
     const owner = caller.ownerId;
 
     if (action === 'logins') {
-      const { data, error } = await admin.from('broker_web_logins').select('broker_key, broker_name, url, username').eq('owner_id', owner);
+      const { data, error } = await admin.from('broker_web_logins').select('broker_key, broker_name, url, load_url, username').eq('owner_id', owner);
       if (error) throw new Error(error.message);
-      return json({ logins: (data ?? []).map((l) => ({ brokerKey: l.broker_key, brokerName: l.broker_name, url: l.url, username: l.username })) });
+      return json({ logins: (data ?? []).map((l) => ({ brokerKey: l.broker_key, brokerName: l.broker_name, url: l.url, loadUrl: l.load_url ?? '', username: l.username })) });
     }
 
     if (action === 'login_save') {
@@ -95,9 +95,11 @@ Deno.serve(async (req) => {
       if (!brokerKey) return json({ error: 'Which broker?' }, 400);
       if (!url) return json({ error: 'The website address must start with https://' }, 400);
       if (!username) return json({ error: 'Enter the login email or username.' }, 400);
+      const loadUrl = validLoadUrl(text(body.loadUrl, 300), url);
+      if (loadUrl === undefined) return json({ error: 'The load page address must be https, on the same website, and contain {load} where the load number goes.' }, 400);
       const { data: held } = await admin.from('broker_web_logins').select('password_enc').eq('owner_id', owner).eq('broker_key', brokerKey).maybeSingle();
       if (!held && !password) return json({ error: 'Enter the password.' }, 400);
-      const { error } = await admin.from('broker_web_logins').upsert({ owner_id: owner, broker_key: brokerKey, broker_name: text(body.brokerName, 200), url, username, password_enc: password ? await encrypt(password) : held!.password_enc, updated_by: caller.email, updated_at: new Date().toISOString() });
+      const { error } = await admin.from('broker_web_logins').upsert({ owner_id: owner, broker_key: brokerKey, broker_name: text(body.brokerName, 200), url, load_url: loadUrl, username, password_enc: password ? await encrypt(password) : held!.password_enc, updated_by: caller.email, updated_at: new Date().toISOString() });
       if (error) throw new Error(error.message);
       return json({ ok: true });
     }
