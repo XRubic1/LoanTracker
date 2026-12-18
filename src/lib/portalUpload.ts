@@ -341,12 +341,13 @@ export interface PortalBroker {
 }
 
 /** The invoice's customer in the portal's broker search; `candidates` is filled when there is no exact match. */
-export const lookupBroker = (input: { accountId: number; invoice: PortalInvoice }) =>
+export const lookupBroker = (input: { accountId: number; invoice: PortalInvoice; /** Read the full record again, not the copy kept from today. */ fresh?: boolean }) =>
   call<{ customer: string; broker: PortalBroker | null; candidates: PortalBroker[] }>({
     action: 'broker_lookup',
     accountId: input.accountId,
     invoiceKey: input.invoice.invoiceKey,
     invoiceNo: input.invoice.invoiceNo,
+    fresh: input.fresh,
   });
 
 /** The batches a carrier had purchased on one day (YYYY-MM-DD), with the invoices of the PROCESSED ones. */

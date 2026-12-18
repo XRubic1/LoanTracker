@@ -485,7 +485,8 @@ Deno.serve(async (req) => {
                 fetchedAt: String(kept.fetched_at),
               }
             : null;
-          const done = await completeBroker(session, match, { stored, withAging: body.withAging === true });
+          // `fresh`: the caller wants FactorSoft's record as it is now, not the kept copy.
+          const done = await completeBroker(session, match, { stored: body.fresh === true ? null : stored, withAging: body.withAging === true });
           broker = done.broker;
           if (done.fresh) {
             // A failed save only means the next carrier reads the record again.

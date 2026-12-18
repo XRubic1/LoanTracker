@@ -109,11 +109,12 @@ export async function pullSystemDomains(invoices: PortalBatchInvoiceRow[], known
 
 /** The portal lookup for a batch invoice. */
 export const portalLookup =
-  (accountId: number) =>
+  (accountId: number, fresh = false) =>
   async (row: PortalBatchInvoiceRow): Promise<PortalBroker | null> =>
     (
       await lookupBroker({
         accountId,
+        fresh,
         invoice: { invoiceKey: row.invoice_key, invoiceNo: row.invoice_no, debtorName: row.customer, poId: '', amount: row.amount, balance: 0, invoiceDate: null, batchNo: '' },
       })
     ).broker;
