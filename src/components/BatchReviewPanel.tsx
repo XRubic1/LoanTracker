@@ -1406,6 +1406,24 @@ function ReviewWindow({ account, batch, userEmail, rules, facts, invoiceLengths,
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // Ctrl+C with nothing selected copies the load number of the invoice on screen.
+  const loadNow = (invoice.po?.trim() || loaded?.base.portalLoad.trim() || '');
+  const loadRef = useRef(loadNow);
+  loadRef.current = loadNow;
+  useEffect(() => {
+    const onCopy = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (window.getSelection()?.toString()) return;
+      if (!loadRef.current) return;
+      e.preventDefault();
+      e.clipboardData?.setData('text/plain', loadRef.current);
+      setNotice(`Copied load ${loadRef.current}`);
+      window.setTimeout(() => setNotice(''), 1500);
+    };
+    document.addEventListener('copy', onCopy);
+    return () => document.removeEventListener('copy', onCopy);
+  }, []);
   const movePage = (key: string, to: PageKind) =>
     setMoves((m) => {
       const next = new Map(m).set(`${invoice.invoice_key}|${key}`, to);
