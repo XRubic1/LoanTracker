@@ -7,6 +7,8 @@ import { STATUS_LABEL } from '@/lib/brokerStatus';
 import type { BrokerHubRecord } from '@/lib/brokerHub';
 import { riskReasons } from '@/lib/riskReasons';
 import { fillFromFactorsoft } from '@/lib/mcLookupApi';
+import { invoiceKeyOf } from '@/lib/invoiceKey';
+import { BrokerPortfolio } from '@/components/BrokerPortfolio';
 
 const FAINT = 'border-[rgba(128,128,128,0.16)]';
 const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
@@ -141,7 +143,7 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
           <Field label="MC">{f.mc.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
           <Field label="DOT">{f.dot.replace(/^[^0-9A-Za-z]+/, '') || '–'}</Field>
           <Field label="Address">{address.length ? address.map((line) => <div key={line}>{line}</div>) : '–'}</Field>
-          <Field label="Credit limit">{f.creditLimit ? dollars(f.creditLimit) : '–'}</Field>
+          <Field label="Cadence limit">{f.creditLimit ? dollars(f.creditLimit) : '–'}</Field>
         </dl>
       ) : null}
       {f?.warning && <p className="mb-3 rounded-lg bg-yellow/10 px-2 py-1 text-[12px] text-yellow">{f.warning}</p>}
@@ -152,7 +154,9 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
         </details>
       )}
 
-      <Section title="Contacts">
+      <BrokerPortfolio brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : null} />
+
+      <Section title="Contacts on file">
         {emails.length + phones.length === 0 ? (
           <span className="text-[12px] text-muted">No email or phone on file.</span>
         ) : (

@@ -63,6 +63,7 @@ import { buildPostInstallmentPayment, confirmSecondCloseInWeek } from '@/lib/loa
 import { useAuth } from '@/contexts/AuthContext';
 import { MotusAutoCheckContext } from '@/contexts/MotusAutoCheckContext';
 import { useMotusAutoCheck } from '@/hooks/useMotusAutoCheck';
+import { useBrokerLimitWarnings } from '@/hooks/useBrokerLimitWarnings';
 import { countMotusIssues } from '@/lib/motusAutoCheck';
 import type { MotusTab } from '@/pages/MotusInsurancePage';
 import { useData } from '@/hooks/useData';
@@ -188,6 +189,7 @@ export default function App() {
   const motusAuto = useMotusAutoCheck(effectiveOwnerId ?? null);
   const [motusTab, setMotusTab] = useState<MotusTab>('check');
   const motusIssueCount = countMotusIssues(motusAuto.data, clientInsurance);
+  const brokerLimitWarnings = useBrokerLimitWarnings(!!user && !showAdminNav);
   // The super admin is told about every team's deductions; a team only about its own.
   const [adminDismissed, dismissLocally] = useLocalDismissed();
   const fuelDeductions = newFuelDeductions(aaaPayments, user?.id, showAdminNav ? null : effectiveOwnerId).filter(
@@ -248,9 +250,13 @@ export default function App() {
         loans,
         clientInsurance,
         // New-client review is team-only — exclude for Super Admin portal users.
-        showAdminNav ? [] : clients
+        showAdminNav ? [] : clients,
+        0,
+        0,
+        0,
+        brokerLimitWarnings.length
       ),
-    [loans, clientInsurance, clients, showAdminNav]
+    [loans, clientInsurance, clients, showAdminNav, brokerLimitWarnings.length]
   );
 
   const selectedClientInsurance =
@@ -610,6 +616,8 @@ export default function App() {
                   onDismissAaaNotReceived={(ids) => void dismissAaaNotReceived(ids)}
                   aaaDeducted={fuelDeductions}
                   onDismissAaaDeducted={dismissFuelDeductions}
+                  brokerLimitWarnings={brokerLimitWarnings}
+                  onOpenBrokers={() => setPage('brokers')}
                   onOpenMotusAutoCheck={() => {
                     setMotusTab('auto');
                     setPage('motus');
@@ -667,6 +675,8 @@ export default function App() {
             onDismissAaaNotReceived={(ids) => void dismissAaaNotReceived(ids)}
             aaaDeducted={fuelDeductions}
             onDismissAaaDeducted={dismissFuelDeductions}
+            brokerLimitWarnings={brokerLimitWarnings}
+            onOpenBrokers={() => setPage('brokers')}
             onOpenMotusAutoCheck={() => {
               setMotusTab('auto');
               setPage('motus');

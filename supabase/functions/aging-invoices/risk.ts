@@ -566,6 +566,15 @@ async function brokerAgingAll(ctx: RiskCtx, body: Record<string, unknown>): Prom
   return { status: 200, body: { ok: true, brackets: AGING_BRACKETS, ...aging } };
 }
 
+/** Open balance per client for the given brokers (their saved limits are checked against it). One grouped read; it is not scoped to a team. */
+async function brokerClientExposure(ctx: RiskCtx, body: Record<string, unknown>): Promise<RiskReply> {
+  const keys = [...new Set((Array.isArray(body.brokerKeys) ? body.brokerKeys : []).map((k) => String(k).trim()).filter(Boolean))].slice(0, 500);
+  if (!keys.length) return { status: 200, body: { ok: true, rows: [] } };
+  const data = await ctx.fetchAll<Record<string, unknown>>((from, to) => ctx.admin.rpc('broker_client_exposure', { p_keys: keys }).order('broker_key').order('account_id').range(from, to));
+  const rows = data.map((r) => ({ brokerKey: String(r.broker_key), accountId: Number(r.account_id), client: String(r.label), balance: Number(r.balance), invoices: Number(r.invoices) }));
+  return { status: 200, body: { ok: true, rows } };
+}
+
 /** Open balance of every broker over all clients of all teams, for the Brokers page. */
 async function brokerOpenBalances(ctx: RiskCtx): Promise<RiskReply> {
   // Read in pages: one answer is capped at 1,000 rows and there are more brokers than that.
@@ -639,6 +648,7 @@ export async function handleRisk(action: string, body: Record<string, unknown>, 
   if (action === 'broker_list_all') return await brokerListAll(ctx, body);
   if (action === 'broker_aging_all') return await brokerAgingAll(ctx, body);
   if (action === 'broker_open_balances') return await brokerOpenBalances(ctx);
+  if (action === 'broker_client_exposure') return await brokerClientExposure(ctx, body);
   if (action === 'broker_why') {
     // A broker with no saved score has no key of its own yet: it is made from the name, as the invoices are filed.
     const key = String(body.brokerKey ?? '') || brokerKeyOf(String(body.brokerName ?? ''));

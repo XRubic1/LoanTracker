@@ -28,6 +28,9 @@ interface AppNotificationsProps {
   /** Mega Fuel deductions posted by someone else, not dismissed yet. */
   aaaDeducted?: AaaPayment[];
   onDismissAaaDeducted?: (ids: number[]) => void;
+  /** Broker limits that are over (a client's limit with a broker, or the team's own limit on it): "Broker X went over the limit with client Y". */
+  brokerLimitWarnings?: { text: string }[];
+  onOpenBrokers?: () => void;
   /** New look: collapse the banners into a header bell with a popover. */
   compact?: boolean;
 }
@@ -44,6 +47,8 @@ export function AppNotifications({
   onDismissAaaNotReceived,
   aaaDeducted = [],
   onDismissAaaDeducted,
+  brokerLimitWarnings = [],
+  onOpenBrokers,
   compact = false,
 }: AppNotificationsProps) {
   const { isPlatformAdmin } = useAuth();
@@ -53,7 +58,7 @@ export function AppNotifications({
   // New-client review is team-only — never surface it on the Super Admin portal.
   const clientsForReview = isPlatformAdmin ? [] : clients;
 
-  if (!hasActiveNotifications(loans, clientInsurance, clientsForReview, motusIssueCount, aaaNotReceived.length, aaaDeducted.length)) {
+  if (!hasActiveNotifications(loans, clientInsurance, clientsForReview, motusIssueCount, aaaNotReceived.length, aaaDeducted.length, brokerLimitWarnings.length)) {
     return null;
   }
 
@@ -137,6 +142,20 @@ export function AppNotifications({
               Dismiss
             </button>
           </div>
+        )}
+
+        {brokerLimitWarnings.length > 0 && (
+          <button type="button" onClick={onOpenBrokers} className="alert-banner-warn transition-colors" role="alert">
+            <svg className="h-[14px] w-[14px] flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+            <span className="flex-1 min-w-0 truncate text-left">
+              <strong className="font-medium">Broker limit exceeded</strong>
+              {' — '}
+              {brokerLimitWarnings.slice(0, 2).map((w) => w.text).join(' / ')}
+              {brokerLimitWarnings.length > 2 ? ` +${brokerLimitWarnings.length - 2} more` : ''}
+            </span>
+          </button>
         )}
 
         {motusIssueCount > 0 && (
