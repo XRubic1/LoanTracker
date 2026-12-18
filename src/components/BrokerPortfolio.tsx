@@ -252,6 +252,8 @@ function EditWindow({ brokerKey, brokerName, cadenceLimit, ownBalance, data, exp
 export function BrokerPortfolio({ brokerKey, brokerName, cadenceLimit, ownBalance, editOpen, onEditClose, overview = null, onFile = { emails: [], phones: [] } }: { /** What the panel shows about the broker, repeated read only on the left of the edit window. */ overview?: React.ReactNode; /** Emails and phones already on file (FactorSoft and the portal): offered as contacts, never made main by themselves. */ onFile?: { emails: string[]; phones: string[] }; brokerKey: string; brokerName: string; cadenceLimit: number | null; /** Open balance over all clients; null while it is read. */ ownBalance: number | null; /** The edit window is open (the Edit button is in the panel header). */ editOpen: boolean; onEditClose: () => void }) {
   const [data, setData] = useState<Portfolio | null>(null);
   const [exposure, setExposure] = useState<ClientBalance[] | null>(null);
+  /** What each client has open is read from every client of every team: only when asked for. */
+  const [wantExposure, setWantExposure] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -262,6 +264,13 @@ export function BrokerPortfolio({ brokerKey, brokerName, cadenceLimit, ownBalanc
   useEffect(() => {
     let live = true;
     loadPortfolio(brokerKey).then((p) => live && setData(p), (e) => live && setError(errText(e)));
+    return () => {
+      live = false;
+    };
+  }, [brokerKey]);
+  useEffect(() => {
+    if (!wantExposure) return;
+    let live = true;
     loadClientExposure([brokerKey]).then(
       (rows) => live && setExposure(rows.map((r) => ({ accountId: r.accountId, client: r.client, balance: r.balance }))),
       () => live && setExposure([])
@@ -269,7 +278,7 @@ export function BrokerPortfolio({ brokerKey, brokerName, cadenceLimit, ownBalanc
     return () => {
       live = false;
     };
-  }, [brokerKey]);
+  }, [brokerKey, wantExposure]);
 
   const contacts = useMemo(() => normalizeContacts(data?.contacts ?? []), [data]);
   const warnings = useMemo(
@@ -308,6 +317,9 @@ export function BrokerPortfolio({ brokerKey, brokerName, cadenceLimit, ownBalanc
       )}
 
       <Block title="Limit per client">
+        {exposure == null && !wantExposure && data.clientLimits.length > 0 && (
+          <button type="button" onClick={() => setWantExposure(true)} className="mb-1 text-[12px] text-accent hover:underline">Show what each client has open</button>
+        )}
         {data.clientLimits.length === 0 ? (
           <p className="text-[12px] text-muted">No client limits set.</p>
         ) : (
@@ -319,7 +331,7 @@ export function BrokerPortfolio({ brokerKey, brokerName, cadenceLimit, ownBalanc
                 return (
                   <tr key={l.accountId} className={`border-t ${FAINT}`}>
                     <td className="max-w-[140px] truncate py-1 text-ink" title={l.client}>{l.client}</td>
-                    <td className={`py-1 text-right ${isOver(bal, l.limit) ? 'font-semibold text-red' : 'text-ink'}`}>{exposure == null ? '…' : usd(bal)}</td>
+                    <td className={`py-1 text-right ${isOver(bal, l.limit) ? 'font-semibold text-red' : 'text-ink'}`}>{exposure == null ? (wantExposure ? '…' : '–') : usd(bal)}</td>
                     <td className="py-1 text-right text-ink">{usd(l.limit)}</td>
                   </tr>
                 );

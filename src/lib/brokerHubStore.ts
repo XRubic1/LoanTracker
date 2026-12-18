@@ -115,7 +115,7 @@ async function openBalances(): Promise<Balances> {
   return map;
 }
 
-async function read(user: string): Promise<void> {
+async function read(user: string, force: boolean): Promise<void> {
   // Another account signing in replaces the state; what is still on its way for the last one is dropped.
   const current = () => state.user === user;
   const key = (name: string) => `hub:${user}:${name}`;
@@ -136,6 +136,14 @@ async function read(user: string): Promise<void> {
       savedAt: times.length ? Math.min(...times) : null,
       ...(balances ? { balances: balances.value, balancesReady: true } : {}),
     });
+  }
+
+  // Opening the page shows the saved copy and asks the server for nothing. Only a first visit with no copy reads everything,
+  // and the Refresh button reads it again on request.
+  if (!force && state.complete) {
+    readAt = Date.now();
+    set({ loading: false });
+    return;
   }
 
   const put = (name: HubSource, value: unknown) => set({ sources: { ...state.sources, [name]: value } });
@@ -195,15 +203,15 @@ async function read(user: string): Promise<void> {
 }
 
 /** Starts reading for this account, unless a read is already going or what is held is recent. */
-export function loadHub(user: string): Promise<void> {
+export function loadHub(user: string, force = false): Promise<void> {
   if (state.user !== user) {
     state = emptyHub(user);
     readAt = 0;
     running = null;
   }
   if (running) return running;
-  if (Date.now() - readAt < KEEP_FOR_MS) return Promise.resolve();
-  const run: Promise<void> = read(user).finally(() => {
+  if (!force && Date.now() - readAt < KEEP_FOR_MS) return Promise.resolve();
+  const run: Promise<void> = read(user, force).finally(() => {
     if (running === run) running = null;
   });
   running = run;

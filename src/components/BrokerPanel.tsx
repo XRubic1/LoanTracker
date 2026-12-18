@@ -1,7 +1,7 @@
 /** The side panel of the Brokers page: who the broker is, how to reach them, their credit, days to pay and why the risk score is what it is. */
 import { brokerAddresses, formatPhone } from '@/lib/contactFormat';
 import { useEffect, useState, useRef } from 'react';
-import { loadBrokerAging, loadBrokerWhy, type BrokerAging, type BrokerWhy } from '@/lib/brokerRiskApi';
+import { loadBrokerAging, loadBrokerWhy, loadScoreHistory, type BrokerAging, type BrokerWhy } from '@/lib/brokerRiskApi';
 import { formatMoney } from '@/lib/reserveAnalysis';
 import { STATUS_LABEL } from '@/lib/brokerStatus';
 import type { BrokerHubRecord } from '@/lib/brokerHub';
@@ -59,7 +59,7 @@ function Tile({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: { r: BrokerHubRecord; /** Bumped after a recalculation: the balance and score are read again. */ nonce: number; recalc: React.ReactNode; onClose: () => void; onScored: (score: number, level: string | null) => void; /** A FactorSoft record was just saved: the records are read again. */ onFetched: () => void }) {
+export function BrokerPanel({ r, balance = null, nonce, recalc, onClose, onScored, onFetched }: { r: BrokerHubRecord; /** The open balance the list already holds, so nothing is read to show it. */ balance?: number | null; /** Bumped after a recalculation: the balance and score are read again. */ nonce: number; recalc: React.ReactNode; onClose: () => void; onScored: (score: number, level: string | null) => void; /** A FactorSoft record was just saved: the records are read again. */ onFetched: () => void }) {
   const f = r.factorsoft;
   const emails = brokerAddresses(unique([...(f?.emails ?? []), ...(r.contacts?.emails ?? [])]));
   const phones = unique((f?.phones ?? []).map(formatPhone));
@@ -84,6 +84,22 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
       )
       .finally(() => setWorking(false));
   };
+  /** The reasons saved with the last calculation. Nothing is worked out: it is one read of what was kept. */
+  const showSaved = () => {
+    if (!riskKey) return;
+    setWorking(true);
+    setWhyError(null);
+    loadScoreHistory(riskKey)
+      .then(
+        ({ entries }) => {
+          const last = entries.find((e) => e.parameters && e.parameters.length > 0) ?? entries[0];
+          if (!last) setWhyError('No saved calculation yet. Press Recalculate to make one.');
+          else setWhy({ score: last.score, classification: last.classification, parameters: last.parameters ?? [] });
+        },
+        (e) => setWhyError(e instanceof Error ? e.message : 'Something went wrong.')
+      )
+      .finally(() => setWorking(false));
+  };
   /** Calculate score also fetches the broker's FactorSoft record when there is none yet. */
   const calculateAndFetch = () => {
     calculate(true);
@@ -91,7 +107,10 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
   };
   const [aging, setAging] = useState<BrokerAging | null>(null);
   const [agingError, setAgingError] = useState<string | null>(null);
+  /** The open balance by client is read from every client of every team: only when asked for. */
+  const [wantAging, setWantAging] = useState(false);
   useEffect(() => {
+    if (!wantAging) return;
     let live = true;
     setAging(null);
     setAgingError(null);
@@ -103,9 +122,9 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
       live = false;
     };
     // The panel is made anew for each broker.
-  }, [nonce]);
-  // Opening a broker only reads what is saved. The score is worked out again when the person asks (the Show why and Recalculate
-  // buttons), or right after a recalculation made while this panel is open, so the reasons shown always agree with the row.
+  }, [nonce, wantAging]);
+  // Opening a broker only reads what is saved. Show why reads the reasons saved with the last calculation. The score is only worked out
+  // again by the Recalculate button, and right after one made while this panel is open, so the reasons shown agree with the row.
   const opened = useRef(nonce);
   useEffect(() => {
     if (nonce !== opened.current) calculate(true);
@@ -144,9 +163,9 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[11px] text-muted">Open balance, all clients</div>
-            <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : agingError ? '–' : '…'}</div>
+            <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : balance != null ? formatMoney(balance) : agingError ? '–' : wantAging ? '…' : '–'}</div>
             <div className="text-[11px] text-muted">
-              {agingError ? <span className="text-yellow">Could not read it: {agingError}</span> : !aging ? 'Reading…' : aging.invoices === 0 ? 'No open invoices held for this broker' : `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}`}
+              {agingError ? <span className="text-yellow">Could not read it: {agingError}</span> : !aging ? (wantAging ? 'Reading…' : <button type="button" onClick={() => setWantAging(true)} className="text-accent hover:underline">Show by client</button>) : aging.invoices === 0 ? 'No open invoices held for this broker' : `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}`}
             </div>
           </div>
           <div className="text-right">{recalc}</div>
@@ -174,8 +193,8 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
           <div>
             <div className="mb-3 rounded-lg bg-surface px-3 py-2">
               <div className="text-[11px] text-muted">Open balance, all clients</div>
-              <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : agingError ? '–' : '…'}</div>
-              <div className="text-[11px] text-muted">{aging ? `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}` : agingError ? 'Could not read it' : 'Reading…'}</div>
+              <div className="text-2xl font-bold tabular-nums text-ink">{aging ? formatMoney(aging.total) : balance != null ? formatMoney(balance) : '–'}</div>
+              <div className="text-[11px] text-muted">{aging ? `${aging.invoices} open invoice${aging.invoices === 1 ? '' : 's'} · ${aging.clients.length} client${aging.clients.length === 1 ? '' : 's'}` : agingError ? 'Could not read it' : wantAging ? 'Reading…' : 'As of the last read'}</div>
             </div>
             {f && (
               <dl className="mb-3 grid grid-cols-[5.5rem_1fr] gap-x-3 gap-y-1 text-[12px]">
@@ -242,7 +261,7 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
             </Section>
             <Section title="Open balance by client">
               {!aging ? (
-                <span className="text-[12px] text-muted">{agingError ? 'Could not read it.' : 'Reading…'}</span>
+                agingError ? <span className="text-[12px] text-muted">Could not read it.</span> : wantAging ? <span className="text-[12px] text-muted">Reading…</span> : <button type="button" onClick={() => setWantAging(true)} className="text-[12px] text-accent hover:underline">Show open balance by client</button>
               ) : aging.clients.length === 0 ? (
                 <span className="text-[12px] text-muted">No open invoices.</span>
               ) : (
@@ -281,7 +300,7 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
           </div>
         }
         onFile={{ emails, phones }}
-        editOpen={editOpen} onEditClose={() => setEditOpen(false)} brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : null} />
+        editOpen={editOpen} onEditClose={() => setEditOpen(false)} brokerKey={riskKey ?? invoiceKeyOf(r.name)} brokerName={r.name} cadenceLimit={f?.creditLimit || null} ownBalance={aging ? aging.total : balance} />
 
       <BrokerWebLogin brokerKey={invoiceKeyOf(r.name)} brokerName={r.name} auto={autoWeb(r.factorsoft ?? undefined)} />
 
@@ -349,9 +368,9 @@ export function BrokerPanel({ r, nonce, recalc, onClose, onScored, onFetched }: 
             </div>
           )}
           {!r.risk && score === null && <p className="text-muted">{why ? 'No invoices on record for this broker, so there is nothing to score.' : 'No score yet.'}</p>}
-          {working && r.risk && <p className="text-muted">Reading why…</p>}
+          {working && r.risk && <p className="text-muted">Reading the saved reasons…</p>}
           {r.risk && !why && !working && (
-            <button type="button" onClick={() => calculate(false)} className="text-[12px] text-accent hover:underline">Show why</button>
+            <button type="button" onClick={showSaved} className="text-[12px] text-accent hover:underline">Show why</button>
           )}
           {whyError && <p className="text-yellow">Could not calculate: {whyError}</p>}
           {why && score !== null && reasons.length === 0 && <p className="text-muted">Nothing open or overdue against this broker.</p>}

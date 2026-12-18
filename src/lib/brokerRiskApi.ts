@@ -57,6 +57,8 @@ export interface ScoreHistoryEntry {
   configVersion: number;
   trigger: string;
   calculatedAt: string;
+  /** The reasons that were saved with this score. */
+  parameters?: BrokerScore['parameters'];
 }
 export interface StatusHistoryEntry {
   previous: BrokerStatus;

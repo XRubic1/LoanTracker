@@ -50,12 +50,23 @@ describe('brokerHubStore', () => {
     expect(store.hubState()).toMatchObject({ loading: false, complete: true });
   });
 
-  it('keeps a saved list whole while it is read again', async () => {
+  it('shows a saved list and asks the server for nothing', async () => {
     const saved = Array.from({ length: 2000 }, () => ({}));
     cache.set('hub:a:risk', { value: saved, savedAt: 1 });
     cache.set('hub:a:directory', { value: [], savedAt: 1 });
     const store = await import('@/lib/brokerHubStore');
-    expect(await watch(store, () => store.loadHub('a'))).toEqual([2000, 2500]);
+    await store.loadHub('a');
+    expect(pages).not.toHaveBeenCalled();
+    expect(store.hubState()).toMatchObject({ loading: false, complete: true });
+    expect(store.hubState().sources.risk).toHaveLength(2000);
+  });
+
+  it('keeps a saved list whole while it is read again on request', async () => {
+    const saved = Array.from({ length: 2000 }, () => ({}));
+    cache.set('hub:a:risk', { value: saved, savedAt: 1 });
+    cache.set('hub:a:directory', { value: [], savedAt: 1 });
+    const store = await import('@/lib/brokerHubStore');
+    expect(await watch(store, () => store.loadHub('a', true))).toEqual([2000, 2500]);
   });
 
   it('shows saved open balances before they are read again', async () => {

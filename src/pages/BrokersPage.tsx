@@ -381,6 +381,12 @@ export function BrokersPage() {
             Updating in the background…
           </span>
         )}
+        {complete && !loading && savedAt && (
+          <span className="text-[12px] text-muted" title="The Brokers tab shows what was saved. A broker's figures are worked out again with its Recalculate button.">
+            Saved copy from {new Date(savedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} ·{' '}
+            <button type="button" onClick={() => void loadHub(user, true)} className="text-accent hover:underline">Reload everything</button>
+          </span>
+        )}
         <RecalcAll />
         <RiskRulesButton />
         {busy && (
@@ -568,6 +574,7 @@ export function BrokersPage() {
         {current && <BrokerPanel
             key={current.key}
             r={current}
+            balance={balances.get(current.risk?.brokerKey ?? invoiceKeyOf(current.name))?.balance ?? null}
             nonce={agingNonce}
             onFetched={() => void reloadHubFigures()}
             recalc={
